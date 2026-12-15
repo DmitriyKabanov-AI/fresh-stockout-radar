@@ -1,0 +1,10 @@
+.git
+.env
+data
+models/artifacts
+models/notebooks
+spark-state
+frontend
+__pycache__
+**/__pycache__
+.pytest_cache

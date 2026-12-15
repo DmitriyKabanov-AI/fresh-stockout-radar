@@ -1,0 +1,22 @@
+# Secrets and Python caches
+__pycache__/
+**/__pycache__
+*.py[cod]
+.ipynb_checkpoints/
+frontend/node_modules/
+frontend/dist/
+
+# Local datasets and Spark runtime state
+data/raw/*
+data/processed/*
+data/spark-temp/
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+spark-state/*
+!spark-state/.gitkeep
+
+# Mutable pipeline outputs (keep demo report and sample predictions)
+models/artifacts/jobs/
+models/artifacts/.pipeline.lock
+models/artifacts/spark.json
+*.local

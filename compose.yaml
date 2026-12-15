@@ -1,0 +1,131 @@
+name: fresh-stockout-radar
+
+x-runtime: &runtime
+  image: fresh-stockout-radar-runtime:1.0
+  build: .
+  environment: &runtime-env
+    PROJECT_ROOT: /app
+    CH_HOST: clickhouse
+    CH_USER: radar
+    CH_PASSWORD: ${CH_PASSWORD:?Set CH_PASSWORD in .env}
+    SPARK_MASTER: ${SPARK_MASTER:-local[8]}
+    SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-24g}
+    SPARK_UI_PORT: 4040
+    PYSPARK_SUBMIT_ARGS: "--driver-memory ${SPARK_DRIVER_MEMORY:-24g} pyspark-shell"
+    SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
+    SPARK_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
+    TRAIN_CAP: ${TRAIN_CAP:-400000}
+    EVAL_CAP: ${EVAL_CAP:-350000}
+    ML_THREADS: ${ML_THREADS:-4}
+    COST_FP: ${COST_FP:-1}
+    COST_FN: ${COST_FN:-5}
+  volumes:
+    - ./data:/app/data
+    - ./models:/app/models
+    - ./spark-state:/app/spark-state
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: radar
+      CLICKHOUSE_USER: radar
+      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?Set CH_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - ch-data:/var/lib/clickhouse
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - ./db/memory.xml:/etc/clickhouse-server/config.d/memory.xml:ro
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${CH_HOST_PORT:?Set CH_HOST_PORT in .env}:8123"
+    mem_limit: ${CH_MEM_LIMIT:-1280m}
+    cpus: 1
+    healthcheck:
+      test: ['CMD-SHELL', 'clickhouse-client --user radar --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  engine:
+    <<: *runtime
+    command: ['uvicorn', 'scripts.worker:app', '--host', '0.0.0.0', '--port', '8001']
+    mem_limit: ${ENGINE_MEM_LIMIT:-28g}
+    cpus: 8
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${SPARK_HOST_PORT:?Set SPARK_HOST_PORT in .env}:4040"
+
+  api:
+    <<: *runtime
+    environment:
+      <<: *runtime-env
+      RADAR_CORS_ORIGINS: "http://${SERVER_BIND_IP}:${FRONTEND_HOST_PORT}"
+    command: ['uvicorn', 'scripts.api:app', '--host', '0.0.0.0', '--port', '8000']
+    mem_limit: ${API_MEM_LIMIT:-512m}
+    cpus: 0.25
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${API_HOST_PORT:?Set API_HOST_PORT in .env}:8000"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: "http://${SERVER_BIND_IP}:${API_HOST_PORT}"
+        VITE_AIRFLOW_URL: "http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT}"
+        VITE_JUPYTER_URL: "http://${SERVER_BIND_IP}:${JUPYTER_HOST_PORT}"
+        VITE_SPARK_URL: "http://${SERVER_BIND_IP}:${SPARK_HOST_PORT}"
+        VITE_CH_URL: "http://${SERVER_BIND_IP}:${CH_HOST_PORT}"
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${FRONTEND_HOST_PORT:?Set FRONTEND_HOST_PORT in .env}:80"
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    cpus: 0.25
+    depends_on: [api]
+
+  airflow:
+    image: apache/airflow:2.10.5-python3.11
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__PARALLELISM: 1
+      AIRFLOW__WEBSERVER__WORKERS: 1
+      AIRFLOW__WEBSERVER__BASE_URL: "http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT}"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/scripts
+      RADAR_MODE: ${RADAR_MODE:-real}
+    volumes:
+      - airflow-state:/opt/airflow
+      - ./airflow/scripts:/opt/airflow/scripts:ro
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${AIRFLOW_HOST_PORT:?Set AIRFLOW_HOST_PORT in .env}:8080"
+    mem_limit: ${AIRFLOW_MEM_LIMIT:-1024m}
+    cpus: 0.5
+    depends_on: [engine]
+
+  notebook:
+    <<: *runtime
+    environment:
+      <<: *runtime-env
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:?Set JUPYTER_TOKEN in .env}
+      SPARK_MASTER: ${NOTEBOOK_SPARK_MASTER:-local[1]}
+      SPARK_DRIVER_MEMORY: ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m}
+      PYSPARK_SUBMIT_ARGS: "--driver-memory ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m} pyspark-shell"
+      SPARK_SHUFFLE_PARTITIONS: ${NOTEBOOK_SPARK_SHUFFLE_PARTITIONS:-32}
+      ML_THREADS: ${NOTEBOOK_ML_THREADS:-1}
+      OMP_NUM_THREADS: ${NOTEBOOK_ML_THREADS:-1}
+    command: ['jupyter', 'lab', '--ip=0.0.0.0', '--port=8888', '--no-browser', '--allow-root', '--ServerApp.allow_remote_access=True', '--ServerApp.root_dir=/app/models/notebooks']
+    ports:
+      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${JUPYTER_HOST_PORT:?Set JUPYTER_HOST_PORT in .env}:8888"
+    mem_limit: ${NOTEBOOK_MEM_LIMIT:-1g}
+    cpus: 0.5
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+volumes:
+  ch-data:
+  airflow-state:

@@ -1,0 +1,7 @@
+<clickhouse>
+  <max_server_memory_usage>900000000</max_server_memory_usage>
+  <background_pool_size>2</background_pool_size>
+  <background_merges_mutations_concurrency_ratio>1</background_merges_mutations_concurrency_ratio>
+  <mark_cache_size>67108864</mark_cache_size>
+  <uncompressed_cache_size>33554432</uncompressed_cache_size>
+</clickhouse>
