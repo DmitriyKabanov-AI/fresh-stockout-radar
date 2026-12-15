@@ -1,5 +1,4 @@
 name: fresh-stockout-radar
-
 x-runtime: &runtime
   image: fresh-stockout-radar-runtime:1.0
   build: .
@@ -35,7 +34,6 @@ services:
     volumes:
       - ch-data:/var/lib/clickhouse
       - ./db/init:/docker-entrypoint-initdb.d:ro
-      - ./db/memory.xml:/etc/clickhouse-server/config.d/memory.xml:ro
     ports:
       - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${CH_HOST_PORT:?Set CH_HOST_PORT in .env}:8123"
     mem_limit: ${CH_MEM_LIMIT:-1536m}
