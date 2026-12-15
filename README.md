@@ -6,7 +6,7 @@
 
 ## 1. Быстрый запуск (Linux / сервер Parser)
 
-Целевой хост: **10.11.10.204**, каталог `/opt/fresh-stockout-radar`. Требуются Docker Engine, Docker Compose v2, доступ к приватной сети и интернет для первой сборки/загрузки данных. Суммарный лимит шести контейнеров — 32 GiB; на сервере необходимо оставить дополнительную память под ОС, Docker и уже работающие проекты. Рекомендуется 30–60 ГБ свободного диска или больше в зависимости от полного расчёта.
+Целевой хост: **10.11.10.204**, каталог `/opt/fresh-stockout-radar`. Требуются Docker Engine, Docker Compose v2, доступ к приватной сети и интернет для первой сборки/загрузки данных. Суммарный лимит семи постоянно работающих сервисов — 31,5 GiB; одноразовый `db-init` ограничен 256 MiB и завершается после инициализации. На сервере необходимо оставить дополнительную память под ОС, Docker и уже работающие проекты. Рекомендуется 30–60 ГБ свободного диска или больше в зависимости от полного расчёта.
 
 Внешние TCP-порты 18470–18475 отсутствовали в предоставленном выводе `ss -tulpn`. Это снимок состояния, а не проверка сервера в реальном времени. Перед запуском проверьте адрес и отсутствие новых слушателей:
 
@@ -23,45 +23,61 @@ sh utils/start.sh
 
 Если каталог уже существует, не распаковывайте поверх без резервной копии `.env`, данных и моделей. Для обновления существующего развертывания сохраните пароли действующих volume и замените только конфигурацию/код; затем выполните `docker compose up -d --build`. Не останавливайте соседние проекты. Если адрес отсутствует на интерфейсах, не запускайте Compose до корректировки `SERVER_BIND_IP`. Если один из портов занят, измените соответствующий `*_HOST_PORT` в `.env` и пересоберите frontend (`docker compose up -d --build`). Не меняйте внутренние порты сервисов.
 
-Откройте **http://10.11.10.204:18470** с устройства в приватной сети или VPN. Все шесть сервисов, включая JupyterLab, запускаются по умолчанию. В PowerShell из корня проекта можно использовать `./utils/start.ps1`, `./utils/run-demo.ps1` и `./utils/run-real.ps1`. В архив вложены результаты обученных моделей на синтетическом датасете; интерфейс показывает SYNTHETIC DEMO, это не результаты FreshRetailNet.
+Откройте **http://10.11.10.204:18470** с устройства в приватной сети или VPN. Все семь постоянно работающих сервисов, включая JupyterLab и Spark Master, запускаются по умолчанию; `db-init` выполняется однократно и завершается. В PowerShell из корня проекта можно использовать `./utils/start.ps1`, `./utils/run-demo.ps1` и `./utils/run-real.ps1`. В архиве сохранены синтетические reference-артефакты для отладки. Frontend намеренно скрывает их и отображает только полный отчёт с `source=real` и `spark.source=real`.
 
 Для экономии памяти можно запустить `sh utils/start.sh --without-notebook`, остановить Jupyter через `docker compose stop notebook` и возобновить через `docker compose up -d notebook`.
 
-### 1.1. Настоящий датасет и полный Spark-пайплайн
+### 1.1. Настоящий датасет и Spark-пайплайн через Jupyter
+
+Все операции Spark выполняются из ноутбука, а не отдельной консольной командой:
+
+1. Откройте [JupyterLab](http://10.11.10.204:18473/lab).
+2. Выполните `00_download_dataset.ipynb` — скачивание официальных parquet в `data/raw`, без запуска Spark.
+3. Выполните `01_data_quality_and_eda.ipynb` — проверка Standalone Master/Worker, Spark ETL, валидация, публикация почасовых фактов в ClickHouse и запуск ML-обучения через внутренний Engine API.
+4. После успешного завершения откройте Dashboard и обновите данные.
+
+**Spark Master UI:** [http://10.11.10.204:18474](http://10.11.10.204:18474). Это постоянно работающий Standalone Master UI: на странице видны зарегистрированный Worker, доступные cores/memory и активные/завершённые приложения. `engine` запускает Spark Worker и внутренний ML job API; `notebook` является Spark driver. Worker остаётся запущенным после завершения приложения, а executor memory освобождается.
+
+В Jupyter сначала убедитесь, что на Master UI зарегистрирован Worker со статусом `ALIVE`. Notebook 01 также выполняет эту проверку автоматически. Для исторического replay можно указать `asof` в ячейке вызова `load_splits`/ML job; по умолчанию используется последний доступный день исходного benchmark. FreshRetailNet-50K заканчивается в 2024 году и не обновляет факты до сегодняшнего дня.
+
+`db-init` при старте Compose выполняет `CREATE DATABASE IF NOT EXISTS radar` и повторно применяет идемпотентную схему. Это исправляет ситуацию с уже существующим ClickHouse volume, для которого Docker entrypoint пропускает первоначальные init-скрипты. Не удаляйте `ch-data` и не используйте `docker compose down -v`. Старые значения `SPARK_MASTER=local[8]`, `NOTEBOOK_SPARK_MASTER=local[1]` и `ENGINE_MEM_LIMIT=28g` в уже существующем `.env` можно не менять: Compose теперь задаёт Standalone endpoint и лимит Worker отдельно.
+
+Для обновления уже развернутого Parser после применения патча:
 
 ```bash
-docker compose exec -T engine python -m scripts.cli pipeline --mode real --download
+docker compose config --quiet
+docker compose up -d --build --force-recreate clickhouse db-init spark-master engine notebook api frontend airflow
+docker compose ps
+docker compose logs --tail=100 db-init spark-master engine
 ```
 
-Пайплайн скачивает официальные parquet, проверяет схему и ключи, разворачивает все 24 часа каждого дня, строит признаки, загружает почасовые факты в ClickHouse, обучает и калибрует модели, вычисляет метрики/SHAP/дрейф, прогнозирует следующий день и публикует результат. После успешного завершения нажмите кнопку обновления в UI. Деморезультаты заменятся настоящими. Код выполняется внутри Linux-контейнера. Команды выполняются из корня проекта в Linux shell. PowerShell-скрипты находятся в корневой папке `utils/`: `utils/start.ps1`, `utils/run-demo.ps1`, `utils/run-real.ps1`.
+После успешного старта:
+- Dashboard: `http://10.11.10.204:18470`
+- JupyterLab: `http://10.11.10.204:18473/lab`
+- Spark Master UI: `http://10.11.10.204:18474`
+- ClickHouse Play: `http://10.11.10.204:18475/play`
 
-Повторный запуск без скачивания:
+### 1.2. Локальное ML-демо без Spark
 
 ```bash
-docker compose exec -T engine python -m scripts.cli pipeline --mode real
+docker compose exec -T engine python -m scripts.cli demo-local
 ```
 
-Исторический replay: `docker compose exec -T engine python -m scripts.cli pipeline --mode real --asof 2024-06-24`. Только даты с достаточной предысторией; train/calibration/test отбираются до as-of. По умолчанию — последний день доступной истории, прогноз на следующий календарный день. Исходный benchmark заканчивается в 2024 году, не обновляет факт до сегодняшнего дня. Для новых наблюдений поместите parquet той же схемы в `data/raw` с корректной колонкой `source_split` (`train`/`eval`), исключая дубли ключей; после добавления новых данных повторите pipeline. Без новых фактов расписание пересчитает тот же исторический горизонт, а не создаст новые наблюдения.
-
-### 1.2. Демо через настоящий Spark + ClickHouse
-
-```bash
-docker compose exec -T engine python -m scripts.cli pipeline --mode demo
-```
-
-Этот режим генерирует 17 280 паро-дней (12 магазинов × 16 SKU × 90 дней), 414 720 почасовых фактов, проходит тот же Spark-пайплайн. Вложенный локальный деморезультат построен pandas reference-реализацией без Spark; карточка Spark честно показывает «не запущен». Команда `python -m scripts.cli demo-local` доступна только на Linux/WSL (используется `fcntl`) и требует pandas, NumPy, scikit-learn, CatBoost; для UI запустите FastAPI. Не требуется выгружать демоданные в ClickHouse.
+Демо генерирует небольшой синтетический датасет и использует pandas reference-реализацию без Spark и без публикации в ClickHouse. Оно предназначено только для проверки ML/метрик; Dashboard не принимает synthetic report как реальные результаты FreshRetailNet-50K.
 
 ### 1.3. Сервисы
 
 | Сервис | URL / назначение | RAM limit |
 |---|---|---:|
-| engine | Spark local[8] (8 cores), CatBoost CPU; [Spark UI](http://10.11.10.204:18474) только во время активного Spark job | 28 GiB |
-| notebook | [JupyterLab](http://10.11.10.204:18473/lab), токен `JUPYTER_TOKEN` из `.env` | 0.75 GiB |
-| clickhouse | [ClickHouse Play](http://10.11.10.204:18475/play), внешний HTTP 18475 → внутренний 8123; логин `radar`, пароль `CH_PASSWORD` из `.env`, БД `radar` | 1.50 GiB |
+| spark-master | [Spark Standalone Master UI](http://10.11.10.204:18474); internal master port 7077 | 0.50 GiB |
+| engine | Spark Worker: 6 cores / 22 GiB advertised memory + internal ML job API `engine:8001` | 27 GiB |
+| notebook | [JupyterLab](http://10.11.10.204:18473/lab); Spark driver, токен `JUPYTER_TOKEN` из `.env` | 1 GiB |
+| clickhouse | [ClickHouse Play](http://10.11.10.204:18475/play), внешний HTTP 18475 → внутренний 8123; логин `radar`, пароль `CH_PASSWORD` из `.env`, БД `radar` | 1.25 GiB |
 | airflow | [Airflow](http://10.11.10.204:18472) (standalone), логин `admin`, пароль генерируется при первом запуске | 1.00 GiB |
 | api | [FastAPI Swagger](http://10.11.10.204:18471/docs), [Health](http://10.11.10.204:18471/health) | 0.50 GiB |
 | frontend | [React Dashboard](http://10.11.10.204:18470) | 0.25 GiB |
-| **Всего** | **Все шесть контейнеров** | **32 GiB** |
+| db-init | Одноразовая инициализация БД/таблиц ClickHouse; завершается после успешного старта | 0.25 GiB |
+| **Всего** | **Семь постоянно работающих сервисов** | **31.50 GiB** |
 
 | Переменная `.env` | Хост (TCP) | Контейнер |
 |---|---:|---|
@@ -69,24 +85,24 @@ docker compose exec -T engine python -m scripts.cli pipeline --mode demo
 | `API_HOST_PORT` | 18471 | api:8000 |
 | `AIRFLOW_HOST_PORT` | 18472 | airflow:8080 |
 | `JUPYTER_HOST_PORT` | 18473 | notebook:8888 |
-| `SPARK_HOST_PORT` | 18474 | engine:4040 |
+| `SPARK_HOST_PORT` | 18474 | spark-master:8080 |
 | `CH_HOST_PORT` | 18475 | clickhouse:8123 |
 
 Frontend обращается к API через `/api` и Nginx (`http://api:8000/`); Airflow обращается к `engine:8001`; Python обращается к `clickhouse:8123`. Ссылки на внешние сервисы передаются при сборке React из `.env`. Опциональный Vite dev/preview вне Compose использует только `127.0.0.1:18476` и не публикуется на сервере; production dashboard работает на 18470. При необходимости dev API задаётся через `RADAR_DEV_API_URL`.
 
-Engine job API доступен только внутри сети Compose (`http://engine:8001`); порт 8001 не опубликован на хост. Spark UI не является постоянно работающим сервисом: приложение Spark завершает работу после ETL, а event logs остаются в `spark-state/`. Jupyter использует отдельный локальный Spark JVM (если запустить PySpark в notebook), его UI не опубликован. Все шесть опубликованных портов привязаны только к `10.11.10.204`, не к `0.0.0.0` и не к публичному IP. Внутренние DNS-имена Compose и порты остаются неизменными. В `.env` сгенерированы новые случайные пароль ClickHouse и токен Jupyter для нового развертывания. Для существующего ClickHouse volume сохраните действующий пароль или отдельно обновите пользователя в БД. API, frontend и Spark UI не имеют отдельной авторизации; ограничьте входящий трафик на 18470–18475 доверенной подсетью/VPN на уровне сетевых ACL или Docker-aware firewall. Приватный IP сам по себе не гарантирует безопасность. Не перенаправляйте эти порты в интернет; HTTP не шифрует трафик. Не публикуйте `.env`.
+Engine job API доступен только внутри сети Compose (`http://engine:8001`); порт 8001 не опубликован на хост. Spark Master UI постоянно работает на 18474; Master управляет Worker, а Spark-приложения запускаются из Jupyter driver. Application UI на 4040 существует во время выполнения конкретного приложения; внешний порт 18474 больше не привязан к engine:4040. Внутренний Spark master endpoint `spark://spark-master:7077` доступен только внутри Compose. Все опубликованные порты привязаны только к `10.11.10.204`, не к `0.0.0.0` и не к публичному IP. Внутренние DNS-имена Compose и порты остаются неизменными. В `.env` сгенерированы новые случайные пароль ClickHouse и токен Jupyter для нового развертывания. Для существующего ClickHouse volume сохраните действующий пароль или отдельно обновите пользователя в БД. API, frontend и Spark UI не имеют отдельной авторизации; ограничьте входящий трафик на 18470–18475 доверенной подсетью/VPN на уровне сетевых ACL или Docker-aware firewall. Приватный IP сам по себе не гарантирует безопасность. Не перенаправляйте эти порты в интернет; HTTP не шифрует трафик. Не публикуйте `.env`.
 
-Лимиты задаются в `.env`: engine — 28 GiB, Spark local[8], JVM heap — 24 GiB; Jupyter — 768 MiB, local[1], JVM heap — 384 MiB. Остальные контейнеры: ClickHouse — 1.5 GiB, Airflow — 1 GiB, FastAPI — 0.5 GiB, frontend — 0.25 GiB. Суммарно ровно 32 GiB. Остаток выделен Python, JVM overhead, памяти вне heap и другим компонентам. Engine: `local[8]`, 256 shuffle partitions, 256 write partitions, `driver.maxResultSize=1g`, adaptive execution, локальные spill/event logs. Jupyter: local[1], 32 shuffle partitions, 1 ML-поток. Spark живёт в отдельном subprocess и завершается до обучения CatBoost. CatBoost — максимум 400k train rows, 350k calibration/test rows на split, 4 потока; latest forecast не сэмплируется. Полный массив 116 млн строк не собирается в pandas. PyArrow читает parquet батчами; для ClickHouse — блоки до 65 536. Для слабой машины уменьшите `TRAIN_CAP` до 150000, `EVAL_CAP` до 100000 и `ML_THREADS` до 2; если уменьшаете лимит engine или notebook, также уменьшите соответствующий JVM heap. Не запускайте тяжёлые ноутбуки одновременно с полным расчётом; не запускайте запись в общие данные/артефакты из двух контейнеров одновременно. Docker build может кратковременно использовать дополнительную память и место, лимиты не распространяются на build. Контролируйте `docker stats`. 32 GiB — сумма лимитов, а не подтверждённый пик полного прогона.
+Лимиты: engine Worker — 27 GiB, Spark advertises 22 GiB / 6 cores, executor heap — 18 GiB; Spark Master — 0.5 GiB; Jupyter driver — 1 GiB container / 512 MiB JVM heap. Остальные сервисы: ClickHouse — 1.25 GiB, Airflow — 1 GiB, FastAPI — 0.5 GiB, frontend — 0.25 GiB. Сумма лимитов постоянно работающих сервисов — 31.5 GiB; одноразовый db-init ограничен 256 MiB на старте. Остаток выделен Python, JVM overhead, памяти вне heap и другим компонентам. Spark Master работает как отдельный daemon; engine Worker advertises 6 cores / 22 GiB, executor heap — 18 GiB. Jupyter driver — 512 MiB JVM heap; 256 shuffle/write partitions, adaptive execution, локальные spill/event logs. Spark ETL запускается из Notebook 01 и завершается до CatBoost training в Engine. CatBoost — максимум 400k train rows, 350k calibration/test rows на split, 4 потока; latest forecast не сэмплируется. Полный массив 116 млн строк не собирается в pandas. PyArrow читает parquet батчами; для ClickHouse — блоки до 65 536. Для слабой машины уменьшите `TRAIN_CAP` до 150000, `EVAL_CAP` до 100000 и `ML_THREADS` до 2; если уменьшаете лимит Spark Worker или Jupyter, также уменьшите соответствующий executor/driver heap. Не запускайте Notebook 01 одновременно с Notebook 04; не запускайте запись в общие данные/артефакты из двух pipeline одновременно. Docker build может кратковременно использовать дополнительную память и место, лимиты не распространяются на build. Контролируйте `docker stats`. 31.5 GiB — сумма лимитов постоянно работающих сервисов, а не подтверждённый пик полного прогона.
 
 ### 1.4. Airflow и расписание
 
-Standalone для локального портфолио (SQLite/SequentialExecutor, не production HA). Логин `admin`, пароль — `docker compose exec airflow cat /opt/airflow/standalone_admin_password.txt` либо логи `docker compose logs airflow`. DAG `fresh_stockout_daily`, cron `0 3 * * *` UTC, `catchup=False`, один активный DAG run. По умолчанию paused: включите после первого ручного smoke run. Airflow отправляет job внутреннему engine (без доступа к Docker socket), ждёт его результат и помечает run failed при ошибке. Можно триггерить вручную:
+Standalone для локального портфолио (SQLite/SequentialExecutor, не production HA). Логин `admin`, пароль — `docker compose exec airflow cat /opt/airflow/standalone_admin_password.txt` либо логи `docker compose logs airflow`. DAG `fresh_stockout_daily`, cron `0 3 * * *` UTC, `catchup=False`, один активный DAG run. По умолчанию paused: включите после первого ручного smoke run. Airflow отправляет train-only job внутреннему engine (без доступа к Docker socket), ждёт его результат и помечает run failed при ошибке. Spark ETL и подготовка признаков выполняются из Notebook 01; Airflow не запускает Spark. Можно триггерить вручную:
 
 ```bash
-docker compose exec airflow airflow dags trigger fresh_stockout_daily --conf '{"mode":"real","download":true}'
+docker compose exec airflow airflow dags trigger fresh_stockout_daily --conf '{"mode":"real","download":false}'
 ```
 
-Job log в `models/artifacts/jobs/<job_id>.log`. `--conf` принимает `mode`, `asof`, `download`. Для демо передайте `{"mode":"demo","download":false}`. Schedule повторно запускает полный пакетный цикл; это учебная реализация, не инкрементальная production CDC. Если engine рестартовал в ходе job, проверьте лог и запустите DAG повторно.
+Job log в `models/artifacts/jobs/<job_id>.log`. `--conf` принимает `mode`, `asof`, `download`. Airflow не скачивает датасет и не запускает Spark: он выполняет train/score на уже подготовленных Notebook 01 features. Для демо передайте `{"mode":"demo","download":false}` только после подготовки соответствующих demo features. Schedule повторно обучает модель на последнем подготовленном горизонте; это учебная реализация, не инкрементальная production CDC. Если engine рестартовал в ходе job, проверьте лог и запустите DAG повторно.
 
 ## 2. Источник данных
 
@@ -98,11 +114,15 @@ Job log в `models/artifacts/jobs/<job_id>.log`. `--conf` принимает `mo
 
 ```mermaid
 flowchart LR
-    HF[FreshRetailNet parquet] --> S[Spark / validation]
-    S --> H[Hourly parquet 24h]
-    S --> F[Daily feature parquet]
+    HF[FreshRetailNet parquet] --> NB00[Notebook 00 download]
+    NB00 --> RAW[data/raw]
+    RAW --> DRIVER[Notebook 01 Spark driver]
+    DRIVER --> MASTER[Spark Standalone Master]
+    MASTER --> WORKER[Engine Spark Worker]
+    WORKER --> H[Hourly parquet 24h]
+    WORKER --> F[Daily feature parquet]
     H --> CH[(ClickHouse hourly)]
-    F --> ML[CatBoost classifier + regressor]
+    F --> ML[Engine CatBoost classifier + regressor]
     ML --> CAL[Platt calibration / test]
     CAL --> A[Atomic JSON report + CBM]
     CAL --> P[(ClickHouse predictions / run ID)]
@@ -110,16 +130,15 @@ flowchart LR
     CH --> API
     P --> API
     API --> UI[React dashboard]
-    AF[Airflow 03:00 UTC] --> S
-    NB[Jupyter] --> A
+    AF[Airflow train-only] --> ML
 ```
 
-* `scripts/` — Python-пакет приложения: конфигурация, IO, демогенератор, ML, метрики, API, worker, загрузка данных и ClickHouse.
-* `spark/` — PySpark ETL, календарные окна, контроль качества, 24-часовой parquet.
+* `scripts/` — Python-пакет приложения: конфигурация, IO, демогенератор, ML, метрики, API, Engine job worker, ClickHouse bootstrap и Spark daemon launchers. CLI pipeline выполняет только ML train/score по уже подготовленным features.
+* `spark/` — PySpark ETL, календарные окна, контроль качества и 24-часовой parquet; запускается только из Notebook 01.
 * `db/init/` — DDL фактов, staging, предиктов и daily view.
 * `frontend/` — React 18, Vite, Recharts, Framer Motion, Lucide, Nginx.
 * `airflow/scripts/` — DAG-файлы Airflow; эта папка назначена `AIRFLOW__CORE__DAGS_FOLDER` и монтируется в контейнер как `/opt/airflow/scripts`.
-* `models/notebooks/` — три Jupyter-ноутбука по EDA, ML-оценке и операционным потерям.
+* `models/notebooks/` — `00_download_dataset.ipynb` (скачивание), `01_data_quality_and_eda.ipynb` (Spark ETL + запуск ML через Engine), `02_ml_evaluation_and_decisions.ipynb`, `03_operations_and_lost_demand.ipynb`, `04_cleanup_dataset_and_spark.ipynb` (очистка и освобождение executors).
 * `models/artifacts/` — отчёт, прогнозы, метаданные Spark и журналы pipeline.
 * `models/<run_id>/` — веса моделей и калибровка.
 * `utils/` — PowerShell-скрипты и shell-скрипт запуска.

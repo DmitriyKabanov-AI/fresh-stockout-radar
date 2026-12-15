@@ -1,39 +1,66 @@
 # Validation record
 
-## Previous release checks
-- The bundled demo was generated with a real CatBoost classifier, positive-duration regressor and Platt calibrator trained on synthetic data. Source: `SYNTHETIC DEMO / pandas reference`; 17,280 daily rows, 13,056 training rows, 2,688 calibration rows, 1,344 test rows and 192 next-day pairs.
-- Seven automated checks passed in the previous release; the test suite and its dependencies have since been removed as requested. Those results are historical, not a new test run.
-- Python source parsing and React source syntax checks passed in the previous release.
-- All three Jupyter notebooks passed nbformat validation in the previous release.
+## Runtime topology
 
-## Current release configuration
-- Python application package moved from `radar/` to root `scripts/`; Python module commands now use `python -m scripts.cli`.
-- PowerShell and shell launch helpers are in root `utils/`.
-- Jupyter notebooks and mutable model/report artifacts are under `models/notebooks/` and `models/artifacts/`.
-- Airflow DAG source is under `airflow/scripts/`; Compose sets `AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/scripts` and mounts that directory read-only.
-- Spark Engine container limit: 28 GiB and 8 CPU cores (`local[8]`), with 24 GiB JVM driver heap.
-- Jupyter container limit: 768 MiB and 0.5 CPU, with `local[1]` and 384 MiB JVM driver heap.
-- Remaining limits: ClickHouse 1,536 MiB; Airflow 1,024 MiB; FastAPI 512 MiB; frontend 256 MiB. Total: 32,768 MiB (32 GiB).
-- ClickHouse uses the stock `clickhouse/clickhouse-server:24.8` server configuration; no custom XML is mounted. Compose applies the 1,536 MiB container memory limit. The healthcheck uses the native loopback endpoint and the configured ClickHouse credentials.
-- Existing private Parser host ports remain 18470–18475 on `10.11.10.204`.
+- `spark-master` is a persistent Apache Spark Standalone Master. Its web UI is published on `SERVER_BIND_IP:SPARK_HOST_PORT` (Parser: `10.11.10.204:18474`); internal RPC endpoint is `spark://spark-master:7077`.
+- `engine` runs the Spark Worker (6 cores / 22 GiB advertised) and the internal Engine job API on port 8001. The API remains private to the Compose network.
+- `notebook` is the Spark driver/client. It connects to the Master and launches ETL from `models/notebooks/01_data_quality_and_eda.ipynb`. Driver JVM heap is 512 MiB.
+- Spark executors use 18 GiB heap. The Worker container limit is 27 GiB.
+- The Master UI remains available when no Spark application is running. It shows registered workers and active/completed applications. Application UI 4040 is driver-local and is not the published 18474 endpoint.
 
-## Dependency alignment
-- Shared dependency versions for FastAPI, Uvicorn, Pydantic, ClickHouse Connect, NumPy, SciPy, scikit-learn, joblib, pandas, matplotlib, JupyterLab, ipykernel, nbformat and ipywidgets are aligned with the supplied Franklins Knowledge Hub requirements file.
-- Project-specific PySpark, PyArrow, CatBoost, Hugging Face Hub and Requests dependencies remain included.
+## Jupyter workflow
+
+1. `00_download_dataset.ipynb` downloads the official FreshRetailNet-50K revision `c374e85` to `data/raw` and validates parquet metadata. It does not start Spark.
+2. `01_data_quality_and_eda.ipynb` checks that the Master has an `ALIVE` Worker, acquires the shared pipeline lock, runs `spark.prepare.run("real")` from the notebook kernel, publishes hourly facts to ClickHouse, releases the lock, and submits CatBoost training to the Engine job API. ML training therefore runs in the 27 GiB Engine container rather than the 1 GiB Jupyter container.
+3. `02_ml_evaluation_and_decisions.ipynb` and `03_operations_and_lost_demand.ipynb` inspect the published real report.
+4. `04_cleanup_dataset_and_spark.ipynb` stops Spark contexts in the current kernel, waits until the Master reports no active applications, then removes raw/processed parquet and Spark temporary/event-log files. It leaves Master/Worker daemons running, so the Master UI remains available.
+
+The CLI `pipeline` command is train/score-only. It consumes features already produced by Notebook 01 and does not launch Spark. Airflow uses this train-only path; it does not download data or run Spark ETL.
+
+## ClickHouse bootstrap
+
+`db-init` runs after the ClickHouse native healthcheck succeeds and before API, Engine and Jupyter are marked ready. The healthcheck explicitly selects the always-present `default` database so a missing `radar` database cannot block the bootstrap job. `scripts.init_db` connects to the always-present `default` database, executes `CREATE DATABASE IF NOT EXISTS radar`, applies the idempotent DDL in `db/init/01-schema.sql`, and verifies `hourly`, `hourly_stage`, `predictions`, and `daily_stockouts`.
+
+This explicitly handles existing Docker volumes: ClickHouse's `/docker-entrypoint-initdb.d` scripts and `CLICKHOUSE_DB` environment variable are first-initialization mechanisms and are not replayed when `/var/lib/clickhouse` already contains data. The custom `db/memory.xml` bind mount is not used; the stock ClickHouse server configuration avoids the earlier background-pool startup failure.
+
+Do not remove the `ch-data` volume and do not run `docker compose down -v` to resolve a missing database.
+
+## Frontend behavior
+
+- Frontend accepts only complete schema-version 1 reports with `source=real` and `spark.source=real`.
+- Synthetic demo artifacts remain in the project for local debugging but are not rendered as FreshRetailNet results.
+- If a real report is not yet available, the dashboard shows only a compact inline status strip; it does not show a large start/welcome panel.
+
+## Resource limits
+
+- Engine Worker: 27 GiB container; 22 GiB advertised Worker memory; 6 cores.
+- Spark Master: 512 MiB.
+- Jupyter: 1 GiB container; 512 MiB driver heap.
+- ClickHouse: 1,280 MiB.
+- Airflow: 1,024 MiB.
+- FastAPI: 512 MiB.
+- Frontend: 256 MiB.
+- Persistent service limits total 31.5 GiB. One-shot `db-init` is capped at 256 MiB during startup.
+
+These are configured limits, not a measured peak. Leave additional host memory for the OS, Docker and other projects.
 
 ## Static verification scope
-The Compose file was updated to remove the custom ClickHouse XML mount. This patch was checked for the expected volume entries and YAML structure. It does not claim a new deployment run on Parser.
+
+The patch is checked for Python syntax, shell syntax, JSX transpilation, notebook JSON/code-cell syntax, Compose YAML parsing, required paths, and ZIP integrity.
 
 ## Not executed in preparation environment
-Docker Engine/daemon, Spark/PySpark, PyArrow and ClickHouse were unavailable; network access to npm, PyPI and Hugging Face was not available. Therefore no full FreshRetailNet download, 116.4-million-row Spark run, ClickHouse ingestion, Airflow end-to-end execution, browser rendering or actual resource-peak measurement was performed here. The included model/report artifacts are synthetic demo outputs, not real FreshRetailNet results.
 
-## Local verification order on Parser
-1. Run `docker compose config --quiet`.
-2. Run `docker compose up -d --force-recreate clickhouse`.
-3. Check `docker compose ps -a clickhouse`; it should report `healthy`.
-4. Run `docker compose up -d` and verify all six containers with `docker compose ps`.
-5. Check `docker stats --no-stream`.
-6. Run `docker compose exec -T engine python -m scripts.cli pipeline --mode demo` to validate the Spark + ClickHouse path on generated data.
-7. Run `docker compose exec -T engine python -m scripts.cli pipeline --mode real --download` for the official dataset.
+No connection to Parser, Docker daemon, Spark Master, Spark Worker, ClickHouse or the live Jupyter service was available from the preparation environment. Therefore the real 4.85-million-row FreshRetailNet ETL, ClickHouse publication, Spark Worker registration and browser rendering must be confirmed on Parser after applying the patch.
 
-Do not present synthetic demo metrics as measured performance on FreshRetailNet or as production outcomes in a CV.
+## Parser verification
+
+```bash
+docker compose config --quiet
+docker compose up -d --build --force-recreate clickhouse db-init spark-master engine notebook api frontend airflow
+docker compose ps
+docker compose logs --tail=100 db-init spark-master engine
+```
+
+Open the Spark Master UI at `http://10.11.10.204:18474`. It should show one Worker in state `ALIVE`, with 6 cores and approximately 22 GiB available memory.
+
+Then run Notebook 00 followed by Notebook 01 from JupyterLab. No Spark command is required in the console.

@@ -13,6 +13,7 @@ def health(): return {'status':'ok'}
 def submit(job:Job):
     global active
     if job.mode not in ('real','demo'): raise HTTPException(400,'Bad mode')
+    if job.download: raise HTTPException(400,'Dataset download and Spark ETL are notebook-only: use Notebook 00 and Notebook 01 in JupyterLab.')
     if job.asof:
         from datetime import date
         try: date.fromisoformat(job.asof)

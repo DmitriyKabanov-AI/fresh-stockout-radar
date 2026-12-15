@@ -11,11 +11,34 @@ def run(mode='real'):
     def mark(name):
         nonlocal t
         now=time.perf_counter(); timings[name]=round(now-t,3); t=now
-    spark=(SparkSession.builder.appName('Fresh Stockout Radar').master(os.getenv('SPARK_MASTER','local[8]'))
+    master = os.getenv('SPARK_MASTER', 'spark://spark-master:7077')
+    (DATA / 'spark-temp').mkdir(parents=True, exist_ok=True)
+    (DATA.parent / 'spark-state').mkdir(parents=True, exist_ok=True)
+    spark=(SparkSession.builder.appName('Fresh Stockout Radar · FreshRetailNet-50K').master(master)
+        .config('spark.submit.deployMode','client')
+        .config('spark.driver.memory',os.getenv('SPARK_DRIVER_MEMORY','512m'))
+        .config('spark.driver.host',os.getenv('SPARK_DRIVER_HOST','notebook'))
+        .config('spark.driver.bindAddress','0.0.0.0')
+        .config('spark.driver.port',os.getenv('SPARK_DRIVER_PORT','37001'))
+        .config('spark.blockManager.port',os.getenv('SPARK_BLOCKMANAGER_PORT','37002'))
+        .config('spark.driver.maxResultSize','512m')
+        .config('spark.executor.memory',os.getenv('SPARK_EXECUTOR_MEMORY','18g'))
+        .config('spark.executor.cores',os.getenv('SPARK_EXECUTOR_CORES','6'))
+        .config('spark.cores.max',os.getenv('SPARK_CORES_MAX','6'))
+        .config('spark.executor.instances','1')
+        .config('spark.rpc.askTimeout','300s')
+        .config('spark.network.timeout','600s')
+        .config('spark.executor.heartbeatInterval','60s')
         .config('spark.sql.shuffle.partitions',os.getenv('SPARK_SHUFFLE_PARTITIONS','256'))
-        .config('spark.sql.adaptive.enabled','true').config('spark.sql.session.timeZone','UTC')
-        .config('spark.driver.maxResultSize','1g').config('spark.ui.bindAddress','0.0.0.0').config('spark.ui.port',os.getenv('SPARK_UI_PORT','4040')).config('spark.local.dir',str(DATA/'spark-temp'))
-        .config('spark.eventLog.enabled','true').config('spark.eventLog.dir',(DATA.parent/'spark-state').as_uri()).getOrCreate())
+        .config('spark.sql.adaptive.enabled','true')
+        .config('spark.sql.session.timeZone','UTC')
+        .config('spark.ui.enabled','true')
+        .config('spark.ui.bindAddress','0.0.0.0')
+        .config('spark.ui.port',os.getenv('SPARK_UI_PORT','4040'))
+        .config('spark.local.dir',str(DATA/'spark-temp'))
+        .config('spark.eventLog.enabled','true')
+        .config('spark.eventLog.dir',(DATA.parent/'spark-state').as_uri())
+        .getOrCreate())
     spark.sparkContext.setLogLevel('WARN')
     try:
         if mode=='demo':
@@ -64,10 +87,7 @@ def run(mode='real'):
         cols=['dt','target_date',*FEATURES,'profile','target_hours','target_sales','target_status','target_hour_sales','target_split']
         (d.select(*cols).write.mode('overwrite').parquet(str(DATA/'processed'/'features')))
         mark('Lag windows, censored-demand profile & next-day labels')
-        meta=dict(mode='local',spark_version=spark.version,master=spark.sparkContext.master,app_id=spark.sparkContext.applicationId,default_parallelism=spark.sparkContext.defaultParallelism,shuffle_partitions=int(spark.conf.get('spark.sql.shuffle.partitions')),driver_memory=spark.sparkContext.getConf().get('spark.driver.memory','1g'),daily_rows=n,hourly_rows=n*24,invalid_rows=invalid,stores=span[2],products=span[3],date_min=str(span[0]),date_max=str(span[1]),timings=timings,source=mode)
+        meta=dict(mode='standalone',spark_version=spark.version,master=spark.sparkContext.master,app_id=spark.sparkContext.applicationId,default_parallelism=spark.sparkContext.defaultParallelism,shuffle_partitions=int(spark.conf.get('spark.sql.shuffle.partitions')),driver_memory=spark.sparkContext.getConf().get('spark.driver.memory','512m'),executor_memory=spark.sparkContext.getConf().get('spark.executor.memory','18g'),executor_cores=spark.sparkContext.getConf().get('spark.executor.cores','6'),daily_rows=n,hourly_rows=n*24,invalid_rows=invalid,stores=span[2],products=span[3],date_min=str(span[0]),date_max=str(span[1]),timings=timings,source=mode)
         atomic_json(ART/'spark.json',meta)
         return meta
     finally: spark.stop()
-if __name__=='__main__':
-    import sys
-    run(sys.argv[1] if len(sys.argv)>1 else 'real')

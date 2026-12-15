@@ -14,4 +14,4 @@ show FastAPI api 8000 /docs
 show Airflow airflow 8080 ''
 show ClickHouse clickhouse 8123 /play
 show JupyterLab notebook 8888 /lab
-show 'Spark UI (active job only)' engine 4040 ''
+show 'Spark Master UI' spark-master 8080 ''
