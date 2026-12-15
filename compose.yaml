@@ -38,13 +38,21 @@ services:
       - ./db/memory.xml:/etc/clickhouse-server/config.d/memory.xml:ro
     ports:
       - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${CH_HOST_PORT:?Set CH_HOST_PORT in .env}:8123"
-    mem_limit: ${CH_MEM_LIMIT:-1280m}
+    mem_limit: ${CH_MEM_LIMIT:-1536m}
     cpus: 1
     healthcheck:
-      test: ['CMD-SHELL', 'clickhouse-client --user radar --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1"']
+      # Explicit loopback/native endpoint and the same credentials configured for the server.
+      test:
+        - CMD-SHELL
+        - >-
+          clickhouse-client --host 127.0.0.1 --port 9000
+          --user "$${CLICKHOUSE_USER:-radar}"
+          --password "$${CLICKHOUSE_PASSWORD}"
+          --query "SELECT 1" >/dev/null
       interval: 10s
-      timeout: 5s
-      retries: 15
+      timeout: 10s
+      retries: 20
+      start_period: 60s
 
   engine:
     <<: *runtime
@@ -120,7 +128,7 @@ services:
     command: ['jupyter', 'lab', '--ip=0.0.0.0', '--port=8888', '--no-browser', '--allow-root', '--ServerApp.allow_remote_access=True', '--ServerApp.root_dir=/app/models/notebooks']
     ports:
       - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${JUPYTER_HOST_PORT:?Set JUPYTER_HOST_PORT in .env}:8888"
-    mem_limit: ${NOTEBOOK_MEM_LIMIT:-1g}
+    mem_limit: ${NOTEBOOK_MEM_LIMIT:-768m}
     cpus: 0.5
     depends_on:
       clickhouse:

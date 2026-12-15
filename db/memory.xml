@@ -1,5 +1,6 @@
 <clickhouse>
-  <max_server_memory_usage>900000000</max_server_memory_usage>
+  <!-- 1.5 GiB container; reserve headroom for allocator, caches and background threads. -->
+  <max_server_memory_usage>1100000000</max_server_memory_usage>
   <background_pool_size>2</background_pool_size>
   <background_merges_mutations_concurrency_ratio>1</background_merges_mutations_concurrency_ratio>
   <mark_cache_size>67108864</mark_cache_size>
