@@ -10,7 +10,7 @@ x-runtime: &runtime
     CH_USER: radar
     CH_PASSWORD: ${CH_PASSWORD:?Set CH_PASSWORD in .env}
     SPARK_MASTER: spark://spark-master:7077
-    SPARK_DRIVER_MEMORY: ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m}
+    SPARK_DRIVER_MEMORY: 512m
     SPARK_DRIVER_HOST: engine
     SPARK_DRIVER_PORT: 37001
     SPARK_BLOCKMANAGER_PORT: 37002
@@ -19,7 +19,7 @@ x-runtime: &runtime
     SPARK_CORES_MAX: ${SPARK_CORES_MAX:-6}
     SPARK_LOCAL_DIRS: /app/data/spark-temp
     SPARK_UI_PORT: 4040
-    PYSPARK_SUBMIT_ARGS: "--driver-memory ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m} pyspark-shell"
+    PYSPARK_SUBMIT_ARGS: "--driver-memory 512m pyspark-shell"
     SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
     SPARK_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
     TRAIN_CAP: ${TRAIN_CAP:-400000}
@@ -101,10 +101,10 @@ services:
       SPARK_WORKER_HOST: engine
       SPARK_WORKER_PORT: 7078
       SPARK_WORKER_WEBUI_PORT: 8081
-      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-22g}
+      SPARK_WORKER_MEMORY: 24g
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-6}
       SPARK_DAEMON_MEMORY: 1g
-    mem_limit: ${SPARK_WORKER_CONTAINER_LIMIT:-27g}
+    mem_limit: 27g
     cpus: 8
     healthcheck:
       test:
@@ -185,14 +185,14 @@ services:
       SPARK_MASTER: spark://spark-master:7077
       SPARK_MASTER_UI_URL: http://spark-master:8080
       SPARK_DRIVER_HOST: notebook
-      SPARK_DRIVER_MEMORY: ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m}
+      SPARK_DRIVER_MEMORY: 3g
       SPARK_DRIVER_PORT: 37001
       SPARK_BLOCKMANAGER_PORT: 37002
       SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-18g}
       SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-6}
       SPARK_CORES_MAX: ${SPARK_CORES_MAX:-6}
       SPARK_LOCAL_DIRS: /app/data/spark-temp
-      PYSPARK_SUBMIT_ARGS: "--driver-memory ${NOTEBOOK_SPARK_DRIVER_MEMORY:-512m} pyspark-shell"
+      PYSPARK_SUBMIT_ARGS: "--driver-memory 3g pyspark-shell"
       SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
       SPARK_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
       ML_THREADS: ${NOTEBOOK_ML_THREADS:-1}
@@ -208,7 +208,7 @@ services:
       - --ServerApp.root_dir=/app/models/notebooks
     ports:
       - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${JUPYTER_HOST_PORT:?Set JUPYTER_HOST_PORT in .env}:8888"
-    mem_limit: ${NOTEBOOK_MEM_LIMIT:-1g}
+    mem_limit: 5g
     cpus: 0.5
     depends_on:
       clickhouse:
