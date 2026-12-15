@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <clickhouse>
-  <!-- ClickHouse container limit: 1.5 GiB. Keep server-level memory below the cgroup limit. -->
+  <!-- ClickHouse container limit: 1.5 GiB; leave headroom for allocator and background work. -->
   <max_server_memory_usage>1100000000</max_server_memory_usage>
 
   <!-- Small background pools for the 1.5 GiB / 1 CPU ClickHouse container. -->
@@ -8,13 +8,14 @@
   <background_merges_mutations_concurrency_ratio>1</background_merges_mutations_concurrency_ratio>
 
   <!--
-    ClickHouse 24.8 validates this MergeTree threshold against:
-    background_pool_size * background_merges_mutations_concurrency_ratio = 2.
-    The default value (20) made the server exit with Code 36.
-    Keep the threshold at 1 so mutations remain schedulable with this small pool.
+    ClickHouse 24.8 validates MergeTree free-entry thresholds against:
+      background_pool_size * background_merges_mutations_concurrency_ratio = 2.
+    Both defaults (20 and 8) exceeded that capacity and caused startup exit code 36.
+    Keep both thresholds at 1 for this deliberately small background pool.
   -->
   <merge_tree>
     <number_of_free_entries_in_pool_to_execute_mutation>1</number_of_free_entries_in_pool_to_execute_mutation>
+    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>1</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
   </merge_tree>
 
   <mark_cache_size>67108864</mark_cache_size>
