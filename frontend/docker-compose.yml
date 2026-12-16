@@ -1,0 +1,13 @@
+# Standalone demo: `docker compose up --build` → http://localhost:8080 with mock data.
+# For the real stack use docker-compose.snippet.yml in the project root compose file.
+services:
+  frontend:
+    build:
+      context: .
+      args:
+        VITE_API_URL: /api
+        VITE_USE_MOCKS: "true"
+    image: fresh-stockout-radar-frontend:demo
+    ports:
+      - "8080:80"
+    restart: unless-stopped

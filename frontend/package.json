@@ -1,22 +1,58 @@
 {
-  "name": "fresh-stockout-radar-ui",
-  "version": "1.0.0",
+  "name": "fresh-stockout-radar-frontend",
   "private": true,
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 18476 --strictPort",
-    "build": "vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 18476 --strictPort"
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "typecheck": "tsc -b --noEmit"
+  },
+  "msw": {
+    "workerDirectory": [
+      "public"
+    ]
   },
   "dependencies": {
-    "react": "18.3.1",
-    "react-dom": "18.3.1",
-    "framer-motion": "11.18.2",
-    "recharts": "2.15.1",
-    "lucide-react": "0.468.0"
+    "@tanstack/react-query": "^5.108.7",
+    "clsx": "^2.1.1",
+    "echarts": "^5.6.0",
+    "echarts-for-react": "^3.1.0",
+    "framer-motion": "^11.18.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.6",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
-    "vite": "6.1.0",
-    "@vitejs/plugin-react": "4.3.4"
+    "@eslint/js": "^9.39.5",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^20.19.43",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.7.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
+    "jsdom": "^25.0.1",
+    "msw": "^2.15.0",
+    "postcss": "^8.5.35",
+    "prettier": "^3.10.3",
+    "prettier-plugin-tailwindcss": "^0.8.1",
+    "tailwindcss": "^3.4.19",
+    "typescript": "5.6",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^5.4.21",
+    "vitest": "^2.1.9"
   }
 }

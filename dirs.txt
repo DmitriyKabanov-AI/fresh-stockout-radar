@@ -15,6 +15,7 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\raw
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\db\init
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\components
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\components\middle
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\c52a8451de5940888731648752d1d95d
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\notebooks

@@ -1,0 +1,57 @@
+/*
+ * Design tokens. Colors are stored as "R G B" triplets so Tailwind can apply alpha
+ * (bg-risk-high/10). Risk colors are chosen to pass WCAG AA as text on --surface.
+ */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: 247 248 250;
+  --surface: 255 255 255;
+  --surface-2: 240 242 245;
+  --border: 223 227 233;
+  --text: 20 23 28;
+  --text-muted: 85 94 108;
+  --accent: 36 87 214;
+  --accent-fg: 255 255 255;
+  --risk-low: 30 122 71;
+  --risk-mid: 138 90 0;
+  --risk-high: 182 70 26;
+  --risk-critical: 183 28 28;
+  --stockout-zone: 198 40 40;
+  --chart-1: 36 87 214;
+  --chart-2: 224 97 43;
+  --chart-3: 46 139 87;
+  --chart-4: 201 138 0;
+  --chart-5: 124 77 255;
+  --shadow: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 3px rgb(16 24 40 / 0.04);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --space: 4px;
+  --dur-fast: 150ms;
+  --dur-base: 250ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: 14 17 22;
+  --surface: 22 26 33;
+  --surface-2: 29 34 43;
+  --border: 42 48 58;
+  --text: 232 235 240;
+  --text-muted: 154 163 178;
+  --accent: 110 155 255;
+  --accent-fg: 10 14 20;
+  --risk-low: 76 195 138;
+  --risk-mid: 242 181 68;
+  --risk-high: 255 138 91;
+  --risk-critical: 255 107 107;
+  --stockout-zone: 255 107 107;
+  --chart-1: 110 155 255;
+  --chart-2: 255 138 91;
+  --chart-3: 76 195 138;
+  --chart-4: 242 181 68;
+  --chart-5: 179 146 255;
+  --shadow: none;
+}

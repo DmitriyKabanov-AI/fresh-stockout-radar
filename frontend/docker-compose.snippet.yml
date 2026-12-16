@@ -1,0 +1,17 @@
+# Add this service to the project's main docker-compose.yml.
+# Assumes the FastAPI service is called `api` and listens on 8000 inside the network
+# (adjust API_UPSTREAM if your service name/port differ).
+services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: /api
+        VITE_USE_MOCKS: "false"
+    environment:
+      API_UPSTREAM: http://api:8000
+    depends_on:
+      - api
+    ports:
+      - "18470:80"   # matches the default RADAR_CORS_ORIGINS port in api.py
+    restart: unless-stopped
