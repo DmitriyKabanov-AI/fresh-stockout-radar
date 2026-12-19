@@ -24,7 +24,7 @@ def ensure_schema():
     """Create radar DB/tables even when an existing Docker volume skipped init scripts."""
     sql_path = ROOT / "db" / "init" / "01-schema.sql"
     if not sql_path.is_file():
-        raise FileNotFoundError(f"ClickHouse schema file not found: {sql_path}")
+        raise FileNotFoundError(f"Не найден файл схемы ClickHouse: {sql_path}")
 
     c = _connect("default")
     try:
@@ -41,7 +41,7 @@ def ensure_schema():
         present = {row[0] for row in tables}
         missing = sorted(required - present)
         if missing:
-            raise RuntimeError(f"ClickHouse schema bootstrap incomplete; missing: {missing}")
+            raise RuntimeError(f"Схема ClickHouse не полная; отсутствуют: {missing}")
         return {"database": "radar", "tables": sorted(present)}
     finally:
         c.close()
@@ -75,10 +75,10 @@ def publish_hourly():
                 c.insert_arrow("hourly_stage", tab)
                 total += len(tab)
         if not total:
-            raise RuntimeError("No hourly rows to publish")
+            raise RuntimeError("Нет почасовых строк для публикации")
         stored = c.query("SELECT count() FROM hourly_stage").result_rows[0][0]
         if stored != total:
-            raise RuntimeError(f"Hourly row-count mismatch: expected {total}, got {stored}")
+            raise RuntimeError(f"Несовпадение почасовых строк: ожидалось {total}, получено {stored}")
         c.command("EXCHANGE TABLES hourly AND hourly_stage")
         c.command("TRUNCATE TABLE hourly_stage")
         return total
@@ -112,6 +112,6 @@ def publish_predictions(run_id, rows):
             parameters={"rid": run_id},
         ).result_rows[0][0]
         if n != len(rows):
-            raise RuntimeError(f"Prediction count mismatch: expected {len(rows)}, got {n}")
+            raise RuntimeError(f"Несовпадение числа прогнозов: ожидалось {len(rows)}, получено {n}")
     finally:
         c.close()

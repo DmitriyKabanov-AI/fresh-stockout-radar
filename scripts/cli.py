@@ -12,34 +12,38 @@ def pipeline(mode="real", asof=None, download=False, publish=True):
 
     if download:
         raise RuntimeError(
-            "Dataset download is notebook-only: run 00_download_dataset.ipynb. "
-            "Spark ETL is notebook-only: run 01_data_quality_and_eda.ipynb."
+            "Загрузка данных выполняется в 00_download_dataset.ipynb. "
+            "Spark запускается в 01_data_quality_and_eda.ipynb."
         )
 
     feature_path = DATA / "processed" / "features"
     if not feature_path.exists():
         raise RuntimeError(
-            "Spark features are missing. Run models/notebooks/"
-            "01_data_quality_and_eda.ipynb in JupyterLab first."
+            "Признаки Spark отсутствуют. Выполните models/notebooks/"
+            "01_data_quality_and_eda.ipynb в JupyterLab."
         )
 
     meta_path = ART / "spark.json"
     if not meta_path.is_file():
         raise RuntimeError(
-            "Spark metadata is missing. Run models/notebooks/"
-            "01_data_quality_and_eda.ipynb in JupyterLab first."
+            "Метаданные Spark отсутствуют. Выполните models/notebooks/"
+            "01_data_quality_and_eda.ipynb в JupyterLab."
         )
     meta = read_json(meta_path)
     if meta.get("source") != mode:
         raise RuntimeError(
-            f"Prepared feature source is {meta.get('source')!r}, requested {mode!r}."
+            f"Источник подготовленных признаков: {meta.get('source')!r}, запрошен {mode!r}."
         )
 
     if publish:
         from .warehouse import ensure_schema
         ensure_schema()
 
-    return run(load_splits(asof), meta, source=mode, publish=publish)
+    started = time.perf_counter()
+    splits = load_splits(asof)
+    split_seconds = round(time.perf_counter() - started, 3)
+    return run(splits, meta, source=mode, publish=publish,
+               initial_timings={"Load chronological splits": split_seconds})
 
 
 def main():
@@ -59,7 +63,7 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Another pipeline is running")
+            raise SystemExit("Другой расчёт уже выполняется")
 
         if args.command == "download":
             from .download import run as fetch
@@ -70,12 +74,11 @@ def main():
             if not args.no_warehouse:
                 from .warehouse import ensure_schema
                 ensure_schema()
-            run(
-                load_splits(args.asof),
-                meta,
-                source=meta["source"],
-                publish=not args.no_warehouse,
-            )
+            started = time.perf_counter()
+            splits = load_splits(args.asof)
+            split_seconds = round(time.perf_counter() - started, 3)
+            run(splits, meta, source=meta["source"], publish=not args.no_warehouse,
+                initial_timings={"Load chronological splits": split_seconds})
         elif args.command == "pipeline":
             pipeline(
                 args.mode,

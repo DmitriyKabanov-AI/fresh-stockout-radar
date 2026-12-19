@@ -3,7 +3,7 @@ from sklearn import metrics as m
 
 def div(a,b): return float(a/b) if b else 0.
 def threshold(fp_cost,fn_cost):
-    if fp_cost<0 or fn_cost<0 or fp_cost+fn_cost<=0: raise ValueError('Invalid costs')
+    if fp_cost<0 or fn_cost<0 or fp_cost+fn_cost<=0: raise ValueError('Некорректная стоимость ошибок')
     return fp_cost/(fp_cost+fn_cost)
 def counts(y,p,t):
     tn,fp,fn,tp=m.confusion_matrix(y,p>=t,labels=[0,1]).ravel(); return dict(tn=int(tn),fp=int(fp),fn=int(fn),tp=int(tp))
@@ -41,3 +41,24 @@ def psi(ref,cur):
     edges=np.unique(np.quantile(ref,np.linspace(0,1,11)))[1:-1]
     edges=np.r_[-np.inf,edges,np.inf]; a=np.histogram(ref,edges)[0]/len(ref); b=np.histogram(cur,edges)[0]/len(cur)
     a=np.maximum(a,1e-6); b=np.maximum(b,1e-6); return float(np.sum((b-a)*np.log(b/a)))
+
+def daily_quality(y, calibrated, uncalibrated, expected_hours, actual_hours,
+                  baseline_hours, decision_threshold, c_fp, c_fn):
+    """Метрики одного дня независимой тестовой выборки."""
+    y=np.asarray(y,dtype=int)
+    calibrated=np.asarray(calibrated,dtype=float)
+    uncalibrated=np.asarray(uncalibrated,dtype=float)
+    c=counts(y,calibrated,decision_threshold)
+    tn,fp,fn,tp=(c[k] for k in ('tn','fp','fn','tp'))
+    both_classes=len(np.unique(y))==2
+    return dict(
+        roc_auc=float(m.roc_auc_score(y,calibrated)) if both_classes else None,
+        average_precision=float(m.average_precision_score(y,calibrated)) if both_classes else None,
+        brier_score=float(m.brier_score_loss(y,calibrated)),
+        brier_raw=float(m.brier_score_loss(y,uncalibrated)),
+        precision=float(tp/(tp+fp)) if tp+fp else None,
+        recall=float(tp/(tp+fn)) if tp+fn else None,
+        f1=float(m.f1_score(y,calibrated>=decision_threshold,zero_division=0)),
+        mae_hours=float(np.abs(np.asarray(expected_hours)-np.asarray(actual_hours)).mean()),
+        mae_baseline=float(np.abs(np.asarray(baseline_hours)-np.asarray(actual_hours)).mean()),
+        cost_per_1000=float((fp*c_fp+fn*c_fn)*1000/len(y)),**c)

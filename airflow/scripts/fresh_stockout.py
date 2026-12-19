@@ -11,8 +11,8 @@ def refresh():
     while time.monotonic()<deadline:
         r=requests.get(f'{url}/jobs/{job}',timeout=30); r.raise_for_status(); status=r.json()['state']
         if status=='success': return job
-        if status=='failed': raise RuntimeError(f'Pipeline failed; see models/artifacts/jobs/{job}.log')
+        if status=='failed': raise RuntimeError(f'Ошибка расчёта; откройте models/artifacts/jobs/{job}.log')
         time.sleep(20)
-    raise TimeoutError('Pipeline deadline exceeded')
+    raise TimeoutError('Превышено время ожидания расчёта')
 with DAG('fresh_stockout_daily',start_date=datetime(2024,1,1,tzinfo=timezone.utc),schedule='0 3 * * *',catchup=False,max_active_runs=1,default_args={'retries':0},is_paused_upon_creation=True,tags=['retail','spark','ml']) as dag:
     PythonOperator(task_id='train_score_monitor_from_notebook_features',python_callable=refresh,execution_timeout=timedelta(hours=24))

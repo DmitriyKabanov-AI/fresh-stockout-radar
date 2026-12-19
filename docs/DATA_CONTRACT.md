@@ -1,13 +1,57 @@
-# Data contracts
+# Контракты данных
 
-## Raw daily input
-Unique key `(store_id, product_id, dt)`; IDs nonnegative, dt ISO date, `hours_sale` array of 24 nonnegative finite values, `hours_stock_status` array of 24 flags (0 available, 1 out of stock). Sum status indices 6–21 must equal `stock_hour6_22_cnt`. For malformed rows pipeline fails rather than silently changing labels. Official train/eval parquet names set `source_split`; new data may supply the explicit column. No inventory quantity or prices available.
+## Исходные дневные записи
 
-## Feature records
-Key `(store_id,product_id,dt)`, dt as-of date, target_date=dt+1, `target_hours`, `target_status`, `target_hour_sales`, `target_sales`, `target_split` only for exact next date if present. `scripts/config.py::FEATURES` is model feature allowlist. All features reference only data through dt. `profile` length 16, positions 0–15 correspond 06:00–21:00. Missing lag is null, fallback profile is zero if no available demand history. Spark calendar range windows handle gaps.
+Уникальный ключ: `(store_id, product_id, dt)`. Идентификаторы неотрицательные, дата в ISO-формате.
+`hours_sale` — массив из 24 конечных неотрицательных значений нормализованных продаж,
+`hours_stock_status` — 24 флага (0 — наличие, 1 — дефицит).
+Сумма статусов с индексами 6–21 должна равняться `stock_hour6_22_cnt`.
+При некорректных строках расчёт останавливается, не меняя целевые значения.
+Официальные файлы train/eval определяют `source_split`; новые данные могут
+содержать этот столбец явно. Данных об остатках и ценах нет.
+Города и категории кодированы, исходные названия не опубликованы.
 
-## Forecast records
-Run ID + target_date + pair key. `probability` in [0,1]; `conditional_hours` clipped [1,16]; `expected_hours=probability*conditional_hours`; `demand_forecast=sum(profile)`; `lost_demand=expected_hours*mean(profile)` in normalized sales units. Forecast universe is every pair observed on the as-of date, capped by explicit failure if >250k (not silently sampled). Alerts are what-if based on constant FP/FN costs; no replenishment order is issued.
+## Признаки
 
-## Report publishing
-Report JSON schema_version=1: source, asof, target_date, run_id, summary, split counts/dates, calibrated and raw classification, baseline, calibration/test sweep, regression, demand evaluation, drift, trend, TreeSHAP, actual timings. Published only after immutable forecast rows are written. Local demo uses versioned predictions JSON. Warehouse mode uses run ID to select ClickHouse rows. Full hourly rebuild is atomically exchanged separately, before model publication; in case of subsequent failure, old prediction run remains readable, but historical facts may reflect the newer input (not a transactional snapshot spanning both tables).
+Ключ: `(store_id,product_id,dt)`; `dt` — дата информации, `target_date=dt+1`.
+`target_hours`, `target_status`, `target_hour_sales`, `target_sales`, `target_split`
+относятся строго к следующему календарному дню, если он присутствует.
+`scripts/config.py::FEATURES` — перечень допустимых признаков модели.
+Все признаки используют только данные вплоть до `dt`.
+Профиль `profile` содержит 16 значений (06:00–21:00). Отсутствующий лаг —
+null; при отсутствии истории продаж в наличии профиль заполняется нулями.
+Календарные окна Spark учитывают пропуски дат.
+
+## Записи прогноза
+
+Ключ: ID расчёта + целевая дата + пара магазин–товар.
+`probability` ∈ [0,1], `conditional_hours` ограничена [1,16].
+`expected_hours=probability*conditional_hours`, `demand_forecast=sum(profile)`,
+`lost_demand=expected_hours*mean(profile)` в нормализованных единицах.
+Область прогноза — все пары последней выбранной даты; при превышении 250 тыс.
+пар возникает явная ошибка (без скрытой выборки).
+Предупреждения зависят от сценария стоимости FP/FN; заказ не создаётся.
+
+## Отчёт и мониторинг
+
+Формат `report.json`, `schema_version=1`: источник, даты, ID расчёта, итоги,
+разбиение, классификация до и после калибровки, эвристика, пороги и матрицы
+ошибок, регрессия, спрос, дрейф, динамика, TreeSHAP и фактическое время этапов.
+В `trend` новых прогонов записываются ежедневные ROC-AUC, AP, Brier, точность,
+полнота, F1, MAE в часах, число ошибок и цена ошибок на 1000 прогнозов.
+Метрики, для которых отсутствуют данные или классы, могут быть null.
+`spark` дополнительно сохраняет число входных строк и снимок ресурсов
+рабочих узлов, если они доступны. Новые поля необязательны, отчёты старого
+формата остаются читаемыми. Отсутствующие данные не заменяются синтетикой.
+
+Отчёт публикуется атомарно только после записи неизменяемых строк прогноза.
+Локальный деморежим использует отдельный JSON прогнозов с ID расчёта;
+режим хранилища выбирает данные ClickHouse по этому ID.
+Полная перестройка почасовых фактов обменивает таблицы атомарно отдельно,
+до публикации модели. При ошибке последующего обучения старый прогноз
+остаётся читаемым, но история может уже отражать обновлённый источник.
+
+`GET /report` дополняет сохранённый отчёт полем `reference_labels` из
+`data/reference/*.csv`. Оно не влияет на модель, SQL или числовые
+идентификаторы. Отображается русское имя только для ID, которому в
+справочнике присвоены имя и источник. Подробнее — `data/reference/README.md`.

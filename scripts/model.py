@@ -6,7 +6,7 @@ import pandas as pd
 from catboost import CatBoostClassifier, CatBoostRegressor, Pool
 from sklearn.linear_model import LogisticRegression
 from .config import ART, MODELS, DATA, FEATURES, IDS, SEED, HOURS, COST_FP,COST_FN,TRAIN_CAP,EVAL_CAP,THREADS
-from .metrics import classification, regression, threshold, sweep, psi
+from .metrics import classification, regression, threshold, sweep, psi, daily_quality
 from .io import atomic_json,read_json
 
 def design(d):
@@ -32,11 +32,11 @@ def load_splits(asof=None):
     for b in source.to_batches(columns=['target_date','target_split'],filter=labeled,batch_size=65536):
         df=b.to_pandas(); train_dates.update(df.loc[df.target_split=='train','target_date'].unique()); eval_dates.update(df.loc[df.target_split=='eval','target_date'].unique())
     train_dates=sorted(train_dates); eval_dates=sorted(eval_dates)
-    if len(train_dates)<25: raise ValueError('Need at least 25 labeled training dates')
+    if len(train_dates)<25: raise ValueError('Нужно не менее 25 дат обучения с метками')
     if not eval_dates:
         eval_dates=train_dates[-7:]; train_dates=train_dates[:-7]
     first_eval=min(eval_dates); train_dates=[d for d in train_dates if d<first_eval]
-    if len(train_dates)<18: raise ValueError('Need enough dates before test')
+    if len(train_dates)<18: raise ValueError('Недостаточно дат до тестового периода')
     cut=train_dates[-min(14,max(5,len(train_dates)//5))]; test_start=first_eval
     def take(f,cap):
         n=source.count_rows(filter=f); rng=np.random.default_rng(SEED); parts=[]
@@ -45,7 +45,7 @@ def load_splits(asof=None):
         for b in source.to_batches(filter=f,batch_size=32768):
             x=b.to_pandas(); keep=rng.random(len(x))<frac
             if keep.any(): parts.append(x.loc[keep])
-        if not parts: raise ValueError('Empty chronological split')
+        if not parts: raise ValueError('Пустая хронологическая выборка')
         out=pd.concat(parts,ignore_index=True)
         if len(out)>cap: out=out.sample(cap,random_state=SEED)
         for k in ['dt','target_date']: out[k]=out[k].astype(str)
@@ -56,7 +56,7 @@ def load_splits(asof=None):
     te,nte=take(labeled & (datefield>=pa.scalar(test_start,type=pa.date32())),EVAL_CAP)
     # Scoring universe is the complete latest observed day (no sampling).
     f=dtfield==pa.scalar(asdate,type=pa.date32()); n=source.count_rows(filter=f)
-    if not n or n>250000: raise ValueError('Scoring date absent or exceeds 250k pairs; shard scoring first')
+    if not n or n>250000: raise ValueError('Дата прогноза отсутствует или число пар превышает 250 тыс.; разделите расчёт')
     current,_=take(f,n)
     return tr,va,te,current,dict(train_total=ntr,calibration_total=nva,test_total=nte)
 
@@ -65,14 +65,14 @@ def local_splits(d):
     tr=labeled[(labeled.target_split=='train')&(labeled.target_date<cut)]; va=labeled[(labeled.target_split=='train')&(labeled.target_date>=cut)]; te=labeled[labeled.target_split=='eval']; cur=d[d.dt==d.dt.max()]
     return tr,va,te,cur,dict(train_total=len(tr),calibration_total=len(va),test_total=len(te))
 
-def run(splits,meta,source='real',publish=False,output=None):
-    tr,va,te,cur,totals=splits; t=time.perf_counter(); timings={}
+def run(splits,meta,source='real',publish=False,output=None,initial_timings=None):
+    tr,va,te,cur,totals=splits; t=time.perf_counter(); timings=dict(initial_timings or {})
     def mark(k):
         nonlocal t
         now=time.perf_counter(); timings[k]=round(now-t,3); t=now
-    if not (tr.target_date.max()<va.target_date.min()<=va.target_date.max()<te.target_date.min()<=te.target_date.max()<=cur.dt.min()): raise ValueError('Temporal split overlap')
+    if not (tr.target_date.max()<va.target_date.min()<=va.target_date.max()<te.target_date.min()<=te.target_date.max()<=cur.dt.min()): raise ValueError('Пересечение временных выборок')
     y=(tr.target_hours>0).astype(int).to_numpy(); vy=(va.target_hours>0).astype(int).to_numpy(); ty=(te.target_hours>0).astype(int).to_numpy()
-    if min(len(np.unique(y)),len(np.unique(vy)),len(np.unique(ty)))<2: raise ValueError('Need both classes in every split')
+    if min(len(np.unique(y)),len(np.unique(vy)),len(np.unique(ty)))<2: raise ValueError('В каждой выборке нужны оба класса')
     iterations=int(os.getenv('ML_ITERATIONS','220' if source=='real' else '100'))
     params=dict(iterations=iterations,depth=6,learning_rate=.09,random_seed=SEED,thread_count=THREADS,verbose=False,allow_writing_files=False)
     clf=CatBoostClassifier(**params,loss_function='Logloss'); clf.fit(pool(tr,y)); mark('CatBoost classification')
@@ -91,6 +91,10 @@ def run(splits,meta,source='real',publish=False,output=None):
     monitored=['sales_today','oos_today','available_rate7','profile_mean','sales_mean7']
     for day,idx in te.groupby('target_date').indices.items():
         x=te.iloc[idx]; trend.append(dict(date=str(day),n=len(idx),actual=float(ty[idx].mean()),predicted=float(tp[idx].mean()),actual_hours=float(x.target_hours.mean()),expected_hours=float(ep[idx].mean()),estimated_lost_demand=float(loss_proxy[idx].sum()),observed_sales=float(x.target_sales.sum())))
+        # Ежедневные метрики на той же независимой выборке.
+        trend[-1].update(daily_quality(
+            ty[idx],tp[idx],tp_raw[idx],ep[idx],x.target_hours,
+            x.oos_mean7,tstar,COST_FP,COST_FN))
         vals={f:psi(reference[f],x[f]) for f in monitored}; drift.append(dict(date=str(day),**vals))
     vals={f:psi(reference[f],cur[f]) for f in monitored}; drift.append(dict(date=str(cur.target_date.iloc[0]),**vals))
     mark('Holdout evaluation & drift')

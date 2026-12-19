@@ -46,7 +46,7 @@ def run(mode='real'):
             d=spark.createDataFrame(generate().to_dict('records'))
         else:
             paths=sorted(str(p) for p in (DATA/'raw').rglob('*.parquet'))
-            if not paths: raise RuntimeError('No parquet files. Run download or add source files.')
+            if not paths: raise RuntimeError('Нет файлов Parquet. Выполните ноутбук 00 или добавьте исходные файлы.')
             d=spark.read.parquet(*paths).withColumn('_path',F.input_file_name())
             if 'source_split' not in d.columns:
                 d=d.withColumn('source_split',F.when(F.col('_path').rlike('(?i)(eval|test)'),F.lit('eval')).otherwise(F.lit('train')))
@@ -57,10 +57,10 @@ def run(mode='real'):
         for c in IDS: valid=valid & F.col(c).isNotNull() & (F.col(c)>=0)
         d=d.withColumn('_valid',F.coalesce(valid,F.lit(False)))
         invalid=d.filter(~F.col('_valid')).count()
-        if invalid: raise ValueError(f'{invalid} invalid daily rows; correct the source before processing')
+        if invalid: raise ValueError(f'{invalid} некорректных дневных строк; исправьте источник перед обработкой')
         d=d.drop('_valid','status_count').persist(StorageLevel.DISK_ONLY)
         n=d.count(); keys=['store_id','product_id']
-        if d.select(*keys,'dt').distinct().count()!=n: raise ValueError('Duplicate store/product/date keys')
+        if d.select(*keys,'dt').distinct().count()!=n: raise ValueError('Дублируются ключи магазин/товар/дата')
         span=d.agg(F.min('dt'),F.max('dt'),F.countDistinct('store_id'),F.countDistinct('product_id')).first()
         mark('Read & validate daily data')
         hourly=(d.select('dt',*IDS,F.posexplode(F.arrays_zip('hours_sale','hours_stock_status')).alias('hour','v'))
@@ -87,7 +87,7 @@ def run(mode='real'):
         cols=['dt','target_date',*FEATURES,'profile','target_hours','target_sales','target_status','target_hour_sales','target_split']
         (d.select(*cols).write.mode('overwrite').parquet(str(DATA/'processed'/'features')))
         mark('Lag windows, censored-demand profile & next-day labels')
-        meta=dict(mode='standalone',spark_version=spark.version,master=spark.sparkContext.master,app_id=spark.sparkContext.applicationId,default_parallelism=spark.sparkContext.defaultParallelism,shuffle_partitions=int(spark.conf.get('spark.sql.shuffle.partitions')),driver_memory=spark.sparkContext.getConf().get('spark.driver.memory','512m'),executor_memory=spark.sparkContext.getConf().get('spark.executor.memory','18g'),executor_cores=spark.sparkContext.getConf().get('spark.executor.cores','6'),daily_rows=n,hourly_rows=n*24,invalid_rows=invalid,stores=span[2],products=span[3],date_min=str(span[0]),date_max=str(span[1]),timings=timings,source=mode)
+        meta=dict(mode='standalone',spark_version=spark.version,master=spark.sparkContext.master,app_id=spark.sparkContext.applicationId,default_parallelism=spark.sparkContext.defaultParallelism,shuffle_partitions=int(spark.conf.get('spark.sql.shuffle.partitions')),driver_memory=spark.sparkContext.getConf().get('spark.driver.memory','512m'),executor_memory=spark.sparkContext.getConf().get('spark.executor.memory','18g'),executor_cores=spark.sparkContext.getConf().get('spark.executor.cores','6'),raw_rows=raw_n,daily_rows=n,hourly_rows=n*24,invalid_rows=invalid,cores_max=int(spark.sparkContext.getConf().get("spark.cores.max", "6")),executor_instances=int(spark.sparkContext.getConf().get("spark.executor.instances", "1")),stores=span[2],products=span[3],date_min=str(span[0]),date_max=str(span[1]),timings=timings,source=mode)
         atomic_json(ART/'spark.json',meta)
         return meta
     finally: spark.stop()

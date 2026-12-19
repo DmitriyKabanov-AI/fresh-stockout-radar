@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 SPARK_HOME="${SPARK_HOME:-$(python -c 'import pathlib,pyspark; print(pathlib.Path(pyspark.__file__).resolve().parent)')}"
 if [[ ! -x "${SPARK_HOME}/bin/spark-class" ]]; then
-  echo "Spark launcher not found under ${SPARK_HOME}" >&2
+  echo "Не найдена программа запуска Spark в ${SPARK_HOME}" >&2
   exit 1
 fi
 
