@@ -1,7 +1,7 @@
 import React,{useMemo,useState} from 'react';
 import {motion} from 'framer-motion';
 import {ResponsiveContainer,BarChart,Bar,CartesianGrid,XAxis,YAxis,Tooltip,Legend} from 'recharts';
-import {ExternalLink} from 'lucide-react';
+import {ExternalLink} from './icons';
 import {Panel,Plot,Bars,fmt,pct,palette} from './ui';
 import {labels,featureLabels,stageLabels,splitLabels} from './labels';
 
