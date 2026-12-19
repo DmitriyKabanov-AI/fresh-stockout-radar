@@ -1,20 +1,14 @@
-# syntax=docker/dockerfile:1.7
-# ---- build ----
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+COPY package.json ./
+RUN npm install --no-audit --no-fund --no-save recharts@2.15.1
 COPY . .
-ARG VITE_API_URL=/api
-ARG VITE_USE_MOCKS=false
-ENV VITE_API_URL=$VITE_API_URL VITE_USE_MOCKS=$VITE_USE_MOCKS
+ARG VITE_API_URL
+ARG VITE_AIRFLOW_URL
+ARG VITE_JUPYTER_URL
+ARG VITE_SPARK_URL
+ARG VITE_CH_URL
 RUN npm run build
-
-# ---- runtime ----
-FROM nginx:1.27-alpine AS runtime
-# Upstream FastAPI; substituted into the template at container start.
-ENV API_UPSTREAM=http://api:8000
-COPY nginx.conf /etc/nginx/templates/default.conf.template
+FROM nginx:1.27-alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
-EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD wget -qO- http://127.0.0.1/healthz || exit 1
