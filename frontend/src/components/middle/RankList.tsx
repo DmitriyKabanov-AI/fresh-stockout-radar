@@ -9,12 +9,14 @@ export function RankList({
   name,
   detail,
   limit,
+  filter,
 }: {
   rows: GroupRow[];
   idKey: 'store_id' | 'product_id';
   name: string;
   detail: (r: GroupRow) => string;
   limit?: number;
+  filter?: number;
 }) {
   const max = Math.max(...rows.map((r) => r.lost_demand), 1e-9);
   const param = idKey === 'store_id' ? 'store' : 'product';
@@ -23,7 +25,7 @@ export function RankList({
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col">{name}</th>
-          <th scope="col">Предупреждения</th>
+          <th scope="col" title="Дефицит в последний день данных, в часы торговли">Факт дефицита</th><th scope="col">Предупреждения</th>
           <th scope="col">Средний риск</th>
           <th scope="col" title="Медиана времени начала среди предупреждений">
             Начало дефицита
@@ -37,11 +39,12 @@ export function RankList({
         {rows.slice(0, limit).map((r) => (
           <tr role="row" key={r[idKey]}>
             <td role="cell">
-              <Link to={'/risks?' + param + '=' + r[idKey]}>
+              <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (idKey === 'store_id' ? 'city' : 'category') + '=' + filter) + '#positions'}>
                 {name} {r[idKey]} <ArrowUpRight className="inline" size={14} aria-hidden />
               </Link>
               <small>{detail(r)}</small>
             </td>
+            <td role="cell" data-label="Факт дефицита">{r.observed_stockouts == null ? "—" : number(r.observed_stockouts) + " из " + number(r.pairs)}</td>
             <td role="cell" data-label="Предупреждения">
               {number(r.alerts)} из {number(r.pairs)}
             </td>

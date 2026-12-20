@@ -1,11 +1,9 @@
-import { Boxes, ChartSpline, CheckCheck, Clock3, Database, Store, Zap } from 'lucide-react';
+import { Boxes, CheckCheck, Clock3, Database, Store, Zap } from 'lucide-react';
 import { useEffect } from 'react';
 import { useEda } from '../api/client';
 import { useReportData } from '../app/ReportContext';
 import { Facts, Message, PageSkeleton, PageTitle, Panel, Stats, buttonClass } from '../components/ui';
 import {
-  HourCurve,
-  MonthlyChart,
   SeriesHistogram,
   SplitTimeline,
 } from '../features/monitoring/DatasetCharts';
@@ -28,8 +26,8 @@ export default function Data() {
   const cycle = report.target_window === 'cycle';
   return (
     <>
-      <PageTitle
-        title="Данные и расчёт"
+      <PageTitle level={2}
+        title="Данные обучения и расчёт"
         action={
           <a href="#spark" className={buttonClass('primary')}>
             <Zap size={16} aria-hidden />
@@ -83,20 +81,6 @@ export default function Data() {
           <SplitTimeline report={report} />
         </Panel>
         <div className="grid gap-5 lg:grid-cols-2">
-          <Panel
-            title="Наличие в течение суток"
-            note="Доля пустых полок по часам от поставки в 06:00."
-            action={<ChartSpline size={20} className="text-leaf" aria-hidden />}
-          >
-            <HourCurve eda={eda} />
-          </Panel>
-          <Panel
-            title="Дефицит по месяцам"
-            note="Доля дней, когда товар заканчивался в часы торговли."
-            action={<span className="pill amber">06:00–22:00</span>}
-          >
-            <MonthlyChart eda={eda} />
-          </Panel>
           <Panel
             title="Длина рядов в днях"
             note={'От ' + number(q.series.min) + ' до ' + number(q.series.max) + ' дней'}

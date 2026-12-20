@@ -571,6 +571,11 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "categories": sorted(map(int, cur.first_category_id.unique())),
         "feature_names": cfg.FEATURE_NAMES, "stages": [*meta["stages"], *timer.rows],
     }
+    from .scenario import save_profiles
+    save_profiles(report, rows)
+    timer.add("История для сценариев", "Число наблюдений и дефицитов по дням недели за 56 дней",
+              "processed/features", "scenario.json", len(rows))
+    report["stages"] = [*meta["stages"], *timer.rows]
     atomic_json(cfg.ART / "report.json", report)
     return report
 

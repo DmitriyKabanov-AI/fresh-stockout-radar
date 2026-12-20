@@ -8,9 +8,9 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import Response
 
-from . import __version__, config as cfg, storage
+from . import __version__, config as cfg, storage, scenario
 
-Sort = Literal["lost_demand", "probability", "expected_hours", "demand_forecast", "onset_slot"]
+Sort = Literal["lost_demand", "probability", "expected_hours", "demand_forecast", "onset_slot", "oos_today"]
 LIST_FIELDS = [c for c in storage.PREDICTION_COLS
                if c not in ("run_id", "onset_dist", "profile", "factors", "factor_values")]
 _cache: dict = {"run_id": None, "rows": []}
@@ -55,15 +55,17 @@ class Filters:
     def __init__(self, city: int | None = None, category: int | None = None,
                  store: int | None = None, product: int | None = None,
                  min_risk: Annotated[float, Query(ge=0, le=1)] = 0,
-                 alerts_only: bool = False, before_slot: Annotated[int | None, Query(ge=0, le=23)] = None):
+                 alerts_only: bool = False, observed_only: bool = False, before_slot: Annotated[int | None, Query(ge=0, le=23)] = None):
         self.equal = {k: v for k, v in {"city_id": city, "first_category_id": category,
                                         "store_id": store, "product_id": product}.items()
                       if v is not None}
+        self.observed_only = observed_only
         self.min_risk, self.alerts_only, self.before_slot = min_risk, alerts_only, before_slot
 
     def apply(self, rows: list[dict]) -> list[dict]:
         return [r for r in rows
                 if r["probability"] >= self.min_risk and (r["alert"] or not self.alerts_only)
+                and (not self.observed_only or r["oos_today"] > 0)
                 and (self.before_slot is None or r["onset_slot"] <= self.before_slot)
                 and all(r[k] == v for k, v in self.equal.items())]
 
@@ -85,6 +87,7 @@ def grouped(rows: list[dict], key: str) -> list[dict]:
             key: value, "city_id": items[0]["city_id"],
             "first_category_id": items[0]["first_category_id"],
             "pairs": len(items), "alerts": len(slots),
+            "observed_stockouts": sum(r["oos_today"] > 0 for r in items),
             "mean_risk": sum(r["probability"] for r in items) / len(items),
             "expected_hours": sum(r["expected_hours"] for r in items),
             "lost_demand": sum(r["lost_demand"] for r in items),
@@ -139,15 +142,33 @@ def create_api() -> FastAPI:
         rows = ordered(f.apply(load_predictions(r)), sort, descending)
         return {"run_id": r["run_id"], "total": len(rows),
                 "alerts": sum(x["alert"] for x in rows),
+                "observed_stockouts": sum(x["oos_today"] > 0 for x in rows),
+                "observed_hours": sum(x["oos_today"] for x in rows),
                 "lost_demand": sum(x["lost_demand"] for x in rows),
                 "rows": [{k: x[k] for k in LIST_FIELDS} for x in rows[offset:offset + limit]]}
+
+    @app.get("/scenario")
+    def simulate(r: Report, f: Annotated[Filters, Depends()],
+                 days: Annotated[int, Query(ge=1, le=30)] = 7,
+                 threshold: Annotated[float | None, Query(ge=0, le=1)] = None,
+                 group_by: Literal["category", "product", "store"] = "product"):
+        """Forecast on the selected cycle and expected pair-days over the interval."""
+        all_rows = load_predictions(r)
+        rows = f.apply(all_rows)
+        try:
+            profiles = scenario.profiles_for(r, all_rows) if days > 1 and rows else {}
+        except FileNotFoundError as exc:
+            raise HTTPException(503, f"{exc} Для прогноза на несколько дней нужны данные этого расчёта. "
+                                     "Выберите «День» или восстановите data/processed/features.") from exc
+        return scenario.forecast(r, rows, profiles, days,
+                                 r["cost"]["threshold"] if threshold is None else threshold, group_by)
 
     @app.get("/predictions.csv")
     def export(r: Report, f: Annotated[Filters, Depends()], sort: Sort = "lost_demand",
                descending: bool = True):
         """Выгрузка для Excel: разделитель «;», дробная часть через запятую."""
         columns = {"target_date": "Дата", "city_id": "Город", "store_id": "Магазин",
-                   "product_id": "Товар", "probability": "Риск",
+                   "product_id": "Товар", "oos_today": "Факт часов дефицита", "probability": "Риск",
                    "onset_slot": "Закончится около", "expected_hours": "Часов без товара",
                    "lost_demand": "Потери спроса", "demand_forecast": "Прогноз спроса"}
         buffer = io.StringIO()

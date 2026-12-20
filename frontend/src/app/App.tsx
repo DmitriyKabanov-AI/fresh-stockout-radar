@@ -1,27 +1,29 @@
 import { lazy } from 'react';
-import { Link, Route, Routes } from 'react-router-dom';
+import { Link, Route, Routes, Navigate, useLocation } from 'react-router-dom';
 import { Message, buttonClass } from '../components/ui';
 import { Layout } from './Layout';
 
-const Today = lazy(() => import('../pages/Today'));
-const Risks = lazy(() => import('../pages/Risks'));
-const Stores = lazy(() => import('../pages/Stores'));
-const Products = lazy(() => import('../pages/Products'));
+const Overview = lazy(() => import('../pages/Overview'));
+const Analytics = lazy(() => import('../pages/Analytics'));
+const Forecast = lazy(() => import('../pages/Forecast'));
 const Models = lazy(() => import('../pages/Models'));
-const Data = lazy(() => import('../pages/Data'));
 
+function Legacy({ to, anchor }: { to: string; anchor: string }) {
+  const loc = useLocation();
+  return <Navigate replace to={to+loc.search+(loc.hash || '#'+anchor)}/>;
+}
 export function App() {
-  return (
-    <Routes>
-      <Route element={<Layout />}>
-        <Route index element={<Today />} />
-        <Route path="risks" element={<Risks />} />
-        <Route path="stores" element={<Stores />} />
-        <Route path="products" element={<Products />} />
-        <Route path="models" element={<Models />} />
-        <Route path="data" element={<Data />} />
-        <Route path="*" element={<Message title="Такой страницы нет" action={<Link to="/" className={buttonClass('primary')}>На главную</Link>} />} />
-      </Route>
-    </Routes>
-  );
+  return <Routes>
+    <Route element={<Layout />}>
+      <Route index element={<Overview />} />
+      <Route path="analytics" element={<Analytics />} />
+      <Route path="forecast" element={<Forecast />} />
+      <Route path="models" element={<Models />} />
+      <Route path="risks" element={<Legacy to="/analytics" anchor="positions"/>}/>
+      <Route path="stores" element={<Legacy to="/analytics" anchor="store-analytics"/>}/>
+      <Route path="products" element={<Legacy to="/analytics" anchor="product-analytics"/>}/>
+      <Route path="data" element={<Legacy to="/models" anchor="spark"/>}/>
+      <Route path="*" element={<Message title="Такой страницы нет" action={<Link to="/" className={buttonClass('primary')}>На главную</Link>} />} />
+    </Route>
+  </Routes>;
 }

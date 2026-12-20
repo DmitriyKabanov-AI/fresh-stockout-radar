@@ -149,7 +149,7 @@ export interface PredictionFull extends PredictionRow {
   onset_dist: number[]; profile: number[]; factors: string[]; factor_values: number[];
 }
 export interface PredictionPage {
-  run_id: string; total: number; alerts: number; lost_demand: number; rows: PredictionRow[];
+  run_id: string; total: number; alerts: number; observed_stockouts?: number; observed_hours?: number; lost_demand: number; rows: PredictionRow[];
 }
 export interface Pair {
   prediction: PredictionFull;
@@ -157,14 +157,48 @@ export interface Pair {
 }
 export interface GroupRow {
   store_id?: number; product_id?: number; city_id: number; first_category_id: number;
-  pairs: number; alerts: number; mean_risk: number; expected_hours: number;
+  pairs: number; alerts: number; observed_stockouts?: number; mean_risk: number; expected_hours: number;
   lost_demand: number; demand: number; median_onset: number | null;
 }
 export interface Status { downloaded: boolean; prepared: boolean; reported: boolean; job: string | null }
 
-export type SortKey = 'lost_demand' | 'probability' | 'expected_hours' | 'demand_forecast' | 'onset_slot';
+export type SortKey = 'lost_demand' | 'probability' | 'expected_hours' | 'demand_forecast' | 'onset_slot' | 'oos_today';
 export interface PredictionQuery {
   city?: number; category?: number; store?: number; product?: number; min_risk?: number;
-  alerts_only?: boolean; before_slot?: number; sort?: SortKey; descending?: boolean;
+  alerts_only?: boolean; observed_only?: boolean; before_slot?: number; sort?: SortKey; descending?: boolean;
   limit?: number; offset?: number;
+}
+
+export type ScenarioGroup = 'category' | 'product' | 'store';
+export interface ScenarioQuery {
+  days: number;
+  threshold: number;
+  group_by: ScenarioGroup;
+  city?: number;
+  category?: number;
+  store?: number;
+  product?: number;
+}
+export interface ScenarioResult {
+  run_id: string;
+  asof: string;
+  days: number;
+  threshold: number;
+  group_by: ScenarioGroup;
+  target_date: string;
+  method: 'ml' | 'weekday_scenario';
+  lookback: number;
+  min_history: number;
+  summary: {
+    total: number;
+    pairs: number;
+    expected: number;
+    alerts: number;
+    expected_pair_days: number;
+  };
+  daily: { date: string; expected: number; alerts: number }[];
+  groups: {
+    id: number; total: number; pairs: number; expected: number; alerts: number;
+    expected_pair_days: number; mean_risk: number | null;
+  }[];
 }

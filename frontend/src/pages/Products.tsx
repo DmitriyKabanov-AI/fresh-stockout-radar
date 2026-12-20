@@ -15,7 +15,7 @@ export default function Products() {
       groups={groups}
       eda={eda}
       filter={filter}
-      onSelect={(id) => set({ category: id })}
+      onSelect={(id) => set({ category: id, page: undefined, product: undefined })}
     />
   );
 }

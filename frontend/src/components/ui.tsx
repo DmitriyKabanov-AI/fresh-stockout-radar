@@ -92,15 +92,17 @@ export function PageTitle({
   title,
   children,
   action,
+  level = 1,
 }: {
   title: ReactNode;
+  level?: 1 | 2;
   children?: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <header className="page-title">
       <div>
-        <h1>{title}</h1>
+        {level === 1 ? <h1>{title}</h1> : <h2>{title}</h2>}
         {children && <div className="page-subtitle">{children}</div>}
       </div>
       {action}

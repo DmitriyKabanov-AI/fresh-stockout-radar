@@ -39,25 +39,27 @@ beforeEach(() => {
 });
 
 it('ползунок времени меняет заголовок и список', async () => {
-  open('/');
+  open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
   fireEvent.change(slider, { target: { value: '17' } });
-  expect(await screen.findByRole('heading', { level: 1, name: /К 23:00/ })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 2, name: /К 23:00/ })).toBeInTheDocument();
   await waitFor(() => expect(requests.some((u) => u.includes('before_slot=17'))).toBe(true));
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
   const user = userEvent.setup();
   open('/risks');
-  await user.selectOptions(await screen.findByLabelText('Город'), '1');
+  await screen.findByRole('heading', { name: 'Позиции и предупреждения' });
+  const queue = within(document.getElementById('positions')!);
+  await user.selectOptions(queue.getByLabelText('Город'), '1');
   await waitFor(() => expect(requests.some((u) => u.includes('city=1'))).toBe(true));
   await user.click(await screen.findByRole('button', { name: 'Риск' }));
   await user.click(screen.getByRole('button', { name: 'Риск' }));
   await waitFor(() =>
     expect(requests.some((u) => u.includes('sort=probability') && u.includes('descending=false'))).toBe(true),
   );
-  await waitFor(() => expect(screen.getByRole('table')).toHaveAttribute('aria-busy', 'false'));
-  await user.click((await screen.findAllByRole('button', { name: /^Магазин \d+, товар/ }))[0]);
+  await waitFor(() => expect(queue.getByRole('table')).toHaveAttribute('aria-busy', 'false'));
+  await user.click((await queue.findAllByRole('button', { name: /^Магазин \d+, товар/ }))[0]);
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText('Почему такой риск')).toBeInTheDocument();
   await user.keyboard('{Escape}');
@@ -67,9 +69,12 @@ it('очередь: фильтр, обратная сортировка и ка�
 it('переходит между разделами', async () => {
   const user = userEvent.setup();
   open('/');
-  for (const name of ['Очередь', 'Модели', 'Сегодня']) {
-    await user.click(await screen.findByRole('link', { name }));
-    await waitFor(() => expect(screen.getByRole('link', { name })).toHaveAttribute('aria-current', 'page'));
+  const nav = within(await screen.findByRole('navigation', { name: /Разделы/ }));
+  expect(nav.getAllByRole('link').map(x => x.textContent)).toEqual(['Обзор','Аналитика','Прогноз','Данные по моделям']);
+  for (const name of ['Аналитика','Прогноз','Данные по моделям','Обзор']) {
+    await user.click(nav.getByRole('link', { name }));
+    await waitFor(() => expect(nav.getByRole('link', { name })).toHaveAttribute('aria-current', 'page'));
+    expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible();
   }
 });
 
@@ -86,9 +91,9 @@ it('выбор модели переключает графики', async () => 
 });
 
 it.each([
-  ['/stores', 'Магазины'],
-  ['/products', 'Товары'],
-  ['/data', 'Данные и расчёт'],
+  ['/stores', 'Аналитика'],
+  ['/products', 'Аналитика'],
+  ['/data', 'Данные по моделям'],
 ])('страница %s открывается', async (path, title) => {
   open(path);
   expect(await screen.findByRole('heading', { level: 1, name: title })).toBeInTheDocument();
@@ -150,7 +155,7 @@ it('очередь принимает нулевой час из обзора и
       true,
     ),
   );
-  await user.click(screen.getByRole('button', { name: 'Сбросить' }));
+  await user.click(within(document.getElementById('positions')!).getByRole('button', { name: 'Сбросить' }));
   expect(screen.getByLabelText('Начало дефицита')).toHaveValue('');
 });
 
@@ -159,12 +164,39 @@ it('меняет фильтр по категории с графика и от�
   open('/products');
   const bars = within(await screen.findByRole('group', { name: 'Дефицит по категориям' }));
   await user.click(bars.getByRole('button', { name: /Категория 0/ }));
-  expect(screen.getByLabelText('Категория')).toHaveValue('0');
+  const products = within(document.getElementById('product-analytics')!);
+  expect(products.getByLabelText('Категория')).toHaveValue('0');
   const rank = within(await screen.findByRole('table', { name: 'Рейтинг · Товар' }));
   const first = rank.getAllByRole('link')[0];
   const id = first.textContent!.match(/\d+/)![0];
-  await user.type(screen.getByLabelText('Поиск по ID'), id);
+  await user.type(products.getByLabelText('Поиск по ID'), id);
   expect(rank.getAllByRole('link')).toHaveLength(1);
   await user.click(rank.getAllByRole('link')[0]);
   expect(await screen.findByLabelText('Товар, ID')).toHaveValue(id);
+});
+
+it('интерактивный прогноз: горизонт, категория, порог и детализация', async () => {
+  const user = userEvent.setup();
+  open('/forecast');
+  expect(await screen.findByText('Статистический сценарий')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'День' }));
+  expect(await screen.findByText('ML · следующий цикл')).toBeVisible();
+  await user.selectOptions(screen.getByLabelText('Группировка'), 'category');
+  await user.click(screen.getByRole('button', { name: 'Месяц' }));
+  expect(await screen.findByText('Статистический сценарий')).toBeVisible();
+  await waitFor(() => expect(requests.some(u=>u.includes('days=30') && u.includes('group_by=category'))).toBe(true));
+  const table = within(await screen.findByRole('table',{name:'Рейтинг прогнозируемого дефицита'}));
+  await user.click(table.getAllByRole('button')[0]);
+  await waitFor(() => expect(requests.some(u=>u.includes('category=') && u.includes('group_by=product'))).toBe(true));
+  fireEvent.change(screen.getByRole('slider', {name:'Порог предупреждения'}),{target:{value:'0.75'}});
+  await user.click(screen.getByRole('button',{name:'Рассчитать'}));
+  await waitFor(() => expect(requests.some(u=>u.includes('threshold=0.75'))).toBe(true));
+});
+
+it('фактический дефицит фильтруется отдельно от прогноза', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  await user.click(await screen.findByRole('link',{name:'Показать позиции с фактическим дефицитом'}));
+  expect(within(document.getElementById('positions')!).getByLabelText('Только фактический дефицит')).toBeChecked();
+  await waitFor(()=>expect(requests.some(x=>x.includes('observed_only=true') && x.includes('sort=oos_today'))).toBe(true));
 });

@@ -10,6 +10,6 @@ export default function Stores() {
   const eda = useEda(report.run_id);
   const groups = useStores(report.run_id, filter);
   return (
-    <Explorer kind="stores" groups={groups} eda={eda} filter={filter} onSelect={(id) => set({ city: id })} />
+    <Explorer kind="stores" groups={groups} eda={eda} filter={filter} onSelect={(id) => set({ city: id, page: undefined, store: undefined })} />
   );
 }

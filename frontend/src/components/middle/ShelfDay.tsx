@@ -7,7 +7,7 @@ import { Button, PageTitle, Panel } from '../ui';
 export function ForecastTitle({ report, slot }: { report: Report; slot: number }) {
   const count = report.day_curve[slot].pairs;
   return (
-    <PageTitle
+    <PageTitle level={2}
       title={
         <>
           К {slotTime(slot)}

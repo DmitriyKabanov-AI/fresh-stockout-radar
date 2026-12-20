@@ -1,9 +1,10 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from 'lucide-react';
 import type { PredictionRow, Report, SortKey } from '../../api/types';
 import { RiskTag } from '../../components/ui';
-import { categoryName, cityName, number, slotTime } from '../../lib/format';
+import { categoryName, cityName, formatDay, number, slotTime } from '../../lib/format';
 
 const COLUMNS: { key: SortKey; label: string }[] = [
+  { key: 'oos_today', label: 'Факт · ч' },
   { key: 'probability', label: 'Риск' },
   { key: 'onset_slot', label: 'Начало' },
   { key: 'expected_hours', label: 'Часов без товара' },
@@ -80,6 +81,7 @@ export function RiskTable({
                   {categoryName(r.first_category_id, report.labels.categories)}
                 </small>
               </td>
+              <td role="cell" data-label="Факт · ч" title={"Часы без товара " + formatDay(report.asof)} className={r.oos_today > 0 ? "text-beet font-semibold" : ""}>{number(r.oos_today)}</td>
               <td role="cell" data-label="Риск">
                 <RiskTag value={r.probability} threshold={report.cost.threshold} />
               </td>

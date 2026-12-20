@@ -60,6 +60,7 @@ export function RiskFilters({
         'Город',
         'Магазин',
         'Товар',
+        'Факт часов дефицита',
         'Риск',
         'Закончится около',
         'Часов без товара',
@@ -71,6 +72,7 @@ export function RiskFilters({
         r.city_id,
         r.store_id,
         r.product_id,
+        r.oos_today,
         r.probability,
         slotTime(r.onset_slot),
         r.expected_hours,
@@ -86,7 +88,7 @@ export function RiskFilters({
           <select
             className="field"
             value={query.city ?? ''}
-            onChange={(e) => onChange({ city: pick(e.target.value) })}
+            onChange={(e) => onChange({ city: pick(e.target.value), store: undefined })}
           >
             <option value="">Все города</option>
             {report.cities.map((id) => (
@@ -100,7 +102,7 @@ export function RiskFilters({
           <select
             className="field"
             value={query.category ?? ''}
-            onChange={(e) => onChange({ category: pick(e.target.value) })}
+            onChange={(e) => onChange({ category: pick(e.target.value), product: undefined })}
           >
             <option value="">Все категории</option>
             {report.categories.map((id) => (
@@ -150,6 +152,10 @@ export function RiskFilters({
             onChange={(e) => onChange({ alerts: e.target.checked })}
           />
           Только предупреждения от {percent(report.cost.threshold, 1)}
+        </label>
+        <label className="flex h-10 cursor-pointer items-center gap-2 text-sm">
+          <input type="checkbox" className="plain-range size-4" checked={!!query.observed_only} onChange={e=>onChange({observed:e.target.checked,sort:e.target.checked ? "oos_today" : undefined,order:undefined})}/>
+          Только фактический дефицит
         </label>
         <div className="flex flex-wrap gap-2">
           <Button onClick={onReset}>

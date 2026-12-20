@@ -73,6 +73,7 @@ export function Explorer({
         name,
         label,
         'Позиций',
+        'Факт дефицита (последний день)',
         'Предупреждения',
         'Средний риск',
         'Начало дефицита',
@@ -85,6 +86,7 @@ export function Explorer({
         r[idKey],
         detail(r),
         r.pairs,
+        r.observed_stockouts,
         r.alerts,
         r.mean_risk,
         r.median_onset == null ? null : slotTime(r.median_onset),
@@ -98,7 +100,7 @@ export function Explorer({
 
   return (
     <>
-      <PageTitle
+      <PageTitle level={2}
         title={title}
         action={
           <Field label={label} className="explorer-select">
@@ -196,7 +198,7 @@ export function Explorer({
               <ol className="leaders num">
                 {top.map((r, i) => (
                   <li key={r[idKey]}>
-                    <Link to={'/risks?' + param + '=' + r[idKey]}>
+                    <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (stores ? 'city' : 'category') + '=' + filter) + '#positions'}>
                       <span>{i + 1}</span>
                       <div>
                         <b>
@@ -215,7 +217,7 @@ export function Explorer({
         {groups.data && !groups.error && (
           <Panel
             title={stores ? 'Прогноз по магазинам' : 'Прогноз по товарам'}
-            note="Нажмите на название, чтобы открыть позиции в очереди."
+            note="Факт относится к последнему дню данных, прогноз — к следующему циклу. Нажмите на название для детализации."
             action={
               <div className="rank-tools">
                 <label>
@@ -266,7 +268,7 @@ export function Explorer({
               />
             ) : (
               <>
-                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} />
+                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} filter={filter} />
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
                   <span>
                     Показано {number(Math.min(rows.length, limit))} из {number(rows.length)}

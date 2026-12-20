@@ -168,6 +168,26 @@ def test_api(report):
     assert http.get("/predictions", params={"sort": "run_id"}).status_code == 422
 
 
+def test_scenario_api(report):
+    from fastapi.testclient import TestClient
+    from scripts.api import create_api
+    http = TestClient(create_api())
+    page = http.get("/predictions", params={"observed_only": True, "sort": "oos_today"}).json()
+    assert page["observed_stockouts"] == page["total"]
+    assert page["observed_hours"] == sum(x["oos_today"] for x in page["rows"])
+    assert all(x["oos_today"] > 0 for x in page["rows"])
+    day = http.get("/scenario?days=1").json()
+    assert day["summary"]["expected"] == pytest.approx(report["summary"]["expected_stockouts"])
+    assert day["summary"]["alerts"] == report["summary"]["alerts"]
+    for days in (7, 30):
+        result = http.get(f"/scenario?days={days}&city=1&group_by=category&threshold=0").json()
+        assert len(result["daily"]) == days
+        assert result["summary"]["pairs"] == 6 == result["summary"]["alerts"]
+        assert sum(g["expected"] for g in result["groups"]) == pytest.approx(result["summary"]["expected"])
+    for query in ("days=0", "days=31", "threshold=1.1", "group_by=run_id"):
+        assert http.get("/scenario?" + query).status_code == 422
+
+
 def test_old_report_is_rejected(report):
     from fastapi.testclient import TestClient
 
@@ -186,6 +206,7 @@ def test_training_artifacts_live_with_report(report):
     folder = cfg.ART / report["run_id"]
     assert not (cfg.MODELS / report["run_id"]).exists()
     assert storage.read_json(folder / "model.json")["champion"] == report["champion"]
+    assert len(storage.read_json(folder / "scenario.json")["rows"]) == report["summary"]["pairs"]
     manifest = storage.read_json(folder / "model.json")
     assert set(manifest["files"]) == {"catboost", "lightgbm", "xgboost", "logreg"}
     for name in (*manifest["files"].values(), "onset.cbm", "duration.cbm"):

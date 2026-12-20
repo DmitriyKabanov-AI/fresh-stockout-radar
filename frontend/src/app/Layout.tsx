@@ -1,4 +1,4 @@
-import { Boxes, ChartNoAxesCombined, Database, LayoutDashboard, ListChecks, Store } from 'lucide-react';
+import { ChartNoAxesCombined, Database, LayoutDashboard, Radar } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Suspense, useEffect } from 'react';
@@ -12,12 +12,10 @@ import { ReportContext } from './ReportContext';
 import { Setup } from './Setup';
 
 const NAV = [
-  ['/', 'Сегодня', LayoutDashboard],
-  ['/risks', 'Очередь', ListChecks],
-  ['/stores', 'Магазины', Store],
-  ['/products', 'Товары', Boxes],
-  ['/models', 'Модели', ChartNoAxesCombined],
-  ['/data', 'Данные', Database],
+  ['/', 'Обзор', LayoutDashboard],
+  ['/analytics', 'Аналитика', ChartNoAxesCombined],
+  ['/forecast', 'Прогноз', Radar],
+  ['/models', 'Данные по моделям', Database],
 ] as const;
 
 function Logo() {
@@ -74,7 +72,7 @@ export function Layout() {
   const outlet = useOutlet();
   // Фигурные скобки нужны: в новых Chrome scrollTo возвращает Promise.
   useEffect(() => {
-    void window.scrollTo(0, 0);
+    if (!location.hash) void window.scrollTo(0, 0);
   }, [location.pathname]);
   const links = NAV.map(([to, label, Icon]) => (
     <NavLink key={to} to={to} end={to === '/'}>

@@ -1,4 +1,4 @@
-import { BellRing, ListChecks, PieChart, TrendingDown } from 'lucide-react';
+import { BellRing, ListChecks, PackageCheck, TrendingDown } from 'lucide-react';
 import { usePredictions } from '../api/client';
 import type { PredictionQuery, SortKey } from '../api/types';
 import { useReportData } from '../app/ReportContext';
@@ -10,7 +10,7 @@ import { formatDay, number, percent, plural } from '../lib/format';
 import { useQueryState } from '../lib/useQueryState';
 
 const SIZE = 25;
-const SORTS: SortKey[] = ['lost_demand', 'probability', 'expected_hours', 'demand_forecast', 'onset_slot'];
+const SORTS: SortKey[] = ['lost_demand', 'probability', 'expected_hours', 'demand_forecast', 'onset_slot', 'oos_today'];
 
 export default function Risks() {
   const report = useReportData();
@@ -26,6 +26,7 @@ export default function Risks() {
     product: getNumber('product'),
     min_risk: Math.min(1, Math.max(0, getNumber('risk') ?? 0)) || undefined,
     alerts_only: params.get('alerts') === '1',
+    observed_only: params.get('observed') === '1',
     before_slot: slot !== undefined && report.day_curve[slot] ? slot : undefined,
     sort,
     descending,
@@ -43,7 +44,7 @@ export default function Risks() {
     );
   return (
     <>
-      <PageTitle title="Очередь заказов">
+      <PageTitle level={2} title="Позиции и предупреждения">
         Поставка {formatDay(report.target_date)} · Откройте позицию, чтобы увидеть причины риска и историю
         продаж.
       </PageTitle>
@@ -82,10 +83,10 @@ export default function Risks() {
                   'amber',
                 ],
                 [
-                  'Доля предупреждений',
-                  data.total ? percent(data.alerts / data.total, 1) : '—',
-                  'Среди выбранных позиций',
-                  PieChart,
+                  'Факт дефицита',
+                  number(data.observed_stockouts),
+                  'На последний день данных',
+                  PackageCheck,
                   'mint',
                 ],
                 [

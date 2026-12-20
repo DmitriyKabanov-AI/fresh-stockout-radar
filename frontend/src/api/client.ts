@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status } from './types';
+import type { Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -87,4 +87,15 @@ export const useLinks = () =>
     queryFn: async () => (await fetch('/config.json')).json() as Promise<Links>,
     staleTime: Infinity,
     retry: false,
+  });
+
+export const useScenario = (runId: string, q: ScenarioQuery) =>
+  useQuery({
+    queryKey: ['scenario', runId, q],
+    queryFn: async () => {
+      const result = await get<ScenarioResult>('/scenario', q);
+      if (result.run_id !== runId) throw new ApiError(409, 'Расчёт обновился. Обновите данные.');
+      return result;
+    },
+    enabled: !!runId,
   });

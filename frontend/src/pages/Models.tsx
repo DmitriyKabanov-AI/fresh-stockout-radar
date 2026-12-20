@@ -1,3 +1,4 @@
+import Data from './Data';
 import { useState } from 'react';
 import { useEda } from '../api/client';
 import { leaders } from '../features/monitoring/selection';
@@ -30,7 +31,7 @@ export default function Models() {
   return (
     <>
       <PageTitle
-        title="Качество моделей"
+        title="Данные по моделям"
         action={
           <span className="pill mint" title="Минимальная цена ошибок на валидации">
             В работе · {champion.name}
@@ -127,6 +128,15 @@ export default function Models() {
         <Panel title="Качество по городам" note="Сначала города с самой высокой ценой ошибок.">
           <SegmentTable report={report} />
         </Panel>
+        <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
+          <div className="grid gap-4 md:grid-cols-2 text-sm text-muted">
+            <div><b className="text-ink">Первый день</b><p>p₁ — сохранённая калиброванная вероятность рабочей модели.</p></div>
+            <div><b className="text-ink">Следующие дни</b><p>Частота по дням недели за 56 завершённых дней. Сглаживание к средней частоте пары с весом 4 наблюдения. Требуется минимум 7 наблюдений.</p></div>
+            <div><b className="text-ink">Формула</b><p className="num">q = (k + 4 · μ) / (n + 4)</p><p className="num">p(h) = p₁ / h + (1 − 1/h) · q</p><p>n — наблюдения этого дня недели, k — случаи дефицита, μ — средняя частота пары, h — номер дня.</p></div>
+            <div><b className="text-ink">Проверка качества</b><p>Сценарий использует только метки, известные на дату отчёта. Отдельные метрики качества на горизонтах 7 и 30 дней отсутствуют. Прогнозы не учитывают новые акции или поставки.</p></div>
+          </div>
+        </Panel>
+        <section id="training-data" className="pt-2"><Data /></section>
       </div>
     </>
   );
