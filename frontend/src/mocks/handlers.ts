@@ -55,7 +55,7 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
     && r.probability >= (params.min_risk ?? 0) && (!params.alerts_only || r.alert === 1));
   rows.sort((a, b) => (descending ? b[sort] - a[sort] : a[sort] - b[sort]) || b.lost_demand - a.lost_demand);
   return {
-    run_id: 'demo', total: rows.length, alerts: rows.filter((r) => r.alert).length,
+    run_id: (await load.report()).run_id, total: rows.length, alerts: rows.filter((r) => r.alert).length,
     lost_demand: rows.reduce((a, r) => a + r.lost_demand, 0), rows: rows.slice(offset, offset + limit),
   };
 }

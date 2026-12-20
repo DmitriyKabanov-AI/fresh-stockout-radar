@@ -1,3 +1,5 @@
 dist
+dist-mock
 node_modules
-public/mockServiceWorker.js
+src/mocks/fixtures
+package-lock.json

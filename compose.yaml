@@ -27,6 +27,7 @@ x-env: &env
   COST_FN: ${COST_FN:-5}
   TRAIN_CAP: ${TRAIN_CAP:-1000000}
   EVAL_CAP: ${EVAL_CAP:-400000}
+  INCLUDE_RANDOM_FOREST: ${INCLUDE_RANDOM_FOREST:-0}
   ML_ITERATIONS: ${ML_ITERATIONS:-350}
   ML_THREADS: ${ML_THREADS:-6}
   HOLDOUT_DAYS: ${HOLDOUT_DAYS:-28}
@@ -111,7 +112,7 @@ services:
         - >-
           curl -fsS http://127.0.0.1:8001/health >/dev/null &&
           curl -fsS http://127.0.0.1:8002/health >/dev/null &&
-          curl -fsS http://spark-master:8080/json/ | grep -q '"aliveworkers" : [1-9]'
+          curl -fsS http://spark-master:8080/json/ | grep -Eq '"aliveworkers"[[:space:]]*:[[:space:]]*[1-9]'
       interval: 15s
       timeout: 10s
       retries: 20

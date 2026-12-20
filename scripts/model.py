@@ -164,7 +164,7 @@ class LightGBMModel:
 
 
 class XGBoostModel:
-    name, family = "XGBoost", "gbdt"
+    name, family, key = "XGBoost", "gbdt", "xgboost"
 
     def fit(self, x, y):
         from xgboost import XGBClassifier
@@ -182,9 +182,24 @@ class XGBoostModel:
         return self.m.get_booster().predict(DMatrix(x), pred_contribs=True)[:, :-1]
 
     def save(self, folder: Path) -> Path:
-        path = folder / FILES["xgboost"]
+        path = folder / FILES[self.key]
         self.m.save_model(str(path))
         return path
+
+
+class RandomForestModel(XGBoostModel):
+    """Один раунд параллельных деревьев, сэмплирование строк и признаков."""
+
+    name, family, key = "Random Forest", "forest", "random_forest"
+
+    def fit(self, x, y):
+        from xgboost import XGBRFClassifier
+        self.m = XGBRFClassifier(
+            n_estimators=min(128, cfg.ITERATIONS), max_depth=9,
+            learning_rate=1.0, subsample=0.8, colsample_bynode=0.5,
+            min_child_weight=20, tree_method="hist", max_bin=256,
+            random_state=cfg.SEED, n_jobs=cfg.THREADS, eval_metric="logloss").fit(x, y)
+        return self
 
 
 class LogRegModel:
@@ -234,7 +249,7 @@ class LogRegModel:
 
 
 MODELS = {"catboost": CatBoostModel, "lightgbm": LightGBMModel,
-          "xgboost": XGBoostModel, "logreg": LogRegModel}
+          "xgboost": XGBoostModel, "logreg": LogRegModel, "random_forest": RandomForestModel}
 BASELINES = {
     "history": ("Доля дней с дефицитом за 28 дней", lambda d: d.oos_rate28.fillna(0).to_numpy(float)),
     "never": ("Всегда «хватит»", lambda d: np.zeros(len(d))),
@@ -243,7 +258,7 @@ BASELINES = {
 
 
 FILES = {"catboost": "catboost.cbm", "lightgbm": "lightgbm.txt",
-         "xgboost": "xgboost.ubj", "logreg": "logreg.joblib"}
+         "xgboost": "xgboost.ubj", "logreg": "logreg.joblib", "random_forest": "random_forest.ubj"}
 
 
 class Platt:
@@ -356,7 +371,10 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
     return rows
 
 
-def run(meta: dict, asof: str | None = None, publish: bool = True) -> dict:
+def run(meta: dict, asof: str | None = None, publish: bool = True,
+        random_forest: bool | None = None) -> dict:
+    if random_forest is None:
+        random_forest = cfg.INCLUDE_RANDOM_FOREST
     timer = Timer()
     s = load_splits(meta, asof)
     timer.add("Хронологические выборки", "label_end(блок) ≤ начало следующего блока",
@@ -375,10 +393,12 @@ def run(meta: dict, asof: str | None = None, publish: bool = True) -> dict:
         return mt.classification(labels, p, threshold, prior, cfg.COST_FP, cfg.COST_FN)
 
     run_id = uuid.uuid4().hex
-    folder = cfg.MODELS / run_id
+    folder = cfg.ART / run_id
     folder.mkdir(parents=True)
     fitted, calibrators, test_p, table = {}, {}, {}, []
     for key, cls in MODELS.items():
+        if key == "random_forest" and not random_forest:
+            continue
         started = time.perf_counter()
         model = cls().fit(x["train"], y["train"])
         train_seconds = time.perf_counter() - started
@@ -509,6 +529,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True) -> dict:
     else:
         atomic_json(cfg.ART / "predictions" / f"{run_id}.json", rows)
     atomic_json(folder / "model.json", {
+        "run_id": run_id, "files": {k: FILES[k] for k in fitted},
         "champion": champion, "features": cfg.FEATURES, "threshold": threshold,
         "target_window": cfg.TARGET_WINDOW, "dataset": meta["dataset"],
         "revision": meta["revision"], "splits": s.info,
@@ -543,7 +564,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True) -> dict:
         "importance": sorted(({"feature": f, "value": float(v)}
                               for f, v in zip(cfg.FEATURES, importance)),
                              key=lambda r: -r["value"])[:15],
-        "training": {"iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
+        "training": {"random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
                      "train_cap": cfg.TRAIN_CAP, "eval_cap": cfg.EVAL_CAP,
                      "features": len(cfg.FEATURES)},
         "cities": sorted(map(int, cur.city_id.unique())),

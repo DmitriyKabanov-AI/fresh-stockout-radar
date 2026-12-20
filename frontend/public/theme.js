@@ -1,7 +1,8 @@
-// Тема ставится до первой отрисовки, чтобы страница не мигала.
-(function () {
-  var saved = null;
-  try { saved = localStorage.getItem('radar-theme'); } catch (e) { /* хранилище недоступно */ }
-  var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+(() => {
+  let theme;
+  try { theme = localStorage.getItem('radar-theme'); } catch { /* private browsing */ }
+  if (theme !== 'light' && theme !== 'dark') {
+    theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.dataset.theme = theme;
 })();

@@ -14,7 +14,7 @@ export function RiskTable({ rows, report, sort, descending, onSort, onOpen, dim 
 }) {
   return (
     <div className={`overflow-x-auto transition-opacity duration-200 ${dim ? 'opacity-55' : ''}`}>
-      <table className="w-full min-w-[760px] text-sm">
+      <table aria-busy={!!dim} className="w-full min-w-[760px] text-sm">
         <thead>
           <tr className="border-b border-line">
             <th className="th">Магазин и товар</th>

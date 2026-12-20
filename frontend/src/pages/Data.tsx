@@ -20,7 +20,8 @@ export default function Data() {
         {report.source === 'real'
           ? <>Набор <a className="text-leaf underline" href={`https://huggingface.co/datasets/${s.dataset}`} target="_blank" rel="noreferrer">FreshRetailNet-LT</a>, ревизия {s.revision?.slice(0, 8)}, лицензия CC BY 4.0. </>
           : 'Синтетические данные в схеме FreshRetailNet-LT. '}
-        История с {formatFull(s.date_min)} по {formatFull(s.date_max)}.
+        История с {formatFull(s.date_min)} по {formatFull(s.date_max)}.{' '}
+        <a href="#spark" className="whitespace-nowrap font-medium text-leaf hover:underline">Этапы Spark ↓</a>
       </PageTitle>
       <div className="space-y-6">
         <Panel>

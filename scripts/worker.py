@@ -18,6 +18,7 @@ JOBS = cfg.ART / "jobs"
 
 class Job(BaseModel):
     asof: date | None = None
+    random_forest: bool | None = None
 
 
 def create_worker() -> FastAPI:
@@ -42,6 +43,8 @@ def create_worker() -> FastAPI:
                 raise HTTPException(409, "Расчёт уже выполняется")
             job_id = uuid.uuid4().hex
             command = [sys.executable, "-m", "scripts.cli", "train"]
+            if job.random_forest is not None:
+                command.append("--random-forest" if job.random_forest else "--no-random-forest")
             if job.asof:
                 command += ["--asof", job.asof.isoformat()]
             path = JOBS / f"{job_id}.json"

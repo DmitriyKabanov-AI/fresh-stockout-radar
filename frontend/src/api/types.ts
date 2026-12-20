@@ -1,4 +1,5 @@
 export interface ModelMetrics {
+  tn: number; fp: number; fn: number; tp: number;
   cost_per_1000: number;
   sensitivity: number | null;
   precision: number | null;
@@ -132,6 +133,7 @@ export interface Eda {
     };
   };
   check: {
+    run_id?: string;
     rows: ({ model: string } & Record<string, number | null | string>)[];
     max_difference: number; tolerance: number; sql: string; seconds: number;
   } | null;

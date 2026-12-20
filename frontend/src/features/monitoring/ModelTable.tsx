@@ -1,119 +1,155 @@
-import { motion } from 'framer-motion';
-import { useState } from 'react';
-import type { ModelMetrics, ModelRow } from '../../api/types';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import type { ModelRow, Report } from '../../api/types';
 import { ripple } from '../../components/ui';
-import { bytes, duration, number, percent } from '../../lib/format';
+import { number, percent } from '../../lib/format';
+import { modelColor, chartColors, useTheme } from '../../lib/theme';
+import { CsvButton, PanelIcon } from './ReportTools';
+import { COLUMNS, show, sortModels, value, visibleColumns, type MetricKey } from './modelMetrics';
 
-type Key = keyof ModelMetrics | 'train_seconds' | 'size_bytes';
-interface Column { key: Key; label: string; hint: string; better: 'low' | 'high'; digits?: number }
+export { COLUMNS, sortModels } from './modelMetrics';
 
-export const COLUMNS: Column[] = [
-  { key: 'cost_per_1000', label: 'Цена / 1000', hint: 'Цена ошибок на 1000 прогнозов', better: 'low', digits: 0 },
-  { key: 'sensitivity', label: 'Sensitivity / TPR', hint: 'Доля дефицитов, о которых предупредили', better: 'high' },
-  { key: 'precision', label: 'Precision (+)', hint: 'Доля предупреждений, которые сбылись', better: 'high' },
-  { key: 'average_precision', label: 'Average Precision', hint: 'Площадь под кривой precision–recall', better: 'high' },
-  { key: 'roc_auc', label: 'ROC-AUC', hint: 'Качество ранжирования по риску', better: 'high' },
-  { key: 'f1', label: 'F1', hint: 'Баланс precision и recall', better: 'high' },
-  { key: 'specificity', label: 'Specificity / TNR', hint: 'Доля верно пропущенных позиций без дефицита', better: 'high' },
-  { key: 'npv', label: 'NPV', hint: 'Доля верных среди прогнозов «хватит»', better: 'high' },
-  { key: 'mcc', label: 'MCC', hint: 'Коэффициент корреляции Мэтьюса', better: 'high' },
-  { key: 'brier_score', label: 'Brier Score', hint: 'Средний квадрат ошибки вероятности', better: 'low' },
-  { key: 'brier_skill_score', label: 'Brier Skill Score', hint: 'Выигрыш по Brier против постоянной доли', better: 'high' },
-  { key: 'ece', label: 'ECE', hint: 'Ошибка калибровки вероятностей', better: 'low' },
-  { key: 'f05', label: 'F0.5, дефицит', hint: 'F-мера с упором на precision', better: 'high' },
-  { key: 'f2', label: 'F2.0, дефицит', hint: 'F-мера с упором на recall', better: 'high' },
-  { key: 'f05_neg', label: 'F0.5, наличие', hint: 'То же для класса «хватит»', better: 'high' },
-  { key: 'f2_neg', label: 'F2.0, наличие', hint: 'То же для класса «хватит»', better: 'high' },
-  { key: 'train_seconds', label: 'Время обучения', hint: 'Без подготовки признаков', better: 'low' },
-  { key: 'size_bytes', label: 'Размер модели', hint: 'Файл на диске', better: 'low' },
-];
+const shortNames: Record<string, string> = {
+  logreg: 'LogReg', history: 'Дефицит за 28 дней',
+};
 
-const value = (m: ModelRow, key: Key): number | null =>
-  key === 'train_seconds' || key === 'size_bytes' ? m[key] : m.metrics[key];
-
-const show = (c: Column, v: number | null) =>
-  c.key === 'train_seconds' ? duration(v) : c.key === 'size_bytes' ? bytes(v) : number(v, c.digits ?? 4);
-
-export function sortModels(models: ModelRow[], key: Key): ModelRow[] {
-  const column = COLUMNS.find((c) => c.key === key)!;
-  const sign = column.better === 'low' ? 1 : -1;
-  // Базовые правила всегда ниже моделей; пустые значения — в конце своей группы.
-  return [...models].sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'model' ? -1 : 1;
-    const x = value(a, key);
-    const y = value(b, key);
-    if (x === null || y === null) return Number(x === null) - Number(y === null);
-    return sign * (x - y);
-  });
+function delta(row: ModelRow) {
+  if (row.key === 'never') return 'база';
+  const d = row.cost_delta;
+  if (d == null) return '—';
+  return (d > 0 ? '+' : '') + percent(d, 1);
 }
 
-export function ModelTable({ models, selected, onSelect }: { models: ModelRow[]; selected: string; onSelect: (key: string) => void }) {
-  const [sort, setSort] = useState<Key>('cost_per_1000');
-  const rows = sortModels(models, sort);
-  const ranked = models.filter((m) => m.kind === 'model');
-  const best = Object.fromEntries(COLUMNS.map((c) => {
-    const values = ranked.map((m) => value(m, c.key)).filter((v): v is number => v !== null);
+function ModelName({ row, active, onSelect }: { row: ModelRow; active: boolean; onSelect: () => void }) {
+  const palette = chartColors(useTheme());
+  const trained = row.kind === 'model';
+  return (
+    <button type="button" className="mc-btn press" onPointerDown={ripple}
+      title={row.name + (row.champion ? ' · Минимальная цена на валидации' : '')} aria-label={row.name} aria-pressed={active} onClick={onSelect}>
+      <span className="mc-face">
+        <span className="mc-mark" style={trained ? { background: modelColor(row.key, palette) } : undefined} />
+        <span className="mc-label">
+          <b>{shortNames[row.key] ?? row.name}{row.champion && <span className="mc-star" aria-hidden> ★</span>}</b>
+          <small>{row.champion ? 'Выбор на валидации' : !trained ? 'Базовое правило'
+            : row.key === 'random_forest' ? 'XGBRFClassifier' : row.key === 'logreg' ? 'Логистическая регрессия' : ['catboost', 'lightgbm', 'xgboost'].includes(row.key) ? 'Градиентный бустинг' : 'Обученная модель'}</small>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+interface Props {
+  report: Report;
+  selected: string;
+  onSelect: (key: string) => void;
+}
+
+export function ModelTable({ report, selected, onSelect }: Props) {
+  const { models, cost } = report;
+  const [sort, setSort] = useState<MetricKey>('cost_per_1000');
+  const [reverse, setReverse] = useState(false);
+  const [all, setAll] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(1280);
+  const id = useId();
+  useLayoutEffect(() => {
+    const node = box.current!;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const rows = sortModels(models, sort, reverse);
+  const columns = visibleColumns(width, all, sort);
+  const ranked = models.filter(m => m.kind === 'model');
+  const best = Object.fromEntries(columns.map(c => {
+    const values = ranked.map(m => value(m, c.key)).filter((v): v is number => v !== null);
     return [c.key, c.better === 'low' ? Math.min(...values) : Math.max(...values)];
   }));
-  return (
-    <>
-      <label className="mb-3 flex items-center gap-2 text-[13px] text-muted sm:hidden">Сортировка
-        <select className="field flex-1" value={sort} onChange={(e) => setSort(e.target.value as Key)}>
-          {COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
-        </select>
-      </label>
-      <div className="-mx-4 overflow-x-auto px-4 sm:-mx-6 sm:px-6">
-        <table className="w-full min-w-[1980px] border-separate border-spacing-0 text-sm" aria-label="Сравнение всех моделей">
-          <thead>
-            <tr>
-              <th className="th sticky left-0 z-10 w-60 border-b border-line bg-surface">Модель</th>
-              {COLUMNS.map((c) => (
-                <th key={c.key} scope="col" aria-sort={sort === c.key ? (c.better === 'low' ? 'ascending' : 'descending') : 'none'}
-                  className="th border-b border-line text-right align-bottom">
-                  <button type="button" title={c.hint} onClick={() => setSort(c.key)}
-                    className={`rounded text-right transition-colors duration-200 hover:text-ink ${sort === c.key ? 'font-semibold text-ink underline decoration-tag decoration-[3px] underline-offset-4' : ''}`}>
-                    {c.label}
-                  </button>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((m) => (
-              <motion.tr layout="position" transition={{ duration: 0.25 }} key={m.key} className="group">
-                <td className="sticky left-0 z-10 border-b border-line/60 bg-surface py-1.5 pr-3">
-                  {m.kind === 'model' ? (
-                    <span className="orbit block" data-on={selected === m.key}>
-                      <button type="button" aria-pressed={selected === m.key} onPointerDown={ripple} onClick={() => onSelect(m.key)}
-                        className="press block w-full rounded-md bg-surface px-3 py-2 text-left transition-transform duration-200 active:scale-[0.98]">
-                        <b className="font-semibold">{m.name}</b>
-                        <span className="block text-[13px] text-muted">{m.champion ? 'рабочая модель' : 'показать на графиках'}</span>
-                      </button>
-                    </span>
-                  ) : (
-                    <span className="block px-3.5 py-2"><span className="font-medium">{m.name}</span>
-                      <span className="block text-[13px] text-muted">правило без обучения</span></span>
-                  )}
-                </td>
-                {COLUMNS.map((c) => {
-                  const v = value(m, c.key);
-                  const top = m.kind === 'model' && v !== null && v === best[c.key];
-                  return (
-                    <td key={c.key} className={`td num border-b border-line/60 text-right transition-colors duration-200 group-hover:bg-sunken ${top ? 'font-bold text-leaf' : ''}`}>
-                      {show(c, v)}
-                      {c.key === 'cost_per_1000' && m.cost_delta !== null && (
-                        <span className="block whitespace-nowrap text-[13px] font-normal text-muted">
-                          {m.key === 'never' ? 'точка отсчёта' : `${m.cost_delta > 0 ? '+' : '−'}${percent(Math.abs(m.cost_delta), 1)}`}
-                        </span>
-                      )}
-                    </td>
-                  );
-                })}
-              </motion.tr>
-            ))}
-          </tbody>
-        </table>
+  const ascending = (COLUMNS.find(c => c.key === sort)!.better === 'low') !== reverse;
+  const current = models.find(m => m.key === selected);
+  const arrow = ascending ? '↑' : '↓';
+  const chooseSort = (key: MetricKey) => {
+    setReverse(key === sort && !reverse);
+    setSort(key);
+  };
+  const csv = () => [
+    ['Модель', 'Тип', 'Рабочая модель', 'Δ к правилу «Всегда хватит», %',
+      ...COLUMNS.map(c => c.key === 'train_seconds' ? 'Обучение, с' : c.key === 'size_bytes' ? 'Размер, байт' : c.label)],
+    ...rows.map(m => [m.name, m.kind, m.champion ? 'Да' : 'Нет', m.cost_delta == null ? null : m.cost_delta * 100,
+      ...COLUMNS.map(c => value(m, c.key))]),
+  ];
+
+  return <section className="report-glass mc-comparison" aria-labelledby={id}>
+    <div className="report-head">
+      <div>
+        <h2 className="report-title" id={id}><PanelIcon />Сравнение всех моделей</h2>
+        <div className="mc-settings num">
+          <span>Порог <b>{percent(cost.threshold, 1)}</b></span>
+          <span>Пропуск <b>{number(cost.fn, Number.isInteger(cost.fn) ? 0 : 2)}</b></span>
+          <span>Ложная тревога <b>{number(cost.fp, Number.isInteger(cost.fp) ? 0 : 2)}</b></span>
+        </div>
       </div>
-    </>
-  );
+      <div className="mc-tools">
+        <div className="mc-sorting">
+          <button type="button" className="mc-direction" aria-label="Изменить направление сортировки"
+            title={ascending ? 'По возрастанию' : 'По убыванию'} onClick={() => setReverse(!reverse)}>{arrow}</button>
+          <select aria-label="Сортировка моделей" value={sort} onChange={e => chooseSort(e.target.value as MetricKey)}>
+            {COLUMNS.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+          </select>
+        </div>
+        <button className="report-tool" type="button" aria-pressed={all} title={all ? 'Вернуть краткую таблицу' : 'Показать все метрики'} onClick={() => {
+          setAll(!all);
+          if (box.current) box.current.scrollLeft = 0;
+        }}>{all ? 'Кратко' : 'Все ' + COLUMNS.length}</button>
+        <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
+      </div>
+    </div>
+    <div className="mc-table-wrap" ref={box} tabIndex={all && width < 1300 && width >= 600 ? 0 : undefined}>
+      <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={all}>
+        <colgroup><col className="mc-model-col" />{columns.map(c =>
+          <col key={c.key} className={'mc-col-' + c.key} />)}</colgroup>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" className="mc-model-cell" role="columnheader">Модель</th>
+            {columns.map(c => <th key={c.key} scope="col" role="columnheader" aria-label={c.label}
+              aria-sort={sort === c.key ? (ascending ? 'ascending' : 'descending') : 'none'}>
+              <button type="button" aria-label={c.label} title={c.label + ' · ' + c.hint} onClick={() => chooseSort(c.key)}>
+                {sort === c.key && <span aria-hidden>{arrow} </span>}{c.short}
+              </button>
+            </th>)}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {rows.map((m, index) => {
+            const active = selected === m.key;
+            return <tr key={m.key} role="row" data-active={active} data-kind={m.kind}
+              className={index === ranked.length ? 'mc-divider' : ''} onClick={e => {
+                if (!(e.target as Element).closest('button') && !window.getSelection()?.toString()) onSelect(m.key);
+              }}>
+              <th className="mc-model-cell" scope="row" role="rowheader">
+                <ModelName row={m} active={active} onSelect={() => onSelect(m.key)} />
+              </th>
+              {columns.map(c => {
+                const v = value(m, c.key);
+                const top = m.kind === 'model' && v !== null && v === best[c.key];
+                return <td key={c.key} role="cell" data-label={c.label} data-col={c.key} data-best={top}
+                  title={c.label + ' · ' + (v === null ? '—' : c.key === 'size_bytes' ? number(v) + ' байт' : number(v, 6))}>
+                  <span className="mc-value">{show(c.key, v)}</span>
+                  {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m)}</small>}
+                </td>;
+              })}
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+    <div className="mc-foot">
+      <div className="mc-legend"><span>Лучшее среди моделей</span><span>Δ к правилу «Всегда хватит»</span></div>
+      {current && <div className="mc-focus num" aria-live="polite">
+        <b>{shortNames[current.key] ?? current.name}</b>
+        <span>Предупреждения <b>{percent(current.metrics.alert_share, 1)}</b></span>
+        <span>Пропуски <b>{number(current.metrics.fn)}</b></span>
+        <span>Ложные тревоги <b>{number(current.metrics.fp)}</b></span>
+      </div>}
+    </div>
+  </section>;
 }

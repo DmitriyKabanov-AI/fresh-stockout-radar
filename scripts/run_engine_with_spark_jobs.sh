@@ -1,21 +1,32 @@
 #!/usr/bin/env bash
+# Worker регистрируется в Standalone. Локальные ETL-задачи запускает сервис на 8002.
 set -euo pipefail
+SPARK_HOME="${SPARK_HOME:-$(python -c 'from pathlib import Path; import pyspark; print(Path(pyspark.__file__).parent)')}"
+export SPARK_HOME
+mkdir -p "${SPARK_LOCAL_DIRS:-/app/data/spark-temp}"
 
-python -u -m scripts.spark_job_service &
-job_pid=$!
-bash /app/scripts/run_engine.sh &
-engine_pid=$!
-
-shutdown() {
-    kill -TERM "$job_pid" "$engine_pid" 2>/dev/null || true
-    wait "$job_pid" "$engine_pid" 2>/dev/null || true
+pids=()
+stop_children() {
+  trap - TERM INT EXIT
+  if (( ${#pids[@]} )); then
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    wait || true
+  fi
 }
-trap 'shutdown; exit 143' TERM
-trap 'shutdown; exit 130' INT
+trap stop_children EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
-set +e
-wait -n "$job_pid" "$engine_pid"
-rc=$?
-set -e
-shutdown
-exit "$rc"
+"$SPARK_HOME/bin/spark-class" org.apache.spark.deploy.worker.Worker \
+  --host "${SPARK_WORKER_HOST:-engine}" --cores "${SPARK_WORKER_CORES:-6}" \
+  --memory "${SPARK_WORKER_MEMORY:-18g}" --webui-port 8081 \
+  "${SPARK_MASTER_URL:-spark://spark-master:7077}" &
+pids+=("$!")
+python -m uvicorn scripts.worker:create_worker --factory --host 0.0.0.0 --port 8001 &
+pids+=("$!")
+python -m scripts.spark_job_service &
+pids+=("$!")
+
+# Выход любого процесса завершает контейнер для перезапуска всей группы.
+wait -n "${pids[@]}"
+exit 1

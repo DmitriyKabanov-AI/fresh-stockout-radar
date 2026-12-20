@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './monitoring.css';
 @import '@fontsource-variable/golos-text';
 @import '@fontsource-variable/sofia-sans-extra-condensed';
 
@@ -101,23 +102,6 @@
     pointer-events: none;
   }
   .press.pressed::after { animation: press 450ms ease-out; }
-
-  /* Бегущая рамка у выбранной модели. */
-  .orbit { position: relative; isolation: isolate; overflow: hidden; border-radius: 8px; padding: 2px; }
-  .orbit::before {
-    content: '';
-    position: absolute;
-    inset: 50% auto auto 50%;
-    z-index: -1;
-    width: 220%;
-    aspect-ratio: 1;
-    transform: translate(-50%, -50%) rotate(0);
-    background: conic-gradient(var(--line) 0 55%, var(--leaf) 75%, var(--tag) 88%, var(--line));
-    opacity: 0;
-    transition: opacity 200ms;
-  }
-  .orbit[data-on='true']::before { opacity: 1; animation: orbit 5s linear infinite; }
-  .orbit:hover::before { opacity: 1; }
 
   .bar-grow { animation: grow 500ms ease-out; }
 

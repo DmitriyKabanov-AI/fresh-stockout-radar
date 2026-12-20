@@ -40,6 +40,7 @@ it('очередь: фильтр, обратная сортировка и ка�
   await user.click(await screen.findByRole('button', { name: 'Риск' }));
   await user.click(screen.getByRole('button', { name: 'Риск' }));
   await waitFor(() => expect(requests.some((u) => u.includes('sort=probability') && u.includes('descending=false'))).toBe(true));
+  await waitFor(() => expect(screen.getByRole('table')).toHaveAttribute('aria-busy', 'false'));
   await user.click((await screen.findAllByRole('button', { name: /^Магазин \d+, товар/ }))[0]);
   const dialog = await screen.findByRole('dialog');
   expect(await within(dialog).findByText('Почему такой риск')).toBeInTheDocument();
@@ -78,4 +79,13 @@ it('без расчёта показывает шаги и команду зап
   expect(await screen.findByText('Осталось запустить расчёт')).toBeInTheDocument();
   expect(screen.getByText(/scripts.cli all/)).toBeInTheDocument();
   expect(await screen.findByLabelText('готово')).toBeInTheDocument();
+});
+
+it('для правила без кривой открывается матрица ошибок и можно вернуться к модели', async () => {
+  const user = userEvent.setup();
+  open('/models');
+  await user.click(await screen.findByRole('button', { name: 'Всегда «хватит»' }));
+  expect(screen.getByRole('heading', { name: 'Матрица ошибок' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Random Forest' }));
+  expect(screen.getByText(/Random Forest: ROC-AUC/)).toBeInTheDocument();
 });

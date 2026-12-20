@@ -1,0 +1,204 @@
+"""Сквозной тест: синтетика → Spark → модели → Spark SQL → API.
+
+Запуск: docker compose run --rm --no-deps notebook python -m pytest -q tests
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+
+# Окружение задаётся до импорта конфигурации; рабочие данные не затрагиваются.
+_tmp = Path(tempfile.mkdtemp(prefix="radar-test-"))
+_repo = Path(__file__).resolve().parents[1]
+shutil.copytree(_repo / "db", _tmp / "db")
+os.environ |= {"PROJECT_ROOT": str(_tmp), "SPARK_MASTER": "local[2]", "SPARK_DRIVER_MEMORY": "1g",
+               "SPARK_SHUFFLE_PARTITIONS": "4", "ML_THREADS": "2", "ML_ITERATIONS": "40",
+               "INCLUDE_RANDOM_FOREST": "0", "BACKTEST_FOLDS": "1", "TARGET_WINDOW": "cycle", "HOLDOUT_DAYS": "28"}
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from scripts import cli, config as cfg, metrics as mt, model, storage, synthetic
+
+
+@pytest.fixture(scope="session")
+def raw():
+    data = synthetic.generate(stores=6, products=6, days=150)
+    # Пропуск даты, точный дубль ключа и бракованная строка.
+    gap = data[(data.store_id == 0) & (data.product_id == 100)].index[40]
+    data = data.drop(index=gap)
+    broken = data.iloc[[500]].assign(dt="2024-01-01")
+    broken["hours_sale"] = [np.zeros(23)]
+    data = pd.concat([data, data.iloc[[10]], broken], ignore_index=True)
+    cfg.PROCESSED.mkdir(parents=True)
+    data.to_parquet(cfg.PROCESSED / "synthetic.parquet", index=False)
+    return data
+
+
+@pytest.fixture(scope="session")
+def report(raw):
+    meta = cli.prepare("demo", publish=False)
+    result = model.run(meta, publish=False)
+    cli.verify()
+    return result
+
+
+@pytest.fixture(scope="session")
+def clean(raw):
+    good = raw[raw.hours_sale.map(len) == 24].drop_duplicates(["store_id", "product_id", "dt"])
+    good = good.assign(dt=pd.to_datetime(good.dt).dt.date)
+    return {(r.store_id, r.product_id, r.dt): r for r in good.itertuples(index=False)}
+
+
+@pytest.fixture(scope="session")
+def features(report):
+    return pd.read_parquet(cfg.PROCESSED / "features")
+
+
+def test_quality_counts(raw, report):
+    q = storage.read_json(cfg.ART / "spark.json")["quality"]
+    assert (q["rows_raw"], q["rows_invalid"], q["rows_duplicate"]) == (len(raw), 1, 1)
+    assert q["rows_valid"] == len(raw) - 2
+    assert q["series"]["with_gaps"] == 1
+    assert sum(h["pairs"] for h in q["series"]["histogram"]) == q["series"]["pairs"] == 36
+
+
+def test_labels_match_bruteforce(clean, features):
+    """Метка совпадает с прямым чтением часов 6…23 дня t+1 и 0…5 дня t+2."""
+    assert len(features) == len(clean)
+    unknown = 0
+    for r in features.itertuples(index=False):
+        d1 = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=1)))
+        d2 = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=2)))
+        if d1 is None or d2 is None:
+            assert pd.isna(r.target_any) and pd.isna(r.target_onset)
+            unknown += 1
+            continue
+        cycle = [*d1.hours_stock_status[6:], *d2.hours_stock_status[:6]]
+        assert r.target_any == int(any(cycle))
+        assert (pd.isna(r.target_onset) if 1 not in cycle else r.target_onset == cycle.index(1))
+        assert r.target_hours == sum(d1.hours_stock_status[6:22])
+    assert unknown == 36 * 2 + 2    # два последних дня ряда и две строки перед пропуском
+
+
+def test_features_use_only_past(clean, features):
+    rng = np.random.default_rng(1)
+    for r in features.iloc[rng.choice(len(features), 250, False)].itertuples(index=False):
+        def past(n):
+            rows = [clean.get((r.store_id, r.product_id, r.dt - timedelta(days=i))) for i in range(n)]
+            return [x for x in rows if x is not None]
+        sales = [sum(x.hours_sale[6:22]) for x in past(28)]
+        oos = [sum(x.hours_stock_status[6:22]) for x in past(28)]
+        assert r.sales_mean28 == pytest.approx(np.mean(sales), rel=1e-4)
+        assert r.oos_rate28 == pytest.approx(np.mean([o > 0 for o in oos]), abs=1e-5)
+        assert r.history_days == len(sales)
+        lag = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=1 - 7)))
+        assert pd.isna(r.sales_lag7) if lag is None else \
+            r.sales_lag7 == pytest.approx(sum(lag.hours_sale[6:22]), rel=1e-4)
+
+
+def test_blocks_do_not_leak(report):
+    s = {k: (pd.Timestamp(v["start"]), pd.Timestamp(v["end"])) for k, v in report["splits"].items()}
+    order = ["train", "calibration", "validation", "test"]
+    for before, after in zip(order, order[1:]):
+        # Метка последнего дня блока известна не позже первого дня следующего.
+        assert s[before][1] + pd.Timedelta(days=2) <= s[after][0]
+    assert s["test"][1] + pd.Timedelta(days=2) <= pd.Timestamp(report["asof"])
+    for fold in report["backtest"]:
+        assert pd.Timestamp(fold["train_end"]) + pd.Timedelta(days=2) <= pd.Timestamp(fold["start"])
+
+
+def test_champion_is_chosen_without_test(report):
+    models = [m for m in report["models"] if m["kind"] == "model"]
+    assert len(models) == 4 and sum(m["champion"] for m in models) == 1
+    best = min(models, key=lambda m: m["validation"]["cost_per_1000"])
+    assert best["champion"]
+
+
+def test_spark_sql_reproduces_table(report):
+    check = storage.read_json(cfg.ART / "spark_metrics.json")
+    assert check["max_difference"] < 1e-9 and len(check["rows"]) == len(report["models"])
+
+
+def test_forecast_is_consistent(report):
+    rows = storage.read_json(cfg.ART / "predictions" / f"{report['run_id']}.json")
+    assert len(rows) == report["summary"]["pairs"] == 36
+    for r in rows:
+        assert 0 <= r["probability"] <= 1 and sum(r["onset_dist"]) == pytest.approx(1, abs=1e-3)
+        assert r["lost_demand"] <= r["demand_forecast"] + 1e-6
+    curve = [p["pairs"] for p in report["day_curve"]]
+    assert curve == sorted(curve)
+    assert curve[-1] == pytest.approx(report["summary"]["expected_stockouts"])
+
+
+def test_encoder_marks_unknown_ids(features):
+    encode = model.Encoder(features[features.store_id < 5])
+    codes = encode(features)["store_id"]
+    assert (codes[features.store_id == 5] == -1).all() and (codes[features.store_id < 5] >= 0).all()
+
+
+def test_metrics_handle_empty_denominators():
+    r = mt.classification([0, 1, 0, 1], np.zeros(4), 1 / 6, 0.5, 1, 5)
+    assert r["precision"] is None and r["cost_per_1000"] == 2500
+
+
+def test_api(report):
+    from fastapi.testclient import TestClient
+
+    from scripts.api import create_api
+    http = TestClient(create_api())
+    assert http.get("/status").json()["reported"] is True
+    assert http.get("/report").json()["run_id"] == report["run_id"]
+    assert http.get("/eda").json()["check"]["run_id"] == report["run_id"]
+    page = http.get("/predictions", params={"city": 1, "limit": 5}).json()
+    assert page["total"] == 6 and {r["city_id"] for r in page["rows"]} == {1}
+    risks = [r["probability"] for r in
+             http.get("/predictions", params={"sort": "probability"}).json()["rows"]]
+    assert risks == sorted(risks, reverse=True)
+    first = page["rows"][0]
+    pair = http.get(f"/pairs/{first['store_id']}/{first['product_id']}").json()
+    assert pair["history"][-1]["date"] == report["asof"]
+    assert http.get("/pairs/999/999").status_code == 404
+    assert sum(s["pairs"] for s in http.get("/stores").json()) == 36
+    assert http.get("/predictions.csv").text.count("\n") == 37
+    assert http.get("/predictions", params={"sort": "run_id"}).status_code == 422
+
+
+def test_old_report_is_rejected(report):
+    from fastapi.testclient import TestClient
+
+    from scripts.api import create_api
+    path = cfg.ART / "report.json"
+    saved = path.read_text()
+    try:
+        storage.atomic_json(path, {"schema_version": 1})
+        response = TestClient(create_api()).get("/report")
+        assert response.status_code == 503 and "50K" in response.json()["detail"]
+    finally:
+        path.write_text(saved)
+
+
+def test_training_artifacts_live_with_report(report):
+    folder = cfg.ART / report["run_id"]
+    assert not (cfg.MODELS / report["run_id"]).exists()
+    assert storage.read_json(folder / "model.json")["champion"] == report["champion"]
+    manifest = storage.read_json(folder / "model.json")
+    assert set(manifest["files"]) == {"catboost", "lightgbm", "xgboost", "logreg"}
+    for name in (*manifest["files"].values(), "onset.cbm", "duration.cbm"):
+        assert (folder / name).stat().st_size > 0
+
+
+def test_optional_forest_and_spark(raw, report):
+    meta = storage.read_json(cfg.ART / "spark.json")
+    expanded = model.run(meta, publish=False, random_forest=True)
+    check = cli.verify()
+    by_key = {row["key"]: row for row in expanded["models"]}
+    assert set(by_key) == {*model.MODELS, *model.BASELINES}
+    assert by_key["random_forest"]["curves"]["pr"]
+    assert by_key["random_forest"]["metrics"]["n"] == expanded["splits"]["test"]["rows"]
+    assert (cfg.ART / expanded["run_id"] / "random_forest.ubj").stat().st_size > 0
+    assert check["run_id"] == expanded["run_id"] and check["max_difference"] <= check["tolerance"]

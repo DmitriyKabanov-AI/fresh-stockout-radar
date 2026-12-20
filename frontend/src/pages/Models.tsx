@@ -9,23 +9,30 @@ import { formatFull, number, percent } from '../lib/format';
 
 export default function Models() {
   const report = useReportData();
-  const [selected, setSelected] = useState(report.champion);
+  const [choice, setChoice] = useState({ run: report.run_id, key: report.champion });
+  const selected = choice.run === report.run_id ? choice.key : report.champion;
+  const active = report.models.find(m => m.key === selected)!;
   const { test } = report.splits;
   const { onset, duration, demand } = report;
   const champion = report.models.find((m) => m.champion)!;
   return (
     <>
       <PageTitle title="Качество моделей">
-        Все числа посчитаны на тесте: {formatFull(test.start)} – {formatFull(test.end)}, {number(test.rows)} прогнозов. Рабочая модель
-        выбрана на более раннем периоде, тест в выборе не участвовал.
+        Тест с {formatFull(test.start)} по {formatFull(test.end)} · {number(test.rows)} прогнозов
       </PageTitle>
-      <div className="space-y-6">
-        <Panel title="Сравнение всех моделей"
-          note={`Пропуск дефицита стоит ${number(report.cost.fn)}, ложная тревога — ${number(report.cost.fp)}. Порог предупреждения ${percent(report.cost.threshold, 1)}. Зелёным отмечено лучшее значение среди моделей.`}>
-          <ModelTable models={report.models} selected={selected} onSelect={setSelected} />
-        </Panel>
+      <div className="space-y-5">
+        <ModelTable report={report} selected={selected} onSelect={key => setChoice({ run: report.run_id, key })} />
         <div className="grid gap-6 xl:grid-cols-2">
-          <Panel title="Ранжирование и калибровка" note="Модель для графика выбирается в таблице выше."><Curves models={report.models} selected={selected} /></Panel>
+          <Panel title={active.curves ? 'Ранжирование и калибровка' : 'Матрица ошибок'}
+            note={active.curves ? 'Выбранная строка выделена на графике.' : active.name}>
+            {active.curves ? <Curves models={report.models} selected={selected} /> : <>
+              <Facts className="grid-cols-2" items={[
+                ['Найдено дефицитов · TP', number(active.metrics.tp)], ['Ложных тревог · FP', number(active.metrics.fp)],
+                ['Пропусков · FN', number(active.metrics.fn)], ['Верно предсказано наличие · TN', number(active.metrics.tn)],
+              ]} />
+              <p className="mt-4 text-sm text-muted">Для этой строки в отчёте нет кривых. Выбери обученную модель для сравнения ROC, Precision–Recall и калибровки.</p>
+            </>}
+          </Panel>
           <Panel title="Цена ошибки и порог" note={`Рабочая модель: ${champion.name}.`}><CostTuner report={report} /></Panel>
           <Panel title="Прогноз и факт по дням" note="Доля позиций с дефицитом, тестовый период."><TrendChart report={report} /></Panel>
           <Panel title="Что влияет на прогноз" note="Средний вклад признака в логит риска."><ImportanceChart report={report} /></Panel>

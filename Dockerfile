@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY scripts scripts
 COPY spark spark
 COPY db db
-COPY utils utils
+COPY tests tests
 RUN chmod +x scripts/*.sh \
  && mkdir -p data/raw data/processed data/reference models/artifacts models/notebooks spark-state
 

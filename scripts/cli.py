@@ -32,7 +32,7 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
     return meta
 
 
-def train(asof: str | None = None, publish: bool = True) -> dict:
+def train(asof: str | None = None, publish: bool = True, random_forest: bool | None = None) -> dict:
     from .model import run
 
     path = cfg.ART / "spark.json"
@@ -45,15 +45,15 @@ def train(asof: str | None = None, publish: bool = True) -> dict:
         raise RuntimeError(f"Признаки посчитаны для TARGET_WINDOW={meta['target_window']}, "
                            f"сейчас {cfg.TARGET_WINDOW}. Повторите prepare.")
     with storage.pipeline_lock():
-        return run(meta, asof=asof, publish=publish)
+        return run(meta, asof=asof, publish=publish, random_forest=random_forest)
 
 
-def submit(asof: str | None = None, timeout: int = 6 * 3600) -> str:
+def submit(asof: str | None = None, timeout: int = 6 * 3600, *, random_forest: bool | None = None) -> str:
     """Отправляет обучение в engine: там память под модели, в notebook её нет."""
     import requests
 
     base = os.getenv("ENGINE_URL", "http://engine:8001")
-    response = requests.post(f"{base}/jobs", json={"asof": asof}, timeout=30)
+    response = requests.post(f"{base}/jobs", json={"asof": asof, "random_forest": random_forest}, timeout=30)
     response.raise_for_status()
     job = response.json()["job_id"]
     log.info("Задача обучения %s", job)
@@ -75,13 +75,13 @@ def verify() -> dict:
     return result
 
 
-def demo() -> dict:
+def demo(random_forest: bool | None = None) -> dict:
     """Полный расчёт на синтетике без ClickHouse, для разработки."""
     from . import synthetic
 
     log.info("Синтетических строк: %s", synthetic.write())
     prepare("demo", publish=False)
-    report = train(publish=False)
+    report = train(publish=False, random_forest=random_forest)
     verify()
     return report
 
@@ -94,6 +94,14 @@ def summary(report: dict) -> None:
              best["metrics"]["roc_auc"], best["metrics"]["cost_per_1000"])
 
 
+def spark_stage(stage: str) -> dict:
+    """Jupyter отправляет задачи в engine. В тестах можно использовать локальный Spark."""
+    if os.getenv("SPARK_JOB_URL"):
+        from .spark_job_client import run_spark_job
+        return run_spark_job(stage)
+    return {"prepare": prepare, "verify": verify}[stage]()
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("py4j").setLevel(logging.WARNING)
@@ -101,27 +109,32 @@ def main() -> None:
     parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
                                             "verify", "all", "demo"])
     parser.add_argument("--asof", help="дата расчёта ГГГГ-ММ-ДД, по умолчанию последняя")
+    parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
+                        help="добавить XGBRF к четырём основным моделям")
     args = parser.parse_args()
 
     if args.command == "init-db":
+        from .upgrade import migrate_run
+        with storage.pipeline_lock():
+            moved = migrate_run(cfg.ROOT)
+            if moved:
+                log.info("Модели перенесены в %s", moved)
         log.info("ClickHouse готов: %s", ", ".join(storage.ensure_schema()))
     elif args.command == "download":
         log.info("Загружено строк: %s", f"{storage.download_dataset()['rows']:,}")
-    elif args.command == "prepare":
-        prepare()
+    elif args.command in ("prepare", "verify"):
+        spark_stage(args.command)
     elif args.command == "train":
-        summary(train(args.asof))
+        summary(train(args.asof, random_forest=args.random_forest))
     elif args.command == "submit":
-        submit(args.asof)
-    elif args.command == "verify":
-        verify()
+        submit(args.asof, random_forest=args.random_forest)
     elif args.command == "demo":
-        summary(demo())
+        summary(demo(args.random_forest))
     else:
         storage.download_dataset()
-        prepare()
-        submit(args.asof)
-        verify()
+        spark_stage("prepare")
+        submit(args.asof, random_forest=args.random_forest)
+        spark_stage("verify")
         summary(storage.read_json(cfg.ART / "report.json"))
 
 

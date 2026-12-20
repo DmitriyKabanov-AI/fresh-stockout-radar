@@ -1,12 +1,89 @@
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: .dockerignore
-### SIZE: 23 B   MODIFIED: 2026-12-20 17:35:15
+### SIZE: 2029 B   MODIFIED: 2026-12-20 18:05:23
 ════════════════════════════════════════════════════════════════════════
 
 node_modules
 dist
 docs
+
+# Generated output
+coverage
+dist-mock
+
+# Legacy frontend versions; source remains on disk until optional cleanup.
+src/App.jsx
+src/api/adapters.ts
+src/api/queries.ts
+src/api/schemas.ts
+src/app/providers.tsx
+src/app/router.tsx
+src/app/theme.tsx
+src/components/AnimatedNumber.tsx
+src/components/Banners.tsx
+src/components/ChartCard.tsx
+src/components/DataTable.tsx
+src/components/EChart.tsx
+src/components/FilterBar.tsx
+src/components/KpiCard.tsx
+src/components/Monitoring.jsx
+src/components/PageHeader.tsx
+src/components/Pagination.tsx
+src/components/ProbabilityBar.tsx
+src/components/RiskBadge.tsx
+src/components/Segmented.tsx
+src/components/Skeleton.tsx
+src/components/States.tsx
+src/components/icons.jsx
+src/components/labels.js
+src/components/middle/ActionTable.jsx
+src/components/middle/AnalystPanel.jsx
+src/components/middle/CostPanel.jsx
+src/components/middle/MiddleDashboard.jsx
+src/components/middle/OverviewKpis.jsx
+src/components/middle/TrendCharts.jsx
+src/components/middle/shared.jsx
+src/components/ui.jsx
+src/features/monitoring/RunStatusCard.tsx
+src/features/monitoring/charts.tsx
+src/features/products/HistoryChart.tsx
+src/features/products/ProfileChart.tsx
+src/features/products/ShapBars.tsx
+src/features/risks/CityRiskList.tsx
+src/features/risks/riskColumns.tsx
+src/features/risks/useRiskFilters.ts
+src/features/stores/StoreDemandHeatmap.tsx
+src/lib/cn.ts
+src/lib/echartsTheme.ts
+src/lib/env.ts
+src/lib/motion.ts
+src/lib/risk.ts
+src/lib/useDebounced.ts
+src/main.jsx
+src/main.tsx
+src/mocks/browser.ts
+src/mocks/fixtures/data.ts
+src/mocks/fixtures/random.ts
+src/mocks/server.ts
+src/pages/AboutPage.tsx
+src/pages/MonitoringPage.tsx
+src/pages/NotFoundPage.tsx
+src/pages/OverviewPage.tsx
+src/pages/ProductDetailPage.tsx
+src/pages/RiskListPage.tsx
+src/pages/StoreDetailPage.tsx
+src/pages/StoresPage.tsx
+src/style.css
+src/styles/tokens.css
+tests/errors.test.tsx
+tests/filters.test.tsx
+tests/motion.test.tsx
+tests/pages.test.tsx
+tests/utils.tsx
+vite.config.js
+postcss.config.js
+tailwind.config.js
 
 
 ════════════════════════════════════════════════════════════════════════
@@ -308,7 +385,7 @@ server {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: package.json
-### SIZE: 1179 B   MODIFIED: 2026-12-20 17:35:15
+### SIZE: 1323 B   MODIFIED: 2026-12-20 18:05:23
 ════════════════════════════════════════════════════════════════════════
 
 {
@@ -317,13 +394,13 @@ server {
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "dev:mock": "vite --mode mock",
+    "dev": "vite --config vite.config.ts",
+    "dev:mock": "vite --config vite.config.ts --mode mock",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "build": "tsc --noEmit && vite build",
-    "build:mock": "vite build --mode mock --outDir dist-mock",
-    "preview": "vite preview"
+    "test": "vitest run --config vite.config.ts",
+    "build": "tsc --noEmit && vite build --config vite.config.ts",
+    "build:mock": "vite build --config vite.config.ts --mode mock --outDir dist-mock",
+    "preview": "vite preview --config vite.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/golos-text": "^5.3.1",
@@ -513,13 +590,17 @@ export default {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tsconfig.json
-### SIZE: 485 B   MODIFIED: 2026-12-20 17:35:15
+### SIZE: 2988 B   MODIFIED: 2026-12-20 18:05:23
 ════════════════════════════════════════════════════════════════════════
 
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -530,9 +611,92 @@ export default {
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client", "vitest/globals", "node"]
+    "types": [
+      "vite/client",
+      "vitest/globals",
+      "node"
+    ]
   },
-  "include": ["src", "tests", "vite.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/App.jsx",
+    "src/api/adapters.ts",
+    "src/api/queries.ts",
+    "src/api/schemas.ts",
+    "src/app/providers.tsx",
+    "src/app/router.tsx",
+    "src/app/theme.tsx",
+    "src/components/AnimatedNumber.tsx",
+    "src/components/Banners.tsx",
+    "src/components/ChartCard.tsx",
+    "src/components/DataTable.tsx",
+    "src/components/EChart.tsx",
+    "src/components/FilterBar.tsx",
+    "src/components/KpiCard.tsx",
+    "src/components/Monitoring.jsx",
+    "src/components/PageHeader.tsx",
+    "src/components/Pagination.tsx",
+    "src/components/ProbabilityBar.tsx",
+    "src/components/RiskBadge.tsx",
+    "src/components/Segmented.tsx",
+    "src/components/Skeleton.tsx",
+    "src/components/States.tsx",
+    "src/components/icons.jsx",
+    "src/components/labels.js",
+    "src/components/middle/ActionTable.jsx",
+    "src/components/middle/AnalystPanel.jsx",
+    "src/components/middle/CostPanel.jsx",
+    "src/components/middle/MiddleDashboard.jsx",
+    "src/components/middle/OverviewKpis.jsx",
+    "src/components/middle/TrendCharts.jsx",
+    "src/components/middle/shared.jsx",
+    "src/components/ui.jsx",
+    "src/features/monitoring/RunStatusCard.tsx",
+    "src/features/monitoring/charts.tsx",
+    "src/features/products/HistoryChart.tsx",
+    "src/features/products/ProfileChart.tsx",
+    "src/features/products/ShapBars.tsx",
+    "src/features/risks/CityRiskList.tsx",
+    "src/features/risks/riskColumns.tsx",
+    "src/features/risks/useRiskFilters.ts",
+    "src/features/stores/StoreDemandHeatmap.tsx",
+    "src/lib/cn.ts",
+    "src/lib/echartsTheme.ts",
+    "src/lib/env.ts",
+    "src/lib/motion.ts",
+    "src/lib/risk.ts",
+    "src/lib/useDebounced.ts",
+    "src/main.jsx",
+    "src/main.tsx",
+    "src/mocks/browser.ts",
+    "src/mocks/fixtures/data.ts",
+    "src/mocks/fixtures/random.ts",
+    "src/mocks/server.ts",
+    "src/pages/AboutPage.tsx",
+    "src/pages/MonitoringPage.tsx",
+    "src/pages/NotFoundPage.tsx",
+    "src/pages/OverviewPage.tsx",
+    "src/pages/ProductDetailPage.tsx",
+    "src/pages/RiskListPage.tsx",
+    "src/pages/StoreDetailPage.tsx",
+    "src/pages/StoresPage.tsx",
+    "src/style.css",
+    "src/styles/tokens.css",
+    "tests/errors.test.tsx",
+    "tests/filters.test.tsx",
+    "tests/motion.test.tsx",
+    "tests/pages.test.tsx",
+    "tests/utils.tsx",
+    "vite.config.js",
+    "postcss.config.js",
+    "tailwind.config.js"
+  ]
 }
 
 
@@ -547,7 +711,7 @@ export default defineConfig({plugins:[react()],server:{proxy:{'/api':{target:pro
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: vite.config.ts
-### SIZE: 1079 B   MODIFIED: 2026-12-20 17:35:15
+### SIZE: 1807 B   MODIFIED: 2026-12-20 18:05:23
 ════════════════════════════════════════════════════════════════════════
 
 import tailwindcss from '@tailwindcss/vite';
@@ -557,6 +721,10 @@ import { defineConfig } from 'vitest/config';
 // Режим mock собирает интерфейс на синтетических данных, без бэкенда.
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
+  // При наличии ui.tsx и устаревшего ui.jsx выбираем актуальный TypeScript.
+  resolve: { extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'] },
+  // Tailwind 4 обрабатывается Vite-плагином; старый postcss.config.js не нужен.
+  css: { postcss: { plugins: [] } },
   define: { __MOCK__: JSON.stringify(mode === 'mock') },
   server: {
     port: 5173,
@@ -577,7 +745,21 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-  test: { environment: 'jsdom', globals: true, setupFiles: './tests/setup.tsx', include: ['tests/**/*.test.{ts,tsx}'] },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: './tests/setup.tsx',
+    include: ['tests/**/*.test.{ts,tsx}'],
+    // Тесты предыдущей архитектуры исключены; новые тесты обнаруживаются автоматически.
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      'tests/errors.test.tsx',
+      'tests/filters.test.tsx',
+      'tests/motion.test.tsx',
+      'tests/pages.test.tsx',
+    ],
+  },
 }));
 
 

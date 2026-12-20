@@ -41,4 +41,5 @@ export function chartColors(theme: Theme): ChartColors {
 
 /** Цвет закреплён за моделью, а не за местом в таблице. */
 const MODEL_SLOT: Record<string, number> = { catboost: 0, lightgbm: 1, xgboost: 2, logreg: 3 };
-export const modelColor = (key: string, c: ChartColors) => c.series[MODEL_SLOT[key] ?? 0];
+export const modelColor = (key: string, c: ChartColors) =>
+  key === 'random_forest' ? (c.surface === '#ffffff' ? '#8550c8' : '#bc9df3') : c.series[MODEL_SLOT[key] ?? 0];

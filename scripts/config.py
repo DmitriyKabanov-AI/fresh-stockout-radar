@@ -43,6 +43,7 @@ ONSET_SLOTS = 24 if TARGET_WINDOW == "cycle" else len(OPEN_HOURS)
 
 # ── Обучение ────────────────────────────────────────────────────────────────
 SEED = 42
+INCLUDE_RANDOM_FOREST = os.getenv("INCLUDE_RANDOM_FOREST", "0").lower() in {"1", "true", "yes"}
 COST_FP = float(os.getenv("COST_FP", "1"))
 COST_FN = float(os.getenv("COST_FN", "5"))
 TRAIN_CAP = int(os.getenv("TRAIN_CAP", "1000000"))

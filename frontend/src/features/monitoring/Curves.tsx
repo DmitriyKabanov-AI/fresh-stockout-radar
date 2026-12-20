@@ -22,9 +22,9 @@ export function Curves({ models, selected }: { models: ModelRow[]; selected: str
     const label = { color: c.muted, formatter: (v: number) => percent(v) };
     return {
       grid: { left: 24, right: 24, top: 40, bottom: 24, containLabel: true },
-      legend: { top: 0, left: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 4, textStyle: { color: c.ink }, data: trained.map((m) => m.name) },
+      legend: { type: 'scroll', top: 0, left: 0, right: 0, pageTextStyle: { color: c.muted }, pageIconColor: c.ink, icon: 'roundRect', itemWidth: 14, itemHeight: 4, textStyle: { color: c.ink }, data: trained.map((m) => m.name) },
       xAxis: axis(c, { ...unit, name: x, nameLocation: 'middle', nameGap: 28, axisLabel: label }),
-      yAxis: axis(c, { ...unit, name: y, nameLocation: 'middle', nameGap: 44, axisLabel: label }),
+      yAxis: axis(c, { ...unit, name: y, nameLocation: 'middle', nameGap: 38, axisLabel: label }),
       tooltip: { trigger: 'item', formatter: (p: { seriesName: string; value: [number, number] }) =>
         `${p.seriesName}<br/>${x}: <b>${percent(p.value[0], 1)}</b><br/>${y}: <b>${percent(p.value[1], 1)}</b>` },
       series: [
@@ -33,7 +33,7 @@ export function Curves({ models, selected }: { models: ModelRow[]; selected: str
           const active = m.key === selected;
           const data = kind === 'calibration' ? m.curves!.calibration.map((b) => [b.prob, b.actual]) : m.curves![kind];
           return { type: 'line', name: m.name, data, showSymbol: kind === 'calibration', symbol: 'circle', symbolSize: active ? 9 : 6,
-            z: active ? 5 : 2, triggerLineEvent: true, itemStyle: { color, opacity: active ? 1 : 0.35 },
+            z: active ? 5 : 2, triggerEvent: true, itemStyle: { color, opacity: active ? 1 : 0.35 },
             lineStyle: { color, width: active ? 3 : 1.5, opacity: active ? 1 : 0.4 } };
         }),
         ...(kind === 'pr' ? [] : [{ type: 'line', name: 'Ориентир', silent: true, data: [[0, 0], [1, 1]], showSymbol: false, lineStyle: { color: c.muted, type: 'dashed', width: 1 } }]),
@@ -43,7 +43,7 @@ export function Curves({ models, selected }: { models: ModelRow[]; selected: str
   const m = models.find((x) => x.key === selected);
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="curve-tools mb-4 flex flex-wrap items-center justify-between gap-3">
         <Segmented label="Вид графика" value={kind} onChange={setKind} options={[
           { value: 'roc', label: 'ROC' }, { value: 'pr', label: 'Precision–recall' }, { value: 'calibration', label: 'Калибровка' }]} />
         {m && <p className="num text-sm text-muted">{m.name}: {kind === 'roc' ? `ROC-AUC ${number(m.metrics.roc_auc, 4)}`

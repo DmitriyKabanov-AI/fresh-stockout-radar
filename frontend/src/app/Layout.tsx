@@ -54,11 +54,11 @@ export function Layout() {
     <>
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-tag focus:px-4 focus:py-2 focus:text-tag-ink">К содержанию</a>
       <header className="sticky top-0 z-30 bg-surface">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-6 px-4 pt-3 sm:px-8 lg:flex-nowrap lg:py-3">
-          <NavLink to="/" className="flex items-center gap-3 rounded-md font-tag text-[22px] font-bold leading-none"><Logo />Fresh Stockout Radar</NavLink>
-          <nav aria-label="Разделы" className="order-last -mx-4 flex w-screen overflow-x-auto px-2 py-1.5 sm:-mx-8 sm:px-5 lg:order-none lg:mx-0 lg:w-auto lg:overflow-visible lg:p-0">{links}</nav>
-          <div className="ml-auto flex items-center gap-3">
-            {report && <span className="hidden text-right text-[13px] leading-tight text-muted sm:block">Данные до {formatDay(report.asof)}<br />прогноз на {formatDay(report.target_date)}</span>}
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-2 px-3 pt-3 sm:gap-x-6 sm:px-8 lg:flex-nowrap lg:py-3">
+          <NavLink to="/" className="flex items-center gap-2 whitespace-nowrap rounded-md font-tag text-[19px] sm:gap-3 sm:text-[22px] font-bold leading-none"><Logo />Fresh Stockout Radar</NavLink>
+          <nav aria-label="Разделы" className="radar-nav order-last flex w-full justify-between overflow-x-auto py-1.5 sm:justify-start lg:order-none lg:w-auto lg:overflow-visible lg:p-0">{links}</nav>
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-3">
+            {report && <span className="hidden whitespace-nowrap text-right text-[13px] leading-tight text-muted sm:max-lg:block min-[1120px]:block">Данные до {formatDay(report.asof)}<br />прогноз на {formatDay(report.target_date)}</span>}
             <Button onClick={() => client.invalidateQueries()} aria-label="Обновить данные" icon>
               <svg viewBox="0 0 24 24" className={`size-5 ${isFetching ? 'animate-spin' : ''}`} aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 3v4h-4" /></svg>
             </Button>
@@ -66,7 +66,7 @@ export function Layout() {
           </div>
         </div>
         {report?.source === 'demo' && (
-          <p className="bg-tag px-4 py-1.5 text-center text-sm text-tag-ink">Демонстрация на синтетических данных. К реальным магазинам эти числа не относятся.</p>
+          <p className="bg-tag px-4 py-1.5 text-center text-sm text-tag-ink">Демонстрация на синтетических данных</p>
         )}
       </header>
       <main id="main" className="mx-auto max-w-[1440px] px-3 py-6 sm:px-8 sm:py-8">

@@ -1,94 +1,153 @@
-import { motion } from 'framer-motion';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useLinks } from '../../api/client';
 import type { Eda, Report, Stage } from '../../api/types';
-import { Disclosure, Facts, Panel, Segmented, buttonClass, ripple } from '../../components/ui';
-import { compact, duration, number, percent } from '../../lib/format';
+import { Disclosure, Segmented } from '../../components/ui';
+import { compact, duration, number, percent, plural } from '../../lib/format';
+import { CsvButton, PanelIcon } from './ReportTools';
 
-const KIND: Record<Stage['kind'], [string, string]> = {
-  spark: ['Spark', 'var(--s2)'], ml: ['ML', 'var(--s1)'], storage: ['Хранилище', 'var(--s3)'],
-};
-const FLOW = ['Parquet', 'Spark', '4 модели', 'ClickHouse', 'FastAPI', 'React'];
+const KIND = { spark: 'Spark', ml: 'ML', storage: 'Хранилище' };
 
-function Stages({ stages }: { stages: Stage[] }) {
-  const [order, setOrder] = useState<'time' | 'flow'>('flow');
-  const rows = order === 'time' ? [...stages].sort((a, b) => b.seconds - a.seconds) : stages;
-  const max = Math.max(...stages.map((s) => s.seconds), 0.001);
-  return (
-    <>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-xl">Как считались признаки и метрики</h3>
-        <Segmented label="Порядок стадий" value={order} onChange={setOrder} options={[{ value: 'flow', label: 'По ходу расчёта' }, { value: 'time', label: 'По времени' }]} />
-      </div>
-      <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-sm">
-        <thead><tr className="border-b border-line">
-          <th className="th pl-0">Стадия</th><th className="th">Формула</th><th className="th">Вход</th><th className="th">Выход</th>
-          <th className="th text-right">Строк</th><th className="th w-48">Время</th>
-        </tr></thead>
-        <tbody>{rows.map((s) => (
-          <motion.tr layout="position" transition={{ duration: 0.25 }} key={s.stage} className="border-b border-line/60 transition-colors duration-200 hover:bg-sunken">
-            <td className="td pl-0"><span className="font-medium">{s.stage}</span><span className="block text-[13px] text-muted">{KIND[s.kind][0]}</span></td>
-            <td className="td max-w-72"><code className="text-[13px] break-words">{s.expression}</code></td>
-            <td className="td text-muted">{s.inputs}</td><td className="td text-muted">{s.output}</td>
-            <td className="td num text-right">{s.rows === null ? '—' : compact(s.rows)}</td>
-            <td className="td"><div className="num">{duration(s.seconds)}</div>
-              <div className="mt-1 h-1.5"><div className="bar-grow h-full min-w-[2px] origin-left rounded-r"
-                style={{ background: KIND[s.kind][1], width: `${(s.seconds / max) * 100}%` }} /></div></td>
-          </motion.tr>))}</tbody>
-      </table></div>
-    </>
-  );
+function timed(value: number) {
+  return Number.isFinite(value) && value >= 0;
 }
 
-function Check({ eda, report }: { eda: Eda; report: Report }) {
-  if (!eda.check) return <p className="text-sm text-muted">Сверка Spark SQL для этого расчёта ещё не выполнена. Запустите <code>python -m scripts.cli verify</code> в контейнере notebook.</p>;
-  const names = Object.fromEntries(report.models.map((m) => [m.key, m.name]));
-  const cols = [['cost_per_1000', 'Цена / 1000', 0], ['sensitivity', 'Sensitivity', 4], ['precision', 'Precision', 4], ['specificity', 'Specificity', 4],
-    ['f1', 'F1', 4], ['brier_score', 'Brier', 4], ['roc_auc', 'ROC-AUC', 4], ['average_precision', 'AP', 4]] as const;
-  return (
-    <>
-      <h3 className="text-xl">Те же метрики, пересчитанные в Spark SQL</h3>
-      <p className="mb-3 mt-1 text-sm text-muted">Совпадают с таблицей моделей: наибольшее расхождение {eda.check.max_difference.toExponential(1).replace('.', ',')}.</p>
-      <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-sm">
-        <thead><tr className="border-b border-line"><th className="th pl-0">Модель</th>{cols.map(([k, l]) => <th key={k} className="th text-right">{l}</th>)}</tr></thead>
-        <tbody>{eda.check.rows.map((r) => (
-          <tr key={r.model} className="border-b border-line/60"><td className="td pl-0 font-medium">{names[r.model]}</td>
-            {cols.map(([k, , d]) => <td key={k} className="td num text-right">{number(r[k] as number | null, d)}</td>)}</tr>))}</tbody>
-      </table></div>
-      <div className="mt-3"><Disclosure label="Показать SQL"><pre className="overflow-x-auto rounded-md bg-sunken p-4 text-[13px] leading-relaxed"><code>{eda.check.sql}</code></pre></Disclosure></div>
-    </>
-  );
+function clock(value: number) {
+  if (!timed(value)) return '—';
+  if (value > 0 && value < 0.1) return number(value * 1000) + ' мс';
+  return duration(value);
+}
+
+function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runId: string }) {
+  const [order, setOrder] = useState<'time' | 'flow'>('time');
+  const rows = stages.map((s, index) => ({ ...s, index }));
+  if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
+  const max = Math.max(...rows.map(s => timed(s.seconds) ? s.seconds : 0));
+  const csv = () => [
+    ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход'],
+    ...rows.map(s => [s.index + 1, s.stage, KIND[s.kind], s.seconds, s.rows, s.expression, s.inputs, s.output]),
+  ];
+  if (!rows.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
+  return <div className="spark-stages">
+    <div className="spark-list-head">
+      <h3>Время по этапам <span className="num">{rows.length}</span></h3>
+      <div className="flex items-center gap-2">
+        <Segmented label="Порядок стадий" value={order} onChange={setOrder}
+          options={[{ value: 'time', label: 'По времени' }, { value: 'flow', label: 'По порядку' }]} />
+        <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
+      </div>
+    </div>
+    <div className="spark-list">
+      {rows.map(s => {
+        const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
+        return <details key={s.index} className="spark-stage">
+          <summary className="spark-summary" title={s.stage}>
+            <span className="spark-stage-name">{s.stage}</span>
+            <span className="spark-track" aria-hidden="true">
+              <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+            </span>
+            <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
+          </summary>
+          <div className="spark-detail">
+            <p><b>{s.stage}</b> · {KIND[s.kind]}{s.rows != null && <> · {number(s.rows)} строк</>}
+              {total > 0 && timed(s.seconds) && <> · {percent(s.seconds / total, 2)} времени</>}</p>
+            <dl>
+              <div><dt>Вход</dt><dd>{s.inputs}</dd></div>
+              <div><dt>Формула</dt><dd><code>{s.expression}</code></dd></div>
+              <div><dt>Выход</dt><dd>{s.output}</dd></div>
+            </dl>
+          </div>
+        </details>;
+      })}
+    </div>
+  </div>;
+}
+
+const checkedColumns = [
+  ['cost_per_1000', 'Цена / 1 000', 2], ['sensitivity', 'Sensitivity', 4], ['precision', 'Precision', 4],
+  ['specificity', 'Specificity', 4], ['f1', 'F1', 4], ['brier_score', 'Brier', 4],
+  ['roc_auc', 'ROC-AUC', 4], ['average_precision', 'AP', 4],
+] as const;
+
+function Check({ check, report }: { check: Eda['check']; report: Report }) {
+  if (!check || (check.run_id && check.run_id !== report.run_id)) {
+    return <details className="spark-check">
+      <summary>Сверка Spark SQL <span>Нет результата для этого расчёта</span></summary>
+      <p className="mt-2 text-sm text-muted">Команда для запуска в контейнере notebook</p>
+      <code className="text-xs">python -m scripts.spark_job_client verify</code>
+    </details>;
+  }
+  const names = new Map(report.models.map(m => [m.key, m.name]));
+  const keys = new Set(check.rows.map(row => row.model));
+  const complete = names.size === keys.size && keys.size === check.rows.length && [...names.keys()].every(k => keys.has(k));
+  const matches = complete && Number.isFinite(check.max_difference) && check.max_difference <= check.tolerance;
+  const difference = Number.isFinite(check.max_difference) ? check.max_difference.toExponential(1).replace('.', ',') : '—';
+  return <details className="spark-check">
+    <summary>Сверка Spark SQL
+      <span className={matches ? 'text-leaf' : 'text-beet'}>
+        {!complete ? 'Разный набор моделей' : matches ? 'Метрики совпадают' : 'Есть расхождения'}
+      </span>
+      <span className="spark-diff">Макс. Δ {difference}</span>
+    </summary>
+    <div className="spark-verify-info">Допуск {check.tolerance.toExponential(0)} · Время сверки {clock(check.seconds)}</div>
+    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]">
+      <thead><tr><th scope="col">Модель</th>{checkedColumns.map(([k, label]) => <th scope="col" key={k}>{label}</th>)}</tr></thead>
+      <tbody>{check.rows.map(r => <tr key={r.model}>
+        <th scope="row">{names.get(r.model) ?? r.model}</th>
+        {checkedColumns.map(([k, , digits]) => <td key={k}>{number(r[k] as number | null, digits)}</td>)}
+      </tr>)}</tbody>
+    </table></div>
+    <div className="mt-2"><Disclosure label="Показать SQL">
+      <pre className="overflow-x-auto rounded-lg bg-sunken p-4 text-xs leading-relaxed"><code>{check.sql}</code></pre>
+    </Disclosure></div>
+  </details>;
 }
 
 export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
   const { data: links } = useLinks();
-  const { cluster, quality, ...meta } = eda.spark;
-  const standalone = cluster.master.startsWith('spark://');
-  const total = report.stages.reduce((a, s) => a + s.seconds, 0);
-  const services = ([['Spark Master', links?.spark], ['Airflow', links?.airflow], ['JupyterLab', links?.jupyter], ['ClickHouse', links?.clickhouse], ['Документация API', links?.api]] as const)
-    .filter((x): x is readonly [typeof x[0], string] => !!x[1]);
+  const id = useId();
+  const { cluster: c, quality: q, hourly_rows, stores, products, download_seconds } = eda.spark;
+  const local = /^local(?:\[|$)/.test(c.master);
+  const localThreads = /^local\[(\d+)/.exec(c.master)?.[1] ?? (c.master === 'local' ? '1' : null);
+  const stages = report.stages ?? [];
+  const total = stages.reduce((a, s) => a + (timed(s.seconds) ? s.seconds : 0), 0);
+  const nModels = report.models.filter(m => m.kind === 'model').length;
+  const stats = [
+    ['Строк Parquet', compact(q.rows_raw), number(q.rows_raw)],
+    ['После проверки', compact(q.rows_valid), number(q.rows_valid)],
+    [local ? 'Потоки Spark' : 'Ядра executor', local ? localThreads ?? c.master : c.executor_cores ?? '—', c.master],
+    [local ? 'Память драйвера' : 'Память executor', (local ? c.driver_memory : c.executor_memory) ?? '—'],
+    ['Parallelism', number(c.parallelism)],
+    ['Shuffle partitions', number(c.shuffle_partitions)],
+    ['Доля валидных строк', q.rows_raw > 0 ? percent(q.rows_valid / q.rows_raw, 2) : '—'],
+    ['Сумма этапов', stages.some(s => timed(s.seconds)) ? clock(total) : '—', 'По журналу этапов, без загрузки датасета и сверки SQL'],
+  ];
+  const services = ([['Spark Master', links?.spark], ['Airflow', links?.airflow], ['JupyterLab', links?.jupyter],
+    ['ClickHouse', links?.clickhouse], ['Документация API', links?.api]] as const).filter(([, url]) => url);
   return (
-    <Panel id="spark" title="Apache Spark: как это считалось" note="Фактические параметры завершённого расчёта, а не текущие ресурсы сервера."
-      action={<p className="num rounded bg-leaf-soft px-2.5 py-1 text-sm font-medium text-leaf">Spark {cluster.spark_version}, {standalone ? 'кластер Standalone' : 'локальный режим'}</p>}>
-      <ol className="mb-6 flex flex-wrap items-center gap-y-2 text-sm">
-        {FLOW.map((step, i) => (
-          <li key={step} className="flex items-center">
-            {i > 0 && <span aria-hidden className="mx-1 h-0.5 w-5 bg-line sm:w-9" />}
-            <span className="rounded bg-sunken px-3 py-1.5 font-medium">{step}</span>
-          </li>
-        ))}
-      </ol>
-      <Facts className="mb-8 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6" items={[
-        ['Строк Parquet', compact(quality.rows_raw)], ['После проверки', compact(quality.rows_valid)], ['Почасовых строк', compact(meta.hourly_rows)],
-        ['Доля валидных', percent(quality.rows_valid / quality.rows_raw, 2)], ['Магазины / товары', `${number(meta.stores)} / ${number(meta.products)}`], ['Сумма этапов', duration(total)],
-        ['Ядра исполнителя', cluster.executor_cores ?? '—'], ['Память исполнителя', cluster.executor_memory ?? '—'], ['Память драйвера', cluster.driver_memory ?? '—'],
-        ['Параллелизм', cluster.parallelism], ['Разделы shuffle', cluster.shuffle_partitions], ['Загрузка датасета', duration(meta.download_seconds)],
-      ]} />
-      <Stages stages={report.stages} />
-      <div className="mt-8"><Check eda={eda} report={report} /></div>
-      <p className="mt-6 text-[13px] text-muted">Приложение <code>{cluster.app_id}</code>, мастер <code>{cluster.master}</code>. На драйвер возвращаются только агрегаты.</p>
-      {services.length > 0 && <div className="mt-4 flex flex-wrap gap-2">{services.map(([name, url]) =>
-        <a key={name} href={url} target="_blank" rel="noreferrer" onPointerDown={ripple} className={buttonClass()}>{name}</a>)}</div>}
-    </Panel>
+    <section className="report-glass spark-panel" id="spark" aria-labelledby={id}>
+      <div className="report-head">
+        <div className="spark-heading">
+          <h2 className="report-title" id={id}><PanelIcon spark />Spark · Как это считалось</h2>
+          <span className="spark-mode">{local ? 'local' : 'cluster'}</span>
+          <span className="spark-version">Spark {c.spark_version}</span>
+        </div>
+        <span className="spark-context">Расчёт <code>{report.run_id.slice(0, 8)}</code> · {nModels} {plural(nModels, 'модель', 'модели', 'моделей')}</span>
+      </div>
+      <dl className="spark-stats">{stats.map(([label, value, title]) =>
+        <div key={label} title={title}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <Stages key={report.run_id} stages={stages} total={total} runId={report.run_id} />
+      <div className="spark-meta">
+        <span title={number(hourly_rows)}>Почасовых строк <b>{compact(hourly_rows)}</b></span>
+        <span>Магазинов <b>{number(stores)}</b></span><span>Товаров <b>{number(products)}</b></span>
+        {download_seconds != null && <span>Загрузка датасета <b>{clock(download_seconds)}</b></span>}
+        {!local && <span>Драйвер <b>{c.driver_memory ?? '—'}</b></span>}
+      </div>
+      <Check check={eda.check} report={report} />
+      <div className="spark-footer">
+        <p>Master <code>{c.master}</code> · App ID <code>{c.app_id}</code></p>
+        {services.length > 0 && <div className="spark-links">{services.map(([name, url]) =>
+          <a key={name} href={url} target="_blank" rel="noreferrer">{name}<span aria-hidden> ↗</span></a>)}</div>}
+      </div>
+    </section>
   );
 }
