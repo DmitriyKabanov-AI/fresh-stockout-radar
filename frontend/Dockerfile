@@ -1,14 +1,10 @@
 FROM node:22-alpine AS build
 WORKDIR /app
-COPY package.json ./
-RUN npm install --no-audit --no-fund --no-save recharts@2.15.1
+COPY package.json package-lock.json ./
+RUN npm ci --no-fund --no-audit
 COPY . .
-ARG VITE_API_URL
-ARG VITE_AIRFLOW_URL
-ARG VITE_JUPYTER_URL
-ARG VITE_SPARK_URL
-ARG VITE_CH_URL
-RUN npm run build
+RUN npm test && npm run build
+
 FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html

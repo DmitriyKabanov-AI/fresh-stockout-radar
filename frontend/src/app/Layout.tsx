@@ -1,116 +1,86 @@
-import { motion } from 'framer-motion';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { useReport } from '@/api/queries';
-import { DemoBadge, OfflineBanner } from '@/components/Banners';
-import { cn } from '@/lib/cn';
-import { fmt } from '@/lib/format';
-import { pageVariants } from '@/lib/motion';
-import { ThemeToggle } from './theme';
+import { useQueryClient } from '@tanstack/react-query';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Suspense, useEffect } from 'react';
+import { NavLink, useLocation, useOutlet } from 'react-router-dom';
+import { useReport } from '../api/client';
+import { Button, Message, PageSkeleton } from '../components/ui';
+import { formatDay } from '../lib/format';
+import { setTheme, useTheme } from '../lib/theme';
+import { ErrorBoundary } from './ErrorBoundary';
+import { ReportContext } from './ReportContext';
+import { Setup } from './Setup';
 
-const NAV = [
-  { to: '/', label: 'Overview', end: true },
-  { to: '/risks', label: 'Risk list' },
-  { to: '/stores', label: 'Stores' },
-  { to: '/monitoring', label: 'Monitoring' },
-  { to: '/about', label: 'About' },
-];
+const NAV = [['/', 'Сегодня'], ['/risks', 'Очередь'], ['/stores', 'Магазины'], ['/products', 'Товары'], ['/models', 'Модели'], ['/data', 'Данные']] as const;
 
 function Logo() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 32 32" className="h-7 w-7 shrink-0">
-      <rect width="32" height="32" rx="7" className="fill-accent" />
-      <circle cx="16" cy="16" r="9" fill="none" stroke="white" strokeWidth="2" opacity=".5" />
-      <circle cx="16" cy="16" r="4.5" fill="none" stroke="white" strokeWidth="2" />
-      <path d="M16 16 L24 9" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
+    <svg viewBox="0 0 32 32" className="size-8 shrink-0" aria-hidden>
+      <rect width="32" height="32" rx="7" className="fill-ink" />
+      <g className="fill-surface"><rect x="6" y="8" width="5" height="16" rx="1" /><rect x="13.5" y="13" width="5" height="11" rx="1" /></g>
+      <rect x="21" y="20" width="5" height="4" rx="1" className="fill-tag" />
     </svg>
   );
 }
 
-function RunInfo() {
-  const { data } = useReport();
-  if (!data) return null;
+function ThemeButton() {
+  const dark = useTheme() === 'dark';
   return (
-    <p className="hidden text-xs text-muted lg:block">
-      Forecast for <span className="font-medium text-text">{fmt.date(data.target_date)}</span> · data as of{' '}
-      {fmt.date(data.asof)}
-    </p>
+    <Button onClick={() => setTheme(dark ? 'light' : 'dark')} aria-label={dark ? 'Включить светлую тему' : 'Включить тёмную тему'} icon>
+      <motion.svg key={String(dark)} initial={{ rotate: -60, opacity: 0 }} animate={{ rotate: 0, opacity: 1 }} transition={{ duration: 0.25 }} viewBox="0 0 24 24" className="size-5" aria-hidden
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        {dark ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5" /></> : <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5Z" />}
+      </motion.svg>
+    </Button>
   );
 }
 
 export function Layout() {
+  const { data: report, error, isPending, isFetching, refetch } = useReport();
+  const client = useQueryClient();
   const location = useLocation();
+  const outlet = useOutlet();
+  // Фигурные скобки нужны: в новых Chrome scrollTo возвращает Promise.
+  useEffect(() => { void window.scrollTo(0, 0); }, [location.pathname]);
+  const links = (
+    <>{NAV.map(([to, label]) => (
+      <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) =>
+        `relative whitespace-nowrap rounded-md px-3 py-2 text-[15px] transition-colors duration-200 ${isActive ? 'font-semibold text-ink' : 'text-muted hover:text-ink'}`}>
+        {({ isActive }) => (<>
+          {isActive && <motion.span layoutId="nav" transition={{ type: 'spring', stiffness: 500, damping: 40 }} className="absolute inset-x-2 -bottom-[3px] h-[5px] rounded-sm bg-tag" />}
+          <span className="relative">{label}</span></>)}
+      </NavLink>))}</>
+  );
   return (
-    <div className="flex min-h-screen flex-col">
-      <a
-        href="#main"
-        className="sr-only-focusable fixed left-2 top-2 z-50 rounded bg-accent px-3 py-2 text-accent-fg"
-      >
-        Skip to content
-      </a>
-      <header className="sticky top-0 z-30 border-b border-border bg-surface/90 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-4 px-4">
-          <NavLink
-            to="/"
-            className="flex items-center gap-2 font-semibold"
-            aria-label="Fresh Stockout Radar, home"
-          >
-            <Logo />
-            <span className="hidden whitespace-nowrap sm:inline">Fresh Stockout Radar</span>
-          </NavLink>
-          <nav aria-label="Main" className="hidden md:block">
-            <NavItems />
-          </nav>
+    <>
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-tag focus:px-4 focus:py-2 focus:text-tag-ink">К содержанию</a>
+      <header className="sticky top-0 z-30 bg-surface">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-6 px-4 pt-3 sm:px-8 lg:flex-nowrap lg:py-3">
+          <NavLink to="/" className="flex items-center gap-3 rounded-md font-tag text-[22px] font-bold leading-none"><Logo />Fresh Stockout Radar</NavLink>
+          <nav aria-label="Разделы" className="order-last -mx-4 flex w-screen overflow-x-auto px-2 py-1.5 sm:-mx-8 sm:px-5 lg:order-none lg:mx-0 lg:w-auto lg:overflow-visible lg:p-0">{links}</nav>
           <div className="ml-auto flex items-center gap-3">
-            <RunInfo />
-            <DemoBadge />
-            <ThemeToggle />
+            {report && <span className="hidden text-right text-[13px] leading-tight text-muted sm:block">Данные до {formatDay(report.asof)}<br />прогноз на {formatDay(report.target_date)}</span>}
+            <Button onClick={() => client.invalidateQueries()} aria-label="Обновить данные" icon>
+              <svg viewBox="0 0 24 24" className={`size-5 ${isFetching ? 'animate-spin' : ''}`} aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 3v4h-4" /></svg>
+            </Button>
+            <ThemeButton />
           </div>
         </div>
-        <nav aria-label="Main mobile" className="overflow-x-auto border-t border-border px-2 md:hidden">
-          <NavItems />
-        </nav>
+        {report?.source === 'demo' && (
+          <p className="bg-tag px-4 py-1.5 text-center text-sm text-tag-ink">Демонстрация на синтетических данных. К реальным магазинам эти числа не относятся.</p>
+        )}
       </header>
-      <OfflineBanner />
-      <motion.main
-        id="main"
-        key={location.pathname}
-        variants={pageVariants}
-        initial="initial"
-        animate="animate"
-        className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6"
-        tabIndex={-1}
-      >
-        <Outlet />
-      </motion.main>
-      <footer className="border-t border-border">
-        <div className="mx-auto flex max-w-[1400px] flex-wrap justify-between gap-2 px-4 py-4 text-xs text-muted">
-          <span>Fresh Stockout Radar · portfolio project</span>
-          <span>Data: FreshRetailNet-50K by Dingdong Inc., CC BY 4.0</span>
-        </div>
-      </footer>
-    </div>
-  );
-}
-
-function NavItems() {
-  return (
-    <ul className="flex items-center gap-1">
-      {NAV.map((n) => (
-        <li key={n.to}>
-          <NavLink
-            to={n.to}
-            end={n.end}
-            className={({ isActive }) =>
-              cn(
-                'block whitespace-nowrap rounded-sm px-3 py-2 text-sm font-medium transition-colors duration-fast',
-                isActive ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-surface-2 hover:text-text',
-              )
-            }
-          >
-            {n.label}
-          </NavLink>
-        </li>
-      ))}
-    </ul>
+      <main id="main" className="mx-auto max-w-[1440px] px-3 py-6 sm:px-8 sm:py-8">
+        {report ? (
+          <ReportContext.Provider value={report}>
+            {report.labels.warnings.length > 0 && <div className="mb-6"><Message title="Справочник названий не прочитан">{report.labels.warnings.join('; ')}</Message></div>}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div key={location.pathname} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+                <ErrorBoundary><Suspense fallback={<PageSkeleton />}>{outlet}</Suspense></ErrorBoundary>
+              </motion.div>
+            </AnimatePresence>
+          </ReportContext.Provider>
+        ) : isPending ? <PageSkeleton /> : <Setup error={error!} onRetry={() => refetch()} />}
+      </main>
+    </>
   );
 }

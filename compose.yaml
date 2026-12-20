@@ -1,60 +1,59 @@
 name: fresh-stockout-radar
 
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
 x-runtime: &runtime
-  image: fresh-stockout-radar-runtime:1.0
+  image: fresh-stockout-radar-runtime:2.0
   build: .
-  environment: &runtime-env
-    PROJECT_ROOT: /app
-    CH_HOST: clickhouse
-    CH_PORT: 8123
-    CH_USER: radar
-    CH_PASSWORD: ${CH_PASSWORD:?Set CH_PASSWORD in .env}
-    SPARK_MASTER: spark://spark-master:7077
-    SPARK_DRIVER_MEMORY: 512m
-    SPARK_DRIVER_HOST: engine
-    SPARK_DRIVER_PORT: 37001
-    SPARK_BLOCKMANAGER_PORT: 37002
-    SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-18g}
-    SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-6}
-    SPARK_CORES_MAX: ${SPARK_CORES_MAX:-6}
-    SPARK_LOCAL_DIRS: /app/data/spark-temp
-    SPARK_UI_PORT: 4040
-    PYSPARK_SUBMIT_ARGS: "--driver-memory 512m pyspark-shell"
-    SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
-    SPARK_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
-    TRAIN_CAP: ${TRAIN_CAP:-400000}
-    EVAL_CAP: ${EVAL_CAP:-350000}
-    ML_THREADS: ${ML_THREADS:-4}
-    COST_FP: ${COST_FP:-1}
-    COST_FN: ${COST_FN:-5}
+  restart: unless-stopped
+  logging: *logging
   volumes:
     - ./data:/app/data
     - ./models:/app/models
     - ./spark-state:/app/spark-state
 
+x-env: &env
+  PROJECT_ROOT: /app
+  CH_HOST: clickhouse
+  CH_PORT: 8123
+  CH_USER: radar
+  CH_PASSWORD: ${CH_PASSWORD:?Задайте CH_PASSWORD в .env}
+  CH_DATABASE: radar_lt
+  DATASET_REVISION: ${DATASET_REVISION:-8a9543bee53de0e2edc90881c2bbd2bfb711cc51}
+  TARGET_WINDOW: ${TARGET_WINDOW:-cycle}
+  COST_FP: ${COST_FP:-1}
+  COST_FN: ${COST_FN:-5}
+  TRAIN_CAP: ${TRAIN_CAP:-1000000}
+  EVAL_CAP: ${EVAL_CAP:-400000}
+  ML_ITERATIONS: ${ML_ITERATIONS:-350}
+  ML_THREADS: ${ML_THREADS:-6}
+  HOLDOUT_DAYS: ${HOLDOUT_DAYS:-28}
+  BACKTEST_FOLDS: ${BACKTEST_FOLDS:-3}
+
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
+    restart: unless-stopped
+    logging: *logging
     environment:
-      CLICKHOUSE_DB: radar
       CLICKHOUSE_USER: radar
-      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?Set CH_PASSWORD in .env}
+      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?Задайте CH_PASSWORD в .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - ch-data:/var/lib/clickhouse
       - ./db/init:/docker-entrypoint-initdb.d:ro
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${CH_HOST_PORT:?Set CH_HOST_PORT in .env}:8123"
-    mem_limit: ${CH_MEM_LIMIT:-1280m}
-    cpus: 1
+      - "${SERVER_BIND_IP:?Задайте SERVER_BIND_IP в .env}:${CH_HOST_PORT:-18475}:8123"
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    mem_limit: ${CH_MEM_LIMIT:-2g}
+    cpus: 2
     healthcheck:
       test:
         - CMD-SHELL
-        - >-
-          clickhouse-client --host 127.0.0.1 --port 9000 --database default
-          --user "$${CLICKHOUSE_USER:-radar}"
-          --password "$${CLICKHOUSE_PASSWORD}"
-          --query "SELECT 1" >/dev/null
+        - clickhouse-client --user "$${CLICKHOUSE_USER}" --password "$${CLICKHOUSE_PASSWORD}" --query "SELECT 1" >/dev/null
       interval: 10s
       timeout: 10s
       retries: 20
@@ -62,29 +61,23 @@ services:
 
   db-init:
     <<: *runtime
-    command: ["python", "-m", "scripts.init_db"]
+    environment: *env
+    command: ["python", "-m", "scripts.cli", "init-db"]
     restart: "no"
     mem_limit: 256m
-    cpus: 0.25
     depends_on:
-      clickhouse:
-        condition: service_healthy
+      clickhouse: {condition: service_healthy}
 
   spark-master:
-    image: fresh-stockout-radar-runtime:1.0
-    build: .
+    <<: *runtime
     command: ["bash", "/app/scripts/run_spark_master.sh"]
     environment:
       SPARK_MASTER_HOST: spark-master
-      SPARK_MASTER_PORT: 7077
-      SPARK_MASTER_WEBUI_PORT: 8080
       SPARK_DAEMON_MEMORY: 384m
-    expose:
-      - "7077"
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${SPARK_HOST_PORT:?Set SPARK_HOST_PORT in .env}:8080"
+      - "${SERVER_BIND_IP}:${SPARK_HOST_PORT:-18474}:8080"
     mem_limit: ${SPARK_MASTER_MEM_LIMIT:-512m}
-    cpus: 0.25
+    cpus: 0.5
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/json/ >/dev/null"]
       interval: 10s
@@ -96,107 +89,104 @@ services:
     <<: *runtime
     command: ["bash", "/app/scripts/run_engine.sh"]
     environment:
-      <<: *runtime-env
+      <<: *env
       SPARK_MASTER_URL: spark://spark-master:7077
       SPARK_WORKER_HOST: engine
-      SPARK_WORKER_PORT: 7078
-      SPARK_WORKER_WEBUI_PORT: 8081
-      SPARK_WORKER_MEMORY: 24g
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-6}
-      SPARK_DAEMON_MEMORY: 1g
-    mem_limit: 27g
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-18g}
+      SPARK_DAEMON_MEMORY: 512m
+      SPARK_LOCAL_DIRS: /app/data/spark-temp
+    mem_limit: ${ENGINE_MEM_LIMIT:-22g}
     cpus: 8
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           curl -fsS http://127.0.0.1:8001/health >/dev/null &&
-          python -c "import json,urllib.request; d=json.load(urllib.request.urlopen('http://spark-master:8080/json/', timeout=5)); assert any(w.get('state') == 'ALIVE' for w in d.get('workers', []))"
+          curl -fsS http://spark-master:8080/json/ | grep -q '"aliveworkers" : [1-9]'
       interval: 15s
       timeout: 10s
       retries: 20
       start_period: 45s
     depends_on:
-      clickhouse:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
-      spark-master:
-        condition: service_healthy
+      db-init: {condition: service_completed_successfully}
+      spark-master: {condition: service_healthy}
 
   api:
     <<: *runtime
-    environment:
-      <<: *runtime-env
-      RADAR_CORS_ORIGINS: "http://${SERVER_BIND_IP}:${FRONTEND_HOST_PORT}"
-    command: ["uvicorn", "scripts.api:app", "--host", "0.0.0.0", "--port", "8000"]
-    mem_limit: ${API_MEM_LIMIT:-512m}
-    cpus: 0.25
+    environment: *env
+    command: ["uvicorn", "scripts.api:create_api", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    mem_limit: ${API_MEM_LIMIT:-768m}
+    cpus: 1
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${API_HOST_PORT:?Set API_HOST_PORT in .env}:8000"
+      - "${SERVER_BIND_IP}:${API_HOST_PORT:-18471}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     depends_on:
-      clickhouse:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
+      db-init: {condition: service_completed_successfully}
 
   frontend:
-    build:
-      context: ./frontend
-      args:
-        VITE_API_URL: "http://${SERVER_BIND_IP}:${API_HOST_PORT}"
-        VITE_AIRFLOW_URL: "http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT}"
-        VITE_JUPYTER_URL: "http://${SERVER_BIND_IP}:${JUPYTER_HOST_PORT}"
-        VITE_SPARK_URL: "http://${SERVER_BIND_IP}:${SPARK_HOST_PORT}"
-        VITE_CH_URL: "http://${SERVER_BIND_IP}:${CH_HOST_PORT}"
+    image: fresh-stockout-radar-frontend:2.0
+    build: ./frontend
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      AIRFLOW_URL: http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT:-18472}
+      JUPYTER_URL: http://${SERVER_BIND_IP}:${JUPYTER_HOST_PORT:-18473}/lab
+      SPARK_URL: http://${SERVER_BIND_IP}:${SPARK_HOST_PORT:-18474}
+      CLICKHOUSE_URL: http://${SERVER_BIND_IP}:${CH_HOST_PORT:-18475}/play
+      API_DOCS_URL: http://${SERVER_BIND_IP}:${API_HOST_PORT:-18471}/docs
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${FRONTEND_HOST_PORT:?Set FRONTEND_HOST_PORT in .env}:80"
-    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
-    cpus: 0.25
-    depends_on: [api]
+      - "${SERVER_BIND_IP}:${FRONTEND_HOST_PORT:-18470}:80"
+    mem_limit: ${FRONTEND_MEM_LIMIT:-128m}
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/config.json >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      api: {condition: service_healthy}
 
   airflow:
     image: apache/airflow:2.10.5-python3.11
     command: standalone
+    restart: unless-stopped
+    logging: *logging
     environment:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__EXECUTOR: SequentialExecutor
-      AIRFLOW__CORE__PARALLELISM: 1
       AIRFLOW__WEBSERVER__WORKERS: 1
-      AIRFLOW__WEBSERVER__BASE_URL: "http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT}"
+      AIRFLOW__WEBSERVER__BASE_URL: http://${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT:-18472}
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/scripts
-      RADAR_MODE: ${RADAR_MODE:-real}
     volumes:
       - airflow-state:/opt/airflow
       - ./airflow/scripts:/opt/airflow/scripts:ro
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${AIRFLOW_HOST_PORT:?Set AIRFLOW_HOST_PORT in .env}:8080"
-    mem_limit: ${AIRFLOW_MEM_LIMIT:-1024m}
-    cpus: 0.5
+      - "${SERVER_BIND_IP}:${AIRFLOW_HOST_PORT:-18472}:8080"
+    mem_limit: ${AIRFLOW_MEM_LIMIT:-1536m}
+    cpus: 1
     depends_on:
-      engine:
-        condition: service_healthy
+      engine: {condition: service_healthy}
 
   notebook:
     <<: *runtime
     environment:
-      <<: *runtime-env
-      JUPYTER_TOKEN: ${JUPYTER_TOKEN:?Set JUPYTER_TOKEN in .env}
+      <<: *env
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:?Задайте JUPYTER_TOKEN в .env}
+      ENGINE_URL: http://engine:8001
       SPARK_MASTER: spark://spark-master:7077
       SPARK_MASTER_UI_URL: http://spark-master:8080
       SPARK_DRIVER_HOST: notebook
-      SPARK_DRIVER_MEMORY: 3g
-      SPARK_DRIVER_PORT: 37001
-      SPARK_BLOCKMANAGER_PORT: 37002
-      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-18g}
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-2g}
+      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-16g}
       SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-6}
       SPARK_CORES_MAX: ${SPARK_CORES_MAX:-6}
-      SPARK_LOCAL_DIRS: /app/data/spark-temp
-      PYSPARK_SUBMIT_ARGS: "--driver-memory 3g pyspark-shell"
       SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
-      SPARK_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
-      ML_THREADS: ${NOTEBOOK_ML_THREADS:-1}
-      OMP_NUM_THREADS: ${NOTEBOOK_ML_THREADS:-1}
     command:
       - jupyter
       - lab
@@ -204,21 +194,13 @@ services:
       - --port=8888
       - --no-browser
       - --allow-root
-      - --ServerApp.allow_remote_access=True
       - --ServerApp.root_dir=/app/models/notebooks
     ports:
-      - "${SERVER_BIND_IP:?Set SERVER_BIND_IP in .env}:${JUPYTER_HOST_PORT:?Set JUPYTER_HOST_PORT in .env}:8888"
-    mem_limit: 5g
-    cpus: 0.5
+      - "${SERVER_BIND_IP}:${JUPYTER_HOST_PORT:-18473}:8888"
+    mem_limit: ${NOTEBOOK_MEM_LIMIT:-4g}
+    cpus: 2
     depends_on:
-      clickhouse:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
-      spark-master:
-        condition: service_healthy
-      engine:
-        condition: service_healthy
+      engine: {condition: service_healthy}
 
 volumes:
   ch-data:

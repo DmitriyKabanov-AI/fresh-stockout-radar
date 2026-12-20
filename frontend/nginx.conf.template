@@ -1,0 +1,41 @@
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    gzip_min_length 1024;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+
+    # Имя api разрешается при каждом запросе: пересоздание контейнера не даёт 502.
+    resolver 127.0.0.11 valid=10s;
+
+    location /api/ {
+        set $upstream http://api:8000;
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 60s;
+    }
+
+    # Адреса сервисов берутся из compose, пересборка интерфейса не нужна.
+    location = /config.json {
+        default_type application/json;
+        return 200 '{"spark":"${SPARK_URL}","airflow":"${AIRFLOW_URL}","jupyter":"${JUPYTER_URL}","clickhouse":"${CLICKHOUSE_URL}","api":"${API_DOCS_URL}"}';
+    }
+
+    location /assets/ {
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    location / {
+        expires -1;
+        try_files $uri /index.html;
+    }
+}

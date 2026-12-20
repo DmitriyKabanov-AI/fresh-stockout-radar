@@ -1,90 +1,90 @@
-import type { ZodType } from 'zod';
-import { API_URL } from '@/lib/env';
-
-export type ApiErrorKind = 'network' | 'timeout' | 'http' | 'parse';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import type { Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status } from './types';
 
 export class ApiError extends Error {
-  constructor(
-    public kind: ApiErrorKind,
-    message: string,
-    public status?: number,
-    public detail?: unknown,
-  ) {
+  constructor(readonly status: number, message: string) {
     super(message);
-    this.name = 'ApiError';
-  }
-  /** 503 from api.py: report.json is missing → pipeline has not been run. */
-  get noReport() {
-    return this.status === 503;
-  }
-  /** 409 from api.py: run_id changed between requests. */
-  get staleRun() {
-    return this.status === 409;
-  }
-  get offline() {
-    return this.kind === 'network' || this.kind === 'timeout';
   }
 }
 
-export type Query = Record<string, string | number | boolean | null | undefined>;
-
-export function buildUrl(path: string, query?: Query): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(query ?? {})) {
-    if (v === undefined || v === null || v === '') continue;
-    qs.set(k, String(v));
+function search(params: object): string {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== false && value !== '') q.set(key, String(value));
   }
-  const s = qs.toString();
-  return `${API_URL}${path}${s ? `?${s}` : ''}`;
+  // Сервер по умолчанию сортирует по убыванию, поэтому false передаём явно.
+  if ('descending' in params && params.descending === false) q.set('descending', 'false');
+  const text = q.toString();
+  return text ? `?${text}` : '';
 }
 
-export async function apiGet<T>(
-  path: string,
-  schema: ZodType<T, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-  query?: Query,
-  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
-): Promise<T> {
-  const ctrl = new AbortController();
-  const timeout = setTimeout(() => ctrl.abort('timeout'), opts.timeoutMs ?? 15000);
-  const onAbort = () => ctrl.abort(opts.signal?.reason);
-  opts.signal?.addEventListener('abort', onAbort);
-  let res: Response;
+async function get<T>(path: string, params: object = {}): Promise<T> {
+  if (__MOCK__) {
+    const { handle } = await import('../mocks/handlers');
+    return handle(path, params) as T;
+  }
+  let response: Response;
   try {
-    res = await fetch(buildUrl(path, query), {
-      signal: ctrl.signal,
-      headers: { Accept: 'application/json' },
-    });
-  } catch (e) {
-    if (ctrl.signal.reason === 'timeout') throw new ApiError('timeout', 'The API did not respond in time.');
-    if (opts.signal?.aborted) throw e;
-    throw new ApiError('network', 'Cannot reach the API.');
-  } finally {
-    clearTimeout(timeout);
-    opts.signal?.removeEventListener('abort', onAbort);
+    response = await fetch(`/api${path}${search(params)}`);
+  } catch {
+    throw new ApiError(0, 'Сервер не отвечает. Проверьте сеть и контейнер api.');
   }
-
-  let body: unknown = null;
-  const text = await res.text();
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      if (res.ok) throw new ApiError('parse', 'The API returned invalid JSON.', res.status);
-    }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = typeof body?.detail === 'string' ? body.detail : `Ошибка сервера ${response.status}`;
+    throw new ApiError(response.status, detail);
   }
-  if (!res.ok) {
-    const detail = (body as { detail?: unknown } | null)?.detail;
-    throw new ApiError(
-      'http',
-      typeof detail === 'string' ? detail : `Request failed (${res.status}).`,
-      res.status,
-      body,
-    );
-  }
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) {
-    if (import.meta.env.DEV) console.error('Schema mismatch', path, parsed.error.issues);
-    throw new ApiError('parse', 'The API response has an unexpected shape.', res.status, parsed.error.issues);
-  }
-  return parsed.data;
+  return response.json();
 }
+
+export const exportUrl = (q: PredictionQuery) => `/api/predictions.csv${search(q)}`;
+
+export const useReport = () =>
+  useQuery({ queryKey: ['report'], queryFn: () => get<Report>('/report'), refetchInterval: 120_000 });
+
+/** Данные страниц привязаны к расчёту: новый run_id сбрасывает их кеш. */
+export const useEda = (runId?: string) =>
+  useQuery({ queryKey: ['eda', runId], queryFn: () => get<Eda>('/eda'), enabled: !!runId });
+
+export const usePredictions = (runId: string | undefined, q: PredictionQuery) =>
+  useQuery({
+    queryKey: ['predictions', runId, q],
+    queryFn: () => get<PredictionPage>('/predictions', q),
+    enabled: !!runId,
+    placeholderData: keepPreviousData,
+  });
+
+export const usePair = (runId: string | undefined, store?: number, product?: number) =>
+  useQuery({
+    queryKey: ['pair', runId, store, product],
+    queryFn: () => get<Pair>(`/pairs/${store}/${product}`),
+    enabled: !!runId && store !== undefined && product !== undefined,
+  });
+
+export const useStores = (runId?: string, city?: number) =>
+  useQuery({
+    queryKey: ['stores', runId, city],
+    queryFn: () => get<GroupRow[]>('/stores', { city }),
+    enabled: !!runId,
+    placeholderData: keepPreviousData,
+  });
+
+export const useProducts = (runId?: string, category?: number) =>
+  useQuery({
+    queryKey: ['products', runId, category],
+    queryFn: () => get<GroupRow[]>('/products', { category }),
+    enabled: !!runId,
+    placeholderData: keepPreviousData,
+  });
+
+export const useStatus = (enabled: boolean) =>
+  useQuery({ queryKey: ['status'], queryFn: () => get<Status>('/status'), enabled, refetchInterval: 5000 });
+
+export interface Links { spark: string; airflow: string; jupyter: string; clickhouse: string; api: string }
+export const useLinks = () =>
+  useQuery({
+    queryKey: ['links'],
+    queryFn: async () => (await fetch('/config.json')).json() as Promise<Links>,
+    staleTime: Infinity,
+    retry: false,
+  });

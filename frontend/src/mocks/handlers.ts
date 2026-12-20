@@ -1,71 +1,61 @@
-import { delay, http, HttpResponse } from 'msw';
-import { API_URL } from '@/lib/env';
-import { SORT_KEYS, type PredictionRow, type SortKey } from '@/api/schemas';
-import { buildReport, historyRows, predictionRows, RUN_ID } from './fixtures/data';
+/** Ответы API для режима mock. Фикстуры получены прогоном scripts.cli demo на синтетике. */
+import type { GroupRow, PredictionFull, PredictionQuery } from '../api/types';
+import { ApiError } from '../api/client';
 
-const u = (p: string) => `${API_URL}${p}`;
-const LATENCY = import.meta.env.MODE === 'test' ? 0 : 220;
+type HistoryRow = [string, number, number, number];
+const load = {
+  report: async () => (await import('./fixtures/report.json')).default,
+  eda: async () => (await import('./fixtures/eda.json')).default,
+  predictions: async () => (await import('./fixtures/predictions.json')).default as PredictionFull[],
+  history: async () =>
+    (await import('./fixtures/history.json')).default as unknown as Record<string, HistoryRow[]>,
+};
 
-const intParam = (v: string | null) => (v === null || v === '' ? null : Number.parseInt(v, 10));
+function group(rows: PredictionFull[], key: 'store_id' | 'product_id'): GroupRow[] {
+  const groups = new Map<number, PredictionFull[]>();
+  rows.forEach((r) => groups.set(r[key], [...(groups.get(r[key]) ?? []), r]));
+  const sum = (items: PredictionFull[], f: (r: PredictionFull) => number) =>
+    items.reduce((a, r) => a + f(r), 0);
+  return [...groups].map(([id, items]) => {
+    const slots = items.filter((r) => r.alert).map((r) => r.onset_slot).sort((a, b) => a - b);
+    return {
+      [key]: id, city_id: items[0].city_id, first_category_id: items[0].first_category_id,
+      pairs: items.length, alerts: slots.length,
+      mean_risk: sum(items, (r) => r.probability) / items.length,
+      expected_hours: sum(items, (r) => r.expected_hours),
+      lost_demand: sum(items, (r) => r.lost_demand), demand: sum(items, (r) => r.demand_forecast),
+      median_onset: slots.length ? slots[Math.floor(slots.length / 2)] : null,
+    } as GroupRow;
+  }).sort((a, b) => b.lost_demand - a.lost_demand);
+}
 
-export const handlers = [
-  http.get(u('/health'), async () => {
-    await delay(LATENCY / 2);
-    return HttpResponse.json({ status: 'ok', report_available: true });
-  }),
-
-  http.get(u('/report'), async () => {
-    await delay(LATENCY);
-    return HttpResponse.json(buildReport());
-  }),
-
-  // Mirrors scripts/api.py::predictions (file mode): filter, sort DESC, paginate, 409 on run mismatch.
-  http.get(u('/predictions'), async ({ request }) => {
-    await delay(LATENCY);
-    const q = new URL(request.url).searchParams;
-    const runId = q.get('run_id');
-    if (runId && runId !== RUN_ID)
-      return HttpResponse.json({ detail: 'Report changed; refresh dashboard' }, { status: 409 });
-    const sort = (q.get('sort') ?? 'lost_demand') as SortKey;
-    if (!SORT_KEYS.includes(sort)) return HttpResponse.json({ detail: 'Invalid sort' }, { status: 422 });
-    const limit = intParam(q.get('limit')) ?? 30;
-    const offset = intParam(q.get('offset')) ?? 0;
-    if (limit < 1 || limit > 200 || offset < 0)
-      return HttpResponse.json({ detail: 'Invalid paging' }, { status: 422 });
-    const minRisk = Number(q.get('min_risk') ?? 0);
-    const filters: [keyof PredictionRow, number | null][] = [
-      ['city_id', intParam(q.get('city'))],
-      ['first_category_id', intParam(q.get('category'))],
-      ['store_id', intParam(q.get('store'))],
-      ['product_id', intParam(q.get('product'))],
-    ];
-    const rows = predictionRows()
-      .filter((x) => x.probability >= minRisk && filters.every(([k, v]) => v === null || x[k] === v))
-      .sort(
-        (a, b) =>
-          (b[sort] as number) - (a[sort] as number) || a.store_id - b.store_id || a.product_id - b.product_id,
-      );
-    return HttpResponse.json({
-      total: rows.length,
-      rows: rows.slice(offset, offset + limit),
-      run_id: RUN_ID,
-      source: 'demo',
-    });
-  }),
-
-  http.get(u('/history'), async ({ request }) => {
-    await delay(LATENCY);
-    const q = new URL(request.url).searchParams;
-    const store = intParam(q.get('store'));
-    const product = intParam(q.get('product'));
-    const days = intParam(q.get('days')) ?? 14;
-    if (store === null || product === null)
-      return HttpResponse.json({ detail: 'store and product required' }, { status: 422 });
-    const runId = q.get('run_id');
-    if (runId && runId !== RUN_ID) return HttpResponse.json({ detail: 'Report changed' }, { status: 409 });
-    return HttpResponse.json({
-      rows: historyRows(store, product, Math.min(Math.max(days, 1), 90)),
-      available: true,
-    });
-  }),
-];
+export async function handle(path: string, params: PredictionQuery): Promise<unknown> {
+  if (path === '/report') return load.report();
+  if (path === '/eda') return load.eda();
+  if (path === '/status') return { downloaded: true, prepared: true, reported: true, job: 'success' };
+  const all = await load.predictions();
+  if (path === '/stores') return group(all.filter((r) => params.city === undefined || r.city_id === params.city), 'store_id');
+  if (path === '/products') {
+    return group(all.filter((r) => params.category === undefined || r.first_category_id === params.category), 'product_id');
+  }
+  if (path.startsWith('/pairs/')) {
+    const [store, product] = path.split('/').slice(2).map(Number);
+    const prediction = all.find((r) => r.store_id === store && r.product_id === product);
+    if (!prediction) throw new ApiError(404, 'Для этой пары нет прогноза');
+    const history = (await load.history())[`${store}-${product}`] ?? [];
+    return { prediction, history: history.map(([date, sales, oos_hours, activity]) => ({ date, sales, oos_hours, activity })) };
+  }
+  const { sort = 'lost_demand', descending = true, limit = 50, offset = 0 } = params;
+  const rows = all.filter((r) =>
+    (params.city === undefined || r.city_id === params.city)
+    && (params.category === undefined || r.first_category_id === params.category)
+    && (params.store === undefined || r.store_id === params.store)
+    && (params.product === undefined || r.product_id === params.product)
+    && (params.before_slot === undefined || r.onset_slot <= params.before_slot)
+    && r.probability >= (params.min_risk ?? 0) && (!params.alerts_only || r.alert === 1));
+  rows.sort((a, b) => (descending ? b[sort] - a[sort] : a[sort] - b[sort]) || b.lost_demand - a.lost_demand);
+  return {
+    run_id: 'demo', total: rows.length, alerts: rows.filter((r) => r.alert).length,
+    lost_demand: rows.reduce((a, r) => a + r.lost_demand, 0), rows: rows.slice(offset, offset + limit),
+  };
+}

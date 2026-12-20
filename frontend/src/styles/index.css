@@ -1,119 +1,153 @@
-@import './tokens.css';
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@import '@fontsource-variable/golos-text';
+@import '@fontsource-variable/sofia-sans-extra-condensed';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* Холодильная витрина: прохладный фон, бутылочный зелёный, жёлтый ценник, свёкла для риска. */
+:root {
+  --bg: #e9f0f0;
+  --surface: #ffffff;
+  --sunken: #f3f7f7;
+  --line: #d3dfde;
+  --ink: #12312e;
+  --muted: #526b68;
+  --leaf: #0b7653;
+  --leaf-soft: #d5ebe2;
+  --tag: #ffcf24;
+  --tag-ink: #2b2200;
+  --beet: #b3264a;
+  --beet-soft: #f8dfe6;
+  --s1: #0f8a63;
+  --s2: #d9830f;
+  --s3: #3f6fd8;
+  --s4: #c2305a;
+  color-scheme: light;
+}
+[data-theme='dark'] {
+  --bg: #0e2320;
+  --surface: #17312e;
+  --sunken: #122925;
+  --line: #2c4a46;
+  --ink: #e6f1ef;
+  --muted: #9db7b3;
+  --leaf: #46c79b;
+  --leaf-soft: #1d4a3d;
+  --tag: #ffcf24;
+  --tag-ink: #2b2200;
+  --beet: #f58aa6;
+  --beet-soft: #4c2432;
+  --s1: #1fa87c;
+  --s2: #cf8420;
+  --s3: #5b8bea;
+  --s4: #dd5b80;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-leaf: var(--leaf);
+  --color-leaf-soft: var(--leaf-soft);
+  --color-tag: var(--tag);
+  --color-tag-ink: var(--tag-ink);
+  --color-beet: var(--beet);
+  --color-beet-soft: var(--beet-soft);
+  --font-sans: 'Golos Text Variable', system-ui, sans-serif;
+  --font-tag: 'Sofia Sans Extra Condensed Variable', 'Golos Text Variable', sans-serif;
+}
 
 @layer base {
-  html {
-    -webkit-text-size-adjust: 100%;
-  }
+  html { overflow-y: scroll; }
   body {
-    @apply bg-bg font-sans text-[14px] leading-5 text-text antialiased;
-    font-feature-settings: 'cv11', 'ss01';
+    @apply bg-bg font-sans text-[15px] leading-normal text-ink antialiased;
+    transition: background-color 200ms, color 200ms;
   }
-  :focus-visible {
-    outline: 2px solid rgb(var(--accent));
+  h1, h2, h3 { @apply font-tag font-bold text-balance; }
+  button, select, input, a { @apply outline-none; }
+  :where(button, select, input, a, tr, [tabindex]):focus-visible {
+    outline: 3px solid var(--s3);
     outline-offset: 2px;
-    border-radius: 4px;
   }
-  h1,
-  h2,
-  h3 {
-    @apply font-semibold tracking-tight;
-  }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
 }
 
 @layer components {
-  .card {
-    @apply rounded-md border border-border bg-surface;
-    box-shadow: var(--shadow);
+  .num { font-variant-numeric: tabular-nums; }
+  .field {
+    @apply h-10 rounded-md border border-line bg-surface px-3 text-sm text-ink transition-colors duration-200 hover:border-muted;
   }
-  .num {
-    font-variant-numeric: tabular-nums;
-  }
-  .btn {
-    @apply inline-flex h-9 items-center justify-center gap-2 rounded-sm border border-border bg-surface px-3 text-sm font-medium text-text transition-colors duration-fast hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50;
-  }
-  .btn-primary {
-    @apply border-transparent bg-accent text-accent-fg hover:bg-accent/90;
-  }
-  .input {
-    @apply h-9 w-full rounded-sm border border-border bg-surface px-2.5 text-sm text-text placeholder:text-muted;
-  }
-  .label {
-    @apply mb-1 block text-xs font-medium text-muted;
-  }
-  .sr-only-focusable:not(:focus) {
-    @apply sr-only;
-  }
-}
+  .th { @apply px-3 py-2.5 text-left text-[13px] font-medium text-muted; }
+  .td { @apply px-3 py-2.5 align-middle; }
 
-/* Skeleton shimmer */
-.skeleton {
-  background: linear-gradient(
-    90deg,
-    rgb(var(--surface-2)) 0%,
-    rgb(var(--border) / 0.6) 50%,
-    rgb(var(--surface-2)) 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.4s linear infinite;
-  border-radius: var(--radius-sm);
-}
-@keyframes shimmer {
-  to {
-    background-position: -200% 0;
-  }
-}
-
-/* Pulse ring for items above P* */
-.pulse-dot {
-  position: relative;
-}
-.pulse-dot::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 9999px;
-  background: currentColor;
-  animation: pulse-ring 1.8s var(--ease-out) infinite;
-}
-@keyframes pulse-ring {
-  0% {
-    transform: scale(1);
-    opacity: 0.55;
-  }
-  80%,
-  100% {
-    transform: scale(2.6);
+  /* Волна от точки нажатия; координаты ставит Button. */
+  .press { @apply relative overflow-hidden; }
+  .press::after {
+    content: '';
+    position: absolute;
+    left: var(--px, 50%);
+    top: var(--py, 50%);
+    width: 260px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: currentColor;
     opacity: 0;
+    transform: translate(-50%, -50%) scale(0);
+    pointer-events: none;
   }
-}
+  .press.pressed::after { animation: press 450ms ease-out; }
 
-input[type='range'] {
-  accent-color: rgb(var(--accent));
-}
+  /* Бегущая рамка у выбранной модели. */
+  .orbit { position: relative; isolation: isolate; overflow: hidden; border-radius: 8px; padding: 2px; }
+  .orbit::before {
+    content: '';
+    position: absolute;
+    inset: 50% auto auto 50%;
+    z-index: -1;
+    width: 220%;
+    aspect-ratio: 1;
+    transform: translate(-50%, -50%) rotate(0);
+    background: conic-gradient(var(--line) 0 55%, var(--leaf) 75%, var(--tag) 88%, var(--line));
+    opacity: 0;
+    transition: opacity 200ms;
+  }
+  .orbit[data-on='true']::before { opacity: 1; animation: orbit 5s linear infinite; }
+  .orbit:hover::before { opacity: 1; }
 
-/* Reduced motion: disable decorative CSS animation globally. Framer Motion is handled by MotionConfig. */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
-  }
-  .pulse-dot::after {
-    display: none;
-  }
+  .bar-grow { animation: grow 500ms ease-out; }
+
   .skeleton {
-    animation: none;
+    border-radius: 8px;
+    background: linear-gradient(100deg, var(--line) 35%, var(--sunken) 50%, var(--line) 65%) 0 0 / 220% 100%;
+    animation: shimmer 1.4s linear infinite;
   }
 }
-html[data-reduced-motion='true'] .pulse-dot::after {
-  display: none;
+
+@keyframes press { from { opacity: 0.28; transform: translate(-50%, -50%) scale(0); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.6); } }
+@keyframes orbit { to { transform: translate(-50%, -50%) rotate(1turn); } }
+@keyframes grow { from { transform: scaleX(0); } }
+@keyframes shimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
-html[data-reduced-motion='true'] .skeleton {
-  animation: none;
+
+/* Ползунок времени в виде ценника на рейке полки. */
+.shelf-range { appearance: none; height: 28px; background: transparent; cursor: ew-resize; }
+.shelf-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
+.shelf-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+.shelf-range::-webkit-slider-thumb {
+  appearance: none; width: 30px; height: 24px; margin-top: -10px; border-radius: 4px;
+  background: var(--tag); border: 2px solid var(--ink); transition: transform 180ms;
 }
+.shelf-range::-moz-range-thumb {
+  width: 26px; height: 20px; border-radius: 4px; background: var(--tag); border: 2px solid var(--ink); transition: transform 180ms;
+}
+.shelf-range:hover::-webkit-slider-thumb { transform: scale(1.1); }
+.shelf-range:active::-webkit-slider-thumb { transform: scale(1.18); }
+.plain-range { accent-color: var(--leaf); }

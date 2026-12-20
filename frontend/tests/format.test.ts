@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest';
+import { costAt } from '../src/features/monitoring/CostTuner';
+import { sortModels } from '../src/features/monitoring/ModelTable';
+import { duration, number, percent, plural, riskLevel, slotTime } from '../src/lib/format';
+import report from '../src/mocks/fixtures/report.json';
+import type { Report } from '../src/api/types';
+
+const data = report as unknown as Report;
+
+describe('форматирование', () => {
+  it('слот 0 — поставка в 06:00, слот 18 — полночь', () => {
+    expect([slotTime(0), slotTime(17), slotTime(18), slotTime(23)]).toEqual(['06:00', '23:00', '00:00', '05:00']);
+  });
+  it('пустые значения не превращаются в ноль', () => {
+    expect(number(null)).toBe('—');
+    expect(percent(undefined)).toBe('—');
+  });
+  it('склоняет и округляет', () => {
+    expect([1, 3, 11, 25].map((n) => plural(n, 'a', 'b', 'c'))).toEqual(['a', 'b', 'c', 'c']);
+    expect(duration(119.7)).toBe('2 мин');
+    expect(duration(99)).toBe('1 мин 39 с');
+    expect(number(-1.5, 1)).toBe('−1,5');
+  });
+  it('уровень риска считается от порога', () => {
+    expect([0.1, 0.2, 0.6].map((p) => riskLevel(p, 1 / 6))).toEqual(['low', 'medium', 'high']);
+  });
+});
+
+describe('таблица моделей', () => {
+  it('правила без обучения всегда ниже моделей', () => {
+    const kinds = sortModels(data.models, 'sensitivity').map((m) => m.kind);
+    expect(kinds.lastIndexOf('model')).toBeLessThan(kinds.indexOf('baseline'));
+  });
+  it('сортирует от лучшего к худшему с учётом направления метрики', () => {
+    const models = data.models.filter((m) => m.kind === 'model');
+    const cost = sortModels(models, 'cost_per_1000').map((m) => m.metrics.cost_per_1000);
+    const auc = sortModels(models, 'roc_auc').map((m) => m.metrics.roc_auc!);
+    expect(cost).toEqual([...cost].sort((a, b) => a - b));
+    expect(auc).toEqual([...auc].sort((a, b) => b - a));
+  });
+});
+
+it('цена при пороге 0 — все ложные тревоги, при 1 — все пропуски', () => {
+  const sweep = data.threshold_sweep;
+  const first = sweep[0];
+  expect(costAt(first, 5)).toBeCloseTo((first.fp * 1000) / (first.fp + first.tp), 6);
+  const last = sweep[sweep.length - 1];
+  expect(costAt(last, 5)).toBeCloseTo((last.fn * 5000) / (last.fn + last.tn), 6);
+});

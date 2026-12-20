@@ -1,113 +1,128 @@
+"""Команды проекта. Полный расчёт: python -m scripts.cli all (контейнер notebook)."""
+from __future__ import annotations
+
 import argparse
-import fcntl
+import logging
+import os
 import time
 
-from .config import ART, DATA
-from .io import read_json, atomic_json
+from . import config as cfg
+from . import storage
+
+log = logging.getLogger("radar")
 
 
-def pipeline(mode="real", asof=None, download=False, publish=True):
-    """Train/score from features already prepared by the Jupyter Spark notebook."""
-    from .model import load_splits, run
+def prepare(mode: str = "real", publish: bool = True) -> dict:
+    """Spark: проверка, факты, признаки. Затем загрузка фактов в ClickHouse."""
+    from spark.prepare import run
 
-    if download:
-        raise RuntimeError(
-            "Загрузка данных выполняется в 00_download_dataset.ipynb. "
-            "Spark запускается в 01_data_quality_and_eda.ipynb."
-        )
-
-    feature_path = DATA / "processed" / "features"
-    if not feature_path.exists():
-        raise RuntimeError(
-            "Признаки Spark отсутствуют. Выполните models/notebooks/"
-            "01_data_quality_and_eda.ipynb в JupyterLab."
-        )
-
-    meta_path = ART / "spark.json"
-    if not meta_path.is_file():
-        raise RuntimeError(
-            "Метаданные Spark отсутствуют. Выполните models/notebooks/"
-            "01_data_quality_and_eda.ipynb в JupyterLab."
-        )
-    meta = read_json(meta_path)
-    if meta.get("source") != mode:
-        raise RuntimeError(
-            f"Источник подготовленных признаков: {meta.get('source')!r}, запрошен {mode!r}."
-        )
-
-    if publish:
-        from .warehouse import ensure_schema
-        ensure_schema()
-
-    started = time.perf_counter()
-    splits = load_splits(asof)
-    split_seconds = round(time.perf_counter() - started, 3)
-    return run(splits, meta, source=mode, publish=publish,
-               initial_timings={"Load chronological splits": split_seconds})
+    with storage.pipeline_lock():
+        meta = run(mode)
+        if publish:
+            for table, rows in (("hourly", meta["hourly_rows"]),
+                                ("daily", meta["quality"]["rows_valid"])):
+                started = time.perf_counter()
+                storage.publish_facts(table, rows)
+                meta["stages"].append({
+                    "stage": f"Загрузка {table} в ClickHouse", "kind": "storage",
+                    "expression": f"EXCHANGE TABLES {table} AND {table}_stage",
+                    "inputs": f"processed/{table}", "output": f"{storage.DATABASE}.{table}",
+                    "rows": rows, "seconds": round(time.perf_counter() - started, 3)})
+            storage.atomic_json(cfg.ART / "spark.json", meta)
+    return meta
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Fresh Stockout Radar")
-    parser.add_argument(
-        "command",
-        choices=["download", "train", "pipeline", "demo-local"],
-    )
-    parser.add_argument("--mode", choices=["real", "demo"], default="real")
-    parser.add_argument("--asof")
-    parser.add_argument("--download", action="store_true")
-    parser.add_argument("--no-warehouse", action="store_true")
+def train(asof: str | None = None, publish: bool = True) -> dict:
+    from .model import run
+
+    path = cfg.ART / "spark.json"
+    if not path.is_file():
+        raise RuntimeError("Нет признаков Spark. Сначала выполните prepare.")
+    meta = storage.read_json(path)
+    if "quality" not in meta:
+        raise RuntimeError("Признаки посчитаны прежней версией проекта. Повторите prepare.")
+    if meta["target_window"] != cfg.TARGET_WINDOW:
+        raise RuntimeError(f"Признаки посчитаны для TARGET_WINDOW={meta['target_window']}, "
+                           f"сейчас {cfg.TARGET_WINDOW}. Повторите prepare.")
+    with storage.pipeline_lock():
+        return run(meta, asof=asof, publish=publish)
+
+
+def submit(asof: str | None = None, timeout: int = 6 * 3600) -> str:
+    """Отправляет обучение в engine: там память под модели, в notebook её нет."""
+    import requests
+
+    base = os.getenv("ENGINE_URL", "http://engine:8001")
+    response = requests.post(f"{base}/jobs", json={"asof": asof}, timeout=30)
+    response.raise_for_status()
+    job = response.json()["job_id"]
+    log.info("Задача обучения %s", job)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = requests.get(f"{base}/jobs/{job}", timeout=30).json()
+        if state["state"] == "success":
+            return job
+        if state["state"] == "failed":
+            raise RuntimeError("Обучение не завершилось:\n" + "\n".join(state["log_tail"]))
+        time.sleep(5)
+    raise TimeoutError(f"Обучение {job} не завершилось за {timeout // 3600} ч")
+
+
+def verify() -> dict:
+    from spark.metrics import run
+    result = run()
+    log.info("Spark SQL и отчёт совпадают, расхождение %.1e", result["max_difference"])
+    return result
+
+
+def demo() -> dict:
+    """Полный расчёт на синтетике без ClickHouse, для разработки."""
+    from . import synthetic
+
+    log.info("Синтетических строк: %s", synthetic.write())
+    prepare("demo", publish=False)
+    report = train(publish=False)
+    verify()
+    return report
+
+
+def summary(report: dict) -> None:
+    best = next(m for m in report["models"] if m["champion"])
+    log.info("Расчёт %s: данные до %s, прогноз на %s", report["run_id"][:8], report["asof"],
+             report["target_date"])
+    log.info("Рабочая модель %s, ROC-AUC %.4f, цена ошибок %.0f на 1000", best["name"],
+             best["metrics"]["roc_auc"], best["metrics"]["cost_per_1000"])
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("py4j").setLevel(logging.WARNING)
+    parser = argparse.ArgumentParser(prog="scripts.cli", description=__doc__)
+    parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
+                                            "verify", "all", "demo"])
+    parser.add_argument("--asof", help="дата расчёта ГГГГ-ММ-ДД, по умолчанию последняя")
     args = parser.parse_args()
 
-    ART.mkdir(exist_ok=True, parents=True)
-    with (ART / ".pipeline.lock").open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Другой расчёт уже выполняется")
-
-        if args.command == "download":
-            from .download import run as fetch
-            fetch()
-        elif args.command == "train":
-            from .model import load_splits, run
-            meta = read_json(ART / "spark.json")
-            if not args.no_warehouse:
-                from .warehouse import ensure_schema
-                ensure_schema()
-            started = time.perf_counter()
-            splits = load_splits(args.asof)
-            split_seconds = round(time.perf_counter() - started, 3)
-            run(splits, meta, source=meta["source"], publish=not args.no_warehouse,
-                initial_timings={"Load chronological splits": split_seconds})
-        elif args.command == "pipeline":
-            pipeline(
-                args.mode,
-                args.asof,
-                args.download,
-                not args.no_warehouse,
-            )
-        else:
-            from .demo import generate, local_features
-            from .model import local_splits, run
-
-            started = time.perf_counter()
-            raw = generate()
-            data = local_features(raw)
-            meta = dict(
-                mode="pandas reference",
-                source="demo",
-                daily_rows=len(raw),
-                hourly_rows=None,
-                stores=raw.store_id.nunique(),
-                products=raw.product_id.nunique(),
-                date_min=raw.dt.min(),
-                date_max=raw.dt.max(),
-                timings={
-                    "Synthetic data & pandas reference features":
-                        round(time.perf_counter() - started, 3)
-                },
-            )
-            run(local_splits(data), meta, source="demo", publish=False)
+    if args.command == "init-db":
+        log.info("ClickHouse готов: %s", ", ".join(storage.ensure_schema()))
+    elif args.command == "download":
+        log.info("Загружено строк: %s", f"{storage.download_dataset()['rows']:,}")
+    elif args.command == "prepare":
+        prepare()
+    elif args.command == "train":
+        summary(train(args.asof))
+    elif args.command == "submit":
+        submit(args.asof)
+    elif args.command == "verify":
+        verify()
+    elif args.command == "demo":
+        summary(demo())
+    else:
+        storage.download_dataset()
+        prepare()
+        submit(args.asof)
+        verify()
+        summary(storage.read_json(cfg.ART / "report.json"))
 
 
 if __name__ == "__main__":

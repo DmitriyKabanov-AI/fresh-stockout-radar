@@ -1,93 +1,365 @@
-"""Distributed feature engineering in local Spark; no full table collected to Python."""
-import os, time
-from pathlib import Path
-from scripts.config import DATA, ART, IDS, FEATURES, HOURS
-from scripts.io import atomic_json
+"""Spark: проверка FreshRetailNet-LT, почасовые факты, признаки и метки.
 
-def run(mode='real'):
-    from pyspark.sql import SparkSession, Window, functions as F
+Момент прогноза — конец дня t. Признаки используют только дни ≤ t.
+Метка описывает цикл пополнения дня t+1: с 06:00 (t+1) до 06:00 (t+2).
+В Python возвращаются только агрегаты.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+
+from scripts import config as cfg
+from scripts.storage import atomic_json, check_manifest, raw_files
+
+from .session import build_session, describe
+
+log = logging.getLogger("radar.spark")
+
+REQUIRED = [
+    *cfg.IDS, "dt", "sale_amount", "hours_sale", "stock_hour6_22_cnt",
+    "hours_stock_status", "discount", "holiday_flag", "activity_flag",
+    "precpt", "avg_temperature", "avg_humidity", "avg_wind_level",
+]
+
+
+class StageLog:
+    """Журнал стадий: время, формула, входные поля, результат, число строк."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+        self._t = time.perf_counter()
+
+    def add(self, stage, expression, inputs, output, rows=None) -> None:
+        now = time.perf_counter()
+        self.rows.append({"stage": stage, "kind": "spark", "expression": expression,
+                          "inputs": inputs, "output": output, "rows": rows,
+                          "seconds": round(now - self._t, 3)})
+        log.info("%s: %.1f с", stage, now - self._t)
+        self._t = now
+
+
+def run(mode: str = "real") -> dict:
+    """mode=real читает FreshRetailNet-LT, mode=demo — синтетические данные."""
     from pyspark import StorageLevel
-    t=time.perf_counter(); timings={}
-    def mark(name):
-        nonlocal t
-        now=time.perf_counter(); timings[name]=round(now-t,3); t=now
-    master = os.getenv('SPARK_MASTER', 'spark://spark-master:7077')
-    (DATA / 'spark-temp').mkdir(parents=True, exist_ok=True)
-    (DATA.parent / 'spark-state').mkdir(parents=True, exist_ok=True)
-    spark=(SparkSession.builder.appName('Fresh Stockout Radar · FreshRetailNet-50K').master(master)
-        .config('spark.submit.deployMode','client')
-        .config('spark.driver.memory',os.getenv('SPARK_DRIVER_MEMORY','512m'))
-        .config('spark.driver.host',os.getenv('SPARK_DRIVER_HOST','notebook'))
-        .config('spark.driver.bindAddress','0.0.0.0')
-        .config('spark.driver.port',os.getenv('SPARK_DRIVER_PORT','37001'))
-        .config('spark.blockManager.port',os.getenv('SPARK_BLOCKMANAGER_PORT','37002'))
-        .config('spark.driver.maxResultSize','512m')
-        .config('spark.executor.memory',os.getenv('SPARK_EXECUTOR_MEMORY','18g'))
-        .config('spark.executor.cores',os.getenv('SPARK_EXECUTOR_CORES','6'))
-        .config('spark.cores.max',os.getenv('SPARK_CORES_MAX','6'))
-        .config('spark.executor.instances','1')
-        .config('spark.rpc.askTimeout','300s')
-        .config('spark.network.timeout','600s')
-        .config('spark.executor.heartbeatInterval','60s')
-        .config('spark.sql.shuffle.partitions',os.getenv('SPARK_SHUFFLE_PARTITIONS','256'))
-        .config('spark.sql.adaptive.enabled','true')
-        .config('spark.sql.session.timeZone','UTC')
-        .config('spark.ui.enabled','true')
-        .config('spark.ui.bindAddress','0.0.0.0')
-        .config('spark.ui.port',os.getenv('SPARK_UI_PORT','4040'))
-        .config('spark.local.dir',str(DATA/'spark-temp'))
-        .config('spark.eventLog.enabled','true')
-        .config('spark.eventLog.dir',(DATA.parent/'spark-state').as_uri())
-        .getOrCreate())
-    spark.sparkContext.setLogLevel('WARN')
+    from pyspark.sql import functions as F
+
+    manifest = check_manifest() if mode == "real" else None
+    spark = build_session("Fresh Stockout Radar · FreshRetailNet-LT")
+    stages = StageLog()
     try:
-        if mode=='demo':
-            from scripts.demo import generate
-            d=spark.createDataFrame(generate().to_dict('records'))
+        if mode == "real":
+            parts = [spark.read.parquet(str(p)).withColumn("source_split", F.lit(s))
+                     for s, p in raw_files().items()]
+            source = parts[0].unionByName(parts[1])
         else:
-            paths=sorted(str(p) for p in (DATA/'raw').rglob('*.parquet'))
-            if not paths: raise RuntimeError('Нет файлов Parquet. Выполните ноутбук 00 или добавьте исходные файлы.')
-            d=spark.read.parquet(*paths).withColumn('_path',F.input_file_name())
-            if 'source_split' not in d.columns:
-                d=d.withColumn('source_split',F.when(F.col('_path').rlike('(?i)(eval|test)'),F.lit('eval')).otherwise(F.lit('train')))
-            d=d.drop('_path')
-        raw_n=d.count()
-        d=d.withColumn('dt',F.to_date('dt')).withColumn('status_count',F.expr('aggregate(slice(hours_stock_status,7,16), 0, (a,x) -> a+cast(x as int))'))
-        valid=F.col('dt').isNotNull() & (F.size('hours_sale')==24) & (F.size('hours_stock_status')==24) & F.expr('forall(hours_stock_status, x -> x is not null and x in (0,1)) AND forall(hours_sale, x -> x is not null and not isnan(x) and x >= 0 and x < 1e12)') & (F.col('status_count')==F.col('stock_hour6_22_cnt'))
-        for c in IDS: valid=valid & F.col(c).isNotNull() & (F.col(c)>=0)
-        d=d.withColumn('_valid',F.coalesce(valid,F.lit(False)))
-        invalid=d.filter(~F.col('_valid')).count()
-        if invalid: raise ValueError(f'{invalid} некорректных дневных строк; исправьте источник перед обработкой')
-        d=d.drop('_valid','status_count').persist(StorageLevel.DISK_ONLY)
-        n=d.count(); keys=['store_id','product_id']
-        if d.select(*keys,'dt').distinct().count()!=n: raise ValueError('Дублируются ключи магазин/товар/дата')
-        span=d.agg(F.min('dt'),F.max('dt'),F.countDistinct('store_id'),F.countDistinct('product_id')).first()
-        mark('Read & validate daily data')
-        hourly=(d.select('dt',*IDS,F.posexplode(F.arrays_zip('hours_sale','hours_stock_status')).alias('hour','v'))
-                .select('dt',*IDS,F.col('hour').cast('int'),F.col('v.hours_sale').cast('double').alias('sales'),F.col('v.hours_stock_status').cast('int').alias('oos')))
-        (hourly.repartition(int(os.getenv('SPARK_WRITE_PARTITIONS','256')),'dt').write.mode('overwrite').partitionBy('dt').parquet(str(DATA/'processed'/'hourly')))
-        mark('Expand & write hourly facts')
-        d=d.withColumn('sales_today',F.expr('aggregate(slice(hours_sale,7,16), cast(0 as double), (a,x) -> a+x)')).withColumn('oos_today',F.col('stock_hour6_22_cnt'))
-        for dest,src in [('discount_today','discount'),('activity_today','activity_flag'),('holiday_today','holiday_flag'),('temp_today','avg_temperature'),('rain_today','precpt')]: d=d.withColumn(dest,F.col(src))
-        d=d.withColumn('available_sales',F.expr('aggregate(slice(arrays_zip(hours_sale,hours_stock_status),7,16), cast(0 as double), (a,x) -> a+if(x.hours_stock_status=0,x.hours_sale,0D))')).withColumn('available_hours',16-F.col('oos_today'))
-        d=d.withColumn('daynum',F.datediff('dt',F.lit('1970-01-01')))
-        w=Window.partitionBy(*keys).orderBy('daynum'); w7=w.rangeBetween(-6,0); w14=w.rangeBetween(-13,0); wlag=w.rangeBetween(-6,-6); wnext=w.rangeBetween(1,1)
-        for prefix,src in [('sales','sales_today'),('oos','oos_today')]:
-            d=d.withColumn(f'{prefix}_lag7',F.first(src).over(wlag)).withColumn(f'{prefix}_mean7',F.avg(src).over(w7)).withColumn(f'{prefix}_mean14',F.avg(src).over(w14))
-        d=d.withColumn('history_days',F.count('dt').over(w14))
-        den=F.sum('available_hours').over(w7)
-        d=d.withColumn('available_rate7',F.when(den>0,F.sum('available_sales').over(w7)/den))
-        profile=[]
-        for h in HOURS:
-            v=F.when(F.col('hours_stock_status')[h]==0,F.col('hours_sale')[h]); profile.append(F.coalesce(F.avg(v).over(w7),F.col('available_rate7'),F.lit(0.)))
-        d=d.withColumn('profile',F.array(*profile)).withColumn('profile_mean',F.expr('aggregate(profile,0D,(a,x)->a+x)/16')).withColumn('profile_peak',F.array_max('profile'))
-        d=d.withColumn('store_oos_today',F.avg('oos_today').over(Window.partitionBy('store_id','dt'))).withColumn('product_oos_today',F.avg('oos_today').over(Window.partitionBy('product_id','dt')))
-        d=d.withColumn('target_date',F.date_add('dt',1)).withColumn('next_dow',F.dayofweek('target_date')).withColumn('next_weekend',F.col('next_dow').isin(1,7).cast('int'))
-        for dest,src in [('target_hours','oos_today'),('target_sales','sales_today'),('target_status','hours_stock_status'),('target_hour_sales','hours_sale'),('target_split','source_split')]: d=d.withColumn(dest,F.first(src).over(wnext))
-        cols=['dt','target_date',*FEATURES,'profile','target_hours','target_sales','target_status','target_hour_sales','target_split']
-        (d.select(*cols).write.mode('overwrite').parquet(str(DATA/'processed'/'features')))
-        mark('Lag windows, censored-demand profile & next-day labels')
-        meta=dict(mode='standalone',spark_version=spark.version,master=spark.sparkContext.master,app_id=spark.sparkContext.applicationId,default_parallelism=spark.sparkContext.defaultParallelism,shuffle_partitions=int(spark.conf.get('spark.sql.shuffle.partitions')),driver_memory=spark.sparkContext.getConf().get('spark.driver.memory','512m'),executor_memory=spark.sparkContext.getConf().get('spark.executor.memory','18g'),executor_cores=spark.sparkContext.getConf().get('spark.executor.cores','6'),raw_rows=raw_n,daily_rows=n,hourly_rows=n*24,invalid_rows=invalid,cores_max=int(spark.sparkContext.getConf().get("spark.cores.max", "6")),executor_instances=int(spark.sparkContext.getConf().get("spark.executor.instances", "1")),stores=span[2],products=span[3],date_min=str(span[0]),date_max=str(span[1]),timings=timings,source=mode)
-        atomic_json(ART/'spark.json',meta)
+            source = spark.read.parquet(str(cfg.PROCESSED / "synthetic.parquet"))
+        missing = sorted(set(REQUIRED) - set(source.columns))
+        if missing:
+            raise ValueError(f"В датасете нет столбцов: {missing}")
+
+        daily, quality = _validate(source, F, StorageLevel)
+        stages.add("Чтение и проверка", "size(hours_*) = 24, status ∈ {0, 1}, sales ≥ 0",
+                   "train.parquet, eval.parquet", "дневные строки без брака и дублей",
+                   quality["rows_valid"])
+
+        hourly_rows = quality["rows_valid"] * 24
+        _write_facts(daily, F)
+        stages.add("Разворот по часам", "posexplode(arrays_zip(hours_sale, hours_stock_status))",
+                   "hours_sale, hours_stock_status", "processed/hourly, processed/daily",
+                   hourly_rows)
+
+        features = _features(daily, F)
+        path = str(cfg.PROCESSED / "features")
+        features.write.mode("overwrite").partitionBy("month").parquet(path)
+        features = spark.read.parquet(path)
+        stages.add("Признаки и метки",
+                   "окна rangeBetween(−27, 0) по магазину и товару; метка = exists(цикл, x = 1)",
+                   "дни ≤ t для признаков, t+1 и t+2 для метки", "processed/features",
+                   features.count())
+
+        eda = _eda(spark, daily, features, F)
+        stages.add("Профили для интерфейса", "avg(oos) GROUP BY hour, city_id, month",
+                   "processed/hourly", "artifacts/eda.json", None)
+
+        meta = {
+            "source": mode, "dataset": cfg.DATASET_REPO if mode == "real" else "synthetic",
+            "revision": manifest["revision"] if manifest else None,
+            "download_seconds": manifest["seconds"] if manifest else None,
+            "target_window": cfg.TARGET_WINDOW, "hourly_rows": hourly_rows,
+            "cluster": describe(spark), "quality": quality, "stages": stages.rows,
+            **eda.pop("scope"),
+        }
+        atomic_json(cfg.ART / "eda.json", eda)
+        atomic_json(cfg.ART / "spark.json", meta)
         return meta
-    finally: spark.stop()
+    finally:
+        spark.stop()
+
+
+# ── Проверка ────────────────────────────────────────────────────────────────
+def _validate(source, F, StorageLevel):
+    d = source.withColumn("dt", F.to_date("dt"))
+    ok = (
+        F.col("dt").isNotNull()
+        & (F.size("hours_sale") == 24) & (F.size("hours_stock_status") == 24)
+        & F.expr("forall(hours_stock_status, x -> x IS NOT NULL AND x IN (0, 1))")
+        & F.expr("forall(hours_sale, x -> x IS NOT NULL AND NOT isnan(x)"
+                 " AND x >= 0 AND x < 1e9)")
+    )
+    for column in cfg.IDS:
+        ok = ok & F.col(column).isNotNull() & (F.col(column) >= 0)
+    d = d.withColumn("_ok", F.coalesce(ok, F.lit(False))).persist(StorageLevel.DISK_ONLY)
+    total = d.count()
+    invalid = d.filter(~F.col("_ok")).count()
+    if not total or invalid / total > cfg.MAX_INVALID_SHARE:
+        raise ValueError(f"Некорректных строк {invalid} из {total}: больше допустимой доли "
+                         f"{cfg.MAX_INVALID_SHARE:.1%}")
+    clean = d.filter("_ok").drop("_ok")
+    key = [*cfg.KEYS, "dt"]
+    n_clean = total - invalid
+    duplicates = n_clean - clean.select(*key).distinct().count()
+    if duplicates:
+        from pyspark.sql import Window
+        # Одинаковый ключ в train и eval: оставляем запись из train.
+        order = Window.partitionBy(*key).orderBy(F.col("source_split").desc(), "sale_amount")
+        clean = (clean.withColumn("_n", F.row_number().over(order))
+                 .filter("_n = 1").drop("_n"))
+    # Часы дефицита всегда считаем по почасовому массиву; готовый счётчик
+    # датасета служит только для сверки.
+    clean = clean.withColumn(
+        "oos_today",
+        F.expr(f"aggregate(slice(hours_stock_status, {cfg.OPEN_HOUR + 1}, "
+               f"{len(cfg.OPEN_HOURS)}), 0, (a, x) -> a + int(x))"),
+    ).persist(StorageLevel.DISK_ONLY)
+    n = clean.count()
+    mismatch = clean.filter("oos_today <> stock_hour6_22_cnt").count()
+    d.unpersist()
+
+    # Как train и eval датасета соотносятся по времени и рядам.
+    by_split = {
+        r["source_split"]: {"rows": r["n"], "date_min": str(r["a"]), "date_max": str(r["b"]),
+                            "dates": r["days"]}
+        for r in clean.groupBy("source_split").agg(
+            F.count("*").alias("n"), F.min("dt").alias("a"), F.max("dt").alias("b"),
+            F.countDistinct("dt").alias("days")).collect()
+    }
+    per_pair = clean.groupBy(*cfg.KEYS).agg(
+        F.count("*").alias("len"), F.min("dt").alias("a"), F.max("dt").alias("b"),
+        F.max(F.when(F.col("source_split") == "train", F.col("dt"))).alias("train_max"),
+        F.min(F.when(F.col("source_split") == "eval", F.col("dt"))).alias("eval_min"),
+    ).persist()
+    s = per_pair.agg(
+        F.count("*").alias("pairs"), F.min("len").alias("min"), F.max("len").alias("max"),
+        F.avg("len").alias("mean"),
+        F.percentile_approx("len", [0.1, 0.5, 0.9], 10_000).alias("q"),
+        F.sum((F.datediff("b", "a") + 1 > F.col("len")).cast("int")).alias("gaps"),
+        F.sum((F.col("eval_min").isNotNull()).cast("int")).alias("eval_pairs"),
+        F.sum((F.col("eval_min") <= F.col("train_max")).cast("int")).alias("overlap_pairs"),
+    ).first()
+    edges = [0, 30, 60, 90, 180, 365, 540, 730, 10_000]
+    hist = {r["b"]: r["n"] for r in per_pair.select(
+        F.expr("CASE " + " ".join(f"WHEN len <= {hi} THEN {i}" for i, hi in enumerate(edges[1:]))
+               + " END").alias("b")).groupBy("b").agg(F.count("*").alias("n")).collect()}
+    per_pair.unpersist()
+    train, ev = by_split.get("train"), by_split.get("eval")
+    quality = {
+        "rows_raw": total, "rows_valid": n, "rows_invalid": invalid,
+        "rows_duplicate": duplicates, "stock_counter_mismatch": mismatch,
+        "splits": by_split,
+        "split_audit": {
+            "eval_pairs": s["eval_pairs"] or 0,
+            "pairs_eval_not_after_train": s["overlap_pairs"] or 0,
+            "calendar_overlap": bool(train and ev and ev["date_min"] <= train["date_max"]),
+        },
+        "series": {
+            "pairs": s["pairs"], "min": s["min"], "p10": s["q"][0], "median": s["q"][1],
+            "p90": s["q"][2], "max": s["max"], "mean": round(s["mean"], 1),
+            "with_gaps": s["gaps"],
+            "histogram": [{"from": lo + 1, "to": hi if hi < 10_000 else None,
+                           "pairs": hist.get(i, 0)}
+                          for i, (lo, hi) in enumerate(zip(edges, edges[1:]))],
+        },
+    }
+    return clean, quality
+
+
+# ── Факты ───────────────────────────────────────────────────────────────────
+def _write_facts(d, F) -> None:
+    base = d.withColumn("month", F.date_format("dt", "yyyyMM").cast("int"))
+    hourly = (
+        base.select("month", "dt", "city_id", "store_id", "product_id", "first_category_id",
+                    F.posexplode(F.arrays_zip("hours_sale", "hours_stock_status"))
+                    .alias("hour", "v"))
+        .select("month", "dt", F.col("city_id").cast("int"), F.col("store_id").cast("int"),
+                F.col("product_id").cast("int"), F.col("first_category_id").cast("int"),
+                F.col("hour").cast("short"), F.col("v.hours_sale").cast("float").alias("sales"),
+                F.col("v.hours_stock_status").cast("short").alias("oos"))
+    )
+    daily = base.select(
+        "month", "dt", F.col("city_id").cast("int"), F.col("store_id").cast("int"),
+        F.col("product_id").cast("int"), F.col("first_category_id").cast("int"),
+        F.expr("aggregate(hours_sale, 0D, (a, x) -> a + x)").cast("float").alias("sales"),
+        F.col("oos_today").cast("short").alias("oos_hours"),
+        F.coalesce("discount", F.lit(1.0)).cast("float").alias("discount"),
+        F.coalesce("activity_flag", F.lit(0)).cast("short").alias("activity"))
+    for name, frame in (("hourly", hourly), ("daily", daily)):
+        # Раздел «месяц + город»: разбивка по дням дала бы десятки тысяч мелких файлов.
+        (frame.repartition("month", "city_id").write.mode("overwrite")
+         .partitionBy("month", "city_id").parquet(str(cfg.PROCESSED / name)))
+
+
+# ── Признаки и метки ────────────────────────────────────────────────────────
+def _features(d, F):
+    from pyspark.sql import Window
+
+    open_from, n_open = cfg.OPEN_HOUR + 1, len(cfg.OPEN_HOURS)  # slice() считает с 1
+    open_status = f"slice(hours_stock_status, {open_from}, {n_open})"
+    open_sales = f"slice(hours_sale, {open_from}, {n_open})"
+    d = (
+        d.withColumn("sales_today", F.expr(f"aggregate({open_sales}, 0D, (a, x) -> a + x)"))
+        .withColumn("_pos", F.expr(f"array_position(transform({open_status}, x -> int(x)), 1)"))
+        .withColumn("onset_today", F.expr(f"if(_pos = 0, {n_open}, _pos - 1)"))
+        .withColumn("oos_close_today", F.col("hours_stock_status")[cfg.CLOSE_HOUR - 1])
+        .withColumn("_oos_any", (F.col("oos_today") > 0).cast("double"))
+        .withColumn("_avail_sales", F.expr(
+            f"aggregate(zip_with({open_sales}, {open_status}, (s, o) -> if(o = 0, s, 0D)),"
+            " 0D, (a, x) -> a + x)"))
+        .withColumn("_avail_hours", F.lit(n_open) - F.col("oos_today"))
+        .withColumn("_day", F.datediff("dt", F.lit("1970-01-01")))
+    )
+    for dest, src in {"discount_today": "discount", "activity_today": "activity_flag",
+                      "holiday_today": "holiday_flag", "temp_today": "avg_temperature",
+                      "rain_today": "precpt", "humidity_today": "avg_humidity",
+                      "wind_today": "avg_wind_level"}.items():
+        d = d.withColumn(dest, F.col(src).cast("double"))
+
+    # Окна по календарным дням: пропуск даты не сдвигает лаги.
+    pair = Window.partitionBy(*cfg.KEYS).orderBy("_day")
+
+    def last(days):
+        return pair.rangeBetween(-(days - 1), 0)
+
+    def at(offset):
+        return pair.rangeBetween(offset, offset)
+
+    for name, src in (("sales", "sales_today"), ("oos", "oos_today")):
+        # Лаги отсчитываются от дня прогноза t+1.
+        d = d.withColumn(f"{name}_lag7", F.first(src).over(at(-6)))
+        d = d.withColumn(f"{name}_lag14", F.first(src).over(at(-13)))
+        for days in (7, 14, 28):
+            d = d.withColumn(f"{name}_mean{days}", F.avg(src).over(last(days)))
+    d = d.withColumn("sales_std28", F.stddev_pop("sales_today").over(last(28)))
+    for days in (14, 28):
+        d = d.withColumn(f"oos_rate{days}", F.avg("_oos_any").over(last(days)))
+    d = d.withColumn("onset_mean28", F.avg("onset_today").over(last(28)))
+    for days in (7, 28):
+        hours = F.sum("_avail_hours").over(last(days))
+        d = d.withColumn(f"available_rate{days}",
+                         F.when(hours > 0, F.sum("_avail_sales").over(last(days)) / hours))
+    d = d.withColumn("history_days", F.count("dt").over(last(28)))
+
+    # Профиль спроса: среднее только по часам, когда товар был на полке.
+    profile = [
+        F.coalesce(
+            F.avg(F.when(F.col("hours_stock_status")[h] == 0, F.col("hours_sale")[h]))
+            .over(last(14)),
+            F.col("available_rate28"), F.lit(0.0))
+        for h in cfg.OPEN_HOURS
+    ]
+    d = d.withColumn("profile", F.array(*profile))
+    d = (d.withColumn("profile_mean", F.expr(f"aggregate(profile, 0D, (a, x) -> a + x) / {n_open}"))
+         .withColumn("profile_peak", F.array_max("profile")))
+    for name, column in (("store", "store_id"), ("product", "product_id"), ("city", "city_id")):
+        d = d.withColumn(f"{name}_oos_today",
+                         F.avg("oos_today").over(Window.partitionBy(column, "dt")))
+
+    # Календарь дня прогноза.
+    angle = 2 * math.pi * F.dayofyear("target_date") / 365.25
+    d = (d.withColumn("target_date", F.date_add("dt", 1))
+         .withColumn("next_dow", F.weekday("target_date") + 1)
+         .withColumn("next_weekend", (F.col("next_dow") >= 6).cast("int"))
+         .withColumn("next_month", F.month("target_date"))
+         .withColumn("next_doy_sin", F.sin(angle)).withColumn("next_doy_cos", F.cos(angle)))
+
+    # Метка: 06:00–23:59 дня t+1 и 00:00–05:59 дня t+2. Если хотя бы один
+    # день отсутствует, метки нет — иначе остались бы только видимые дефициты.
+    d = (d.withColumn("_s1", F.first("hours_stock_status").over(at(1)))
+         .withColumn("_s2", F.first("hours_stock_status").over(at(2)))
+         .withColumn("target_hour_sales", F.first(F.expr(open_sales)).over(at(1)))
+         .withColumn("target_hours", F.first("oos_today").over(at(1))))
+    d = (d.withColumn("_cycle", F.expr(
+            f"concat(slice(_s1, {open_from}, {24 - cfg.OPEN_HOUR}), slice(_s2, 1, {cfg.REPLENISH_HOUR}))"))
+         .withColumn("target_status", F.expr(f"slice(_s1, {open_from}, {n_open})"))
+         .withColumn("target_cycle_any", F.expr("int(exists(_cycle, x -> x = 1))"))
+         .withColumn("target_open_any", F.expr("int(target_hours > 0)")))
+    window = "_cycle" if cfg.TARGET_WINDOW == "cycle" else "target_status"
+    d = (d.withColumn("target_any", F.col(
+            "target_cycle_any" if cfg.TARGET_WINDOW == "cycle" else "target_open_any"))
+         .withColumn("target_onset", F.expr(
+             f"nullif(array_position(transform({window}, x -> int(x)), 1), 0) - 1")))
+    # Последний день, данные которого нужны для метки.
+    d = d.withColumn("label_end", F.date_add("dt", 2 if cfg.TARGET_WINDOW == "cycle" else 1))
+
+    numeric = [F.col(c).cast("float").alias(c) for c in cfg.NUMERIC]
+    ids = [F.col(c).cast("int").alias(c) for c in cfg.IDS]
+    return d.select(
+        F.date_format("dt", "yyyyMM").cast("int").alias("month"), "dt", "target_date",
+        "label_end", *ids, *numeric, F.col("profile").cast("array<float>").alias("profile"),
+        "target_any", "target_cycle_any", "target_open_any",
+        F.col("target_onset").cast("int").alias("target_onset"),
+        F.col("target_hours").cast("int").alias("target_hours"),
+        F.col("target_status").cast("array<int>").alias("target_status"),
+        F.col("target_hour_sales").cast("array<float>").alias("target_hour_sales"),
+    )
+
+
+# ── Агрегаты для интерфейса ─────────────────────────────────────────────────
+def _eda(spark, daily, features, F) -> dict:
+    hourly = spark.read.parquet(str(cfg.PROCESSED / "hourly"))
+    curve = hourly.groupBy("hour").agg(
+        F.avg("oos").alias("rate"),
+        F.avg(F.when(F.col("oos") == 0, F.col("sales"))).alias("sales")).orderBy("hour").collect()
+    city = hourly.groupBy("city_id", "hour").agg(F.avg("oos").alias("rate")).collect()
+    cities: dict[int, list] = {}
+    for r in city:
+        cities.setdefault(int(r["city_id"]), [0.0] * 24)[int(r["hour"])] = round(r["rate"], 5)
+    monthly = daily.groupBy(F.date_format("dt", "yyyy-MM").alias("month")).agg(
+        F.avg((F.col("oos_today") > 0).cast("double")).alias("oos_rate"),
+        F.avg("oos_today").alias("oos_hours"), F.avg("sale_amount").alias("sales"),
+        F.countDistinct(*cfg.KEYS).alias("pairs")).orderBy("month").collect()
+    weekday = daily.groupBy((F.weekday("dt") + 1).alias("dow")).agg(
+        F.avg((F.col("oos_today") > 0).cast("double")).alias("oos_rate"),
+        F.avg("sale_amount").alias("sales")).orderBy("dow").collect()
+    category = daily.groupBy("first_category_id").agg(
+        F.avg((F.col("oos_today") > 0).cast("double")).alias("oos_rate"),
+        F.count("*").alias("rows")).orderBy(F.desc("rows")).collect()
+
+    # Дата расчёта: последний день, где есть хотя бы половина обычного числа пар.
+    days = [(str(r["dt"]), r["n"]) for r in
+            daily.groupBy("dt").agg(F.count("*").alias("n")).orderBy("dt").collect()]
+    recent = sorted(n for _, n in days[-60:])
+    typical = recent[len(recent) // 2]
+    asof = next(day for day, n in reversed(days) if n >= typical / 2)
+    scope = daily.agg(
+        F.min("dt").alias("a"), F.max("dt").alias("b"), F.countDistinct("store_id").alias("s"),
+        F.countDistinct("product_id").alias("p"), F.countDistinct("city_id").alias("c")).first()
+    prevalence = features.agg(F.avg("target_cycle_any").alias("c"),
+                              F.avg("target_open_any").alias("o")).first()
+
+    def rows(items, digits=5):
+        return [{k: round(v, digits) if isinstance(v, float) else v
+                 for k, v in r.asDict().items()} for r in items]
+
+    return {
+        "hour_curve": rows(curve),
+        "city_hours": [{"city_id": k, "rates": v} for k, v in sorted(cities.items())],
+        "monthly": rows(monthly), "weekday": rows(weekday), "categories": rows(category),
+        "scope": {
+            "date_min": str(scope["a"]), "date_max": str(scope["b"]), "asof": asof,
+            "pairs_last_day": days[-1][1], "pairs_typical_day": typical,
+            "stores": scope["s"], "products": scope["p"], "cities": scope["c"],
+            "prevalence": {"cycle": prevalence["c"], "open": prevalence["o"]},
+        },
+    }

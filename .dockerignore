@@ -1,10 +1,10 @@
 .git
 .env
 data
-models/artifacts
-models/notebooks
+models
 spark-state
 frontend
-__pycache__
+docs
+airflow
 **/__pycache__
-.pytest_cache
+**/.ipynb_checkpoints
