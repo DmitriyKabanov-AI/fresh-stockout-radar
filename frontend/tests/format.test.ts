@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scenarioDate } from '../src/app/ForecastContext';
+import { clampHorizon, reportDates, scenarioDate } from '../src/lib/reportDates';
 import { costAt } from '../src/features/monitoring/CostTuner';
 import { sortModels } from '../src/features/monitoring/ModelTable';
 import { duration, number, percent, plural, riskLevel, slotTime } from '../src/lib/format';
@@ -55,4 +55,18 @@ it('горизонт начинается с даты прогноза и кор
   expect(scenarioDate('2025-07-21', 30)).toBe('2025-08-19');
   expect(scenarioDate('2025-12-30', 5)).toBe('2026-01-03');
   expect(scenarioDate('2024-02-28', 3)).toBe('2024-03-01');
+});
+
+it('для полного периода 05.06.2023–20.07.2025 отсечение 20 июня, прогноз включительно по 20 июля', () => {
+  const instance: Report = {
+    ...data, asof: '2025-06-20', target_date: '2025-06-21',
+    splits: { ...data.splits, train: { ...data.splits.train, start: '2023-06-05', end: '2025-03-31' } },
+    holdout: { ...data.holdout!, origin: '2025-06-20', first: '2025-06-21', last: '2025-07-20', days: 30, latest_observed: '2025-07-20' },
+  };
+  const dates = reportDates(instance);
+  expect(dates).toEqual({ trainingStart: '2023-06-05', cutoff: '2025-06-20', forecastStart: '2025-06-21', forecastEnd: '2025-07-20', maxDays: 30 });
+  expect(scenarioDate(dates.forecastStart, 7)).toBe('2025-06-27');
+  expect(scenarioDate(dates.forecastStart, clampHorizon(31, dates.maxDays))).toBe('2025-07-20');
+  expect(scenarioDate(dates.forecastStart, clampHorizon(0, dates.maxDays))).toBe('2025-06-21');
+  expect(reportDates({ ...instance, holdout: { ...instance.holdout!, last: '2025-07-10' } }).maxDays).toBe(20);
 });

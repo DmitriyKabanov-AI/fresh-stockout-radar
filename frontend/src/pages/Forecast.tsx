@@ -39,7 +39,7 @@ function ScenarioChart({ result }: { result: ScenarioResult }) {
 
 export default function Forecast() {
   const report = useReportData();
-  const { initial, draft, query, patch, run: apply, targetDate } = useForecastSelection();
+  const { initial, draft, query, patch, run: apply, targetDate, cutoff, forecastStart, forecastEnd, maxDays } = useForecastSelection();
   const [sort, setSort] = useState<'expected' | 'mean_risk' | 'expected_pair_days' | 'alerts'>('expected');
   const [onlyRisk, setOnlyRisk] = useState(false);
   const [limit, setLimit] = useState(20);
@@ -70,7 +70,7 @@ export default function Forecast() {
     return '/analytics?' + p + '#positions';
   };
   return <>
-    <PageTitle title="Прогноз" action={<span className="date-label"><CalendarDays size={16}/>От {formatFull(report.asof)}</span>}>
+    <PageTitle title="Прогноз" action={<span className="date-label"><CalendarDays size={16}/>Обучение до {formatFull(cutoff)}</span>}>
       Выберите товары, магазины и дату, чтобы оценить будущий риск дефицита.
     </PageTitle>
     <div className="space-y-5">
@@ -82,17 +82,18 @@ export default function Forecast() {
             <div>
               <span className="caption block mb-2">Горизонт</span>
               <div className="switches horizon" role="group" aria-label="Горизонт прогноза">
-                {[[1, 'День'], [7, 'Неделя'], [30, 'Месяц']] .map(([d,n]) =>
-                  <button key={d} type="button" aria-pressed={draft.days === d} onClick={() => run({...draft, days: Number(d)})}>{n}</button>)}
+                {[[1, 'День'], [7, 'Неделя'], [maxDays, 'Месяц']] .map(([d,n]) =>
+                  <button key={d} type="button" aria-pressed={draft.days === d} disabled={Number(d) > maxDays} onClick={() => run({...draft, days: Number(d)})}>{n}</button>)}
               </div>
             </div>
             <Field label={'Дней от даты данных · ' + draft.days}>
-              <input className="plain-range" type="range" aria-label="Дней до прогноза" min="1" max="30" value={draft.days}
+              <input className="plain-range" type="range" aria-label="Дней до прогноза" min="1" max={maxDays} value={draft.days}
                 onChange={e => patch({ days: Number(e.target.value) })}/>
             </Field>
             <div className="scenario-date">
               <span>Выбранная дата</span>
               <strong>{formatFull(targetDate)}</strong>
+              <span className="mt-1">Доступно: {formatShort(forecastStart)}–{formatFull(forecastEnd)}</span>
             </div>
           </div>
           <div className="scenario-fields">
@@ -130,7 +131,7 @@ export default function Forecast() {
         : !result ? <Skeleton className="h-80"/> : <>
         <div className="scenario-status">
           <div><span className="caption">Результат сценария</span><h2>{formatFull(result.target_date)}</h2>
-            <p>Период {formatShort(report.target_date)}–{formatShort(result.target_date)} · порог {percent(result.threshold,1)}</p>
+            <p>Период {formatShort(forecastStart)}–{formatShort(result.target_date)} · порог {percent(result.threshold,1)}</p>
             <p>{query.city != null ? cityName(query.city,report.labels.cities) : 'Все города'} · {query.category != null ? categoryName(query.category,report.labels.categories) : 'Все категории'}{query.store != null ? ' · Магазин '+query.store : ''}{query.product != null ? ' · Товар '+query.product : ''}</p>
           </div>
           <span className={'pill '+(result.method !== 'weekday_scenario' ? 'mint' : 'amber')}>{result.method === 'direct_ml' ? 'ML · закрытый месяц' : result.method === 'ml' ? 'ML · следующий цикл' : 'Статистический сценарий'}</span>

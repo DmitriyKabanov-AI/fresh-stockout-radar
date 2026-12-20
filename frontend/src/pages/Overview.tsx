@@ -1,3 +1,4 @@
+import { reportDates } from '../lib/reportDates';
 import {
   ArrowRight, ArrowUpRight, BarChart3, Boxes, BrainCircuit, CalendarDays, Database, Download,
   Layers3, LayoutDashboard, Radar, Server, Shapes, Store, Workflow, Zap,
@@ -43,8 +44,7 @@ export default function Overview() {
   const models = r.models.filter(x => x.kind === 'model');
   const champion = models.find(x => x.key === r.champion);
   const spark = eda.data?.spark;
-  const { train, test } = r.splits;
-  const hasDataRange = !!(spark?.date_min && spark.date_max);
+  const dates = reportDates(r);
   const categories = new Set(r.categories).size;
   const historicalCategories = eda.data
     ? new Set(eda.data.profile.categories.map(c => c.first_category_id)).size
@@ -52,7 +52,7 @@ export default function Overview() {
 
   return (
     <>
-      <PageTitle title="Обзор" action={<span className="date-label"><CalendarDays size={16}/>Данные до {formatFull(r.asof)}</span>}>
+      <PageTitle title="Обзор" action={<span className="date-label"><CalendarDays size={16}/>Обучение до {formatFull(dates.cutoff)}</span>}>
         Fresh Stockout Radar · система поддержки решений по наличию скоропортящихся товаров.
       </PageTitle>
       <div className="space-y-5">
@@ -65,8 +65,12 @@ export default function Overview() {
           </div>
           <div className="overview-meta">
             <div className="overview-period">
-              <span>{hasDataRange ? 'Период данных' : 'Период выборок'}</span>
-              <strong>{hasDataRange ? dateRange(spark!.date_min, spark!.date_max) : dateRange(train.start, test.end)}</strong>
+              <span>Период обучения и калибровки</span>
+              <strong>{dateRange(dates.trainingStart, dates.cutoff)}</strong>
+            </div>
+            <div className="overview-forecast-period">
+              <span>Период прогноза · {dates.maxDays} дней</span>
+              <strong>{dateRange(dates.forecastStart, dates.forecastEnd)}</strong>
             </div>
             <div><span>Набор данных</span><strong>{r.source === 'demo' ? 'Синтетические данные' : r.dataset}</strong></div>
             <div><span>Рабочая модель</span><strong>{champion?.name ?? r.champion}</strong></div>

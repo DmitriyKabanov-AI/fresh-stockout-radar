@@ -1,23 +1,22 @@
 import { createContext, useContext, useState } from 'react';
 import type { Report, ScenarioQuery } from '../api/types';
+import { clampHorizon, reportDates, scenarioDate } from '../lib/reportDates';
+export { scenarioDate } from '../lib/reportDates';
 
 interface ForecastSelection {
   initial: ScenarioQuery;
   draft: ScenarioQuery;
   query: ScenarioQuery;
   targetDate: string;
+  cutoff: string;
+  forecastStart: string;
+  forecastEnd: string;
+  maxDays: number;
   patch: (patch: Partial<ScenarioQuery>) => void;
   run: (query: ScenarioQuery) => void;
 }
 
 export const ForecastContext = createContext<ForecastSelection | null>(null);
-
-/** Первый день горизонта — дата сохранённого прогноза, не конец Train. */
-export function scenarioDate(firstDay: string, days: number) {
-  const date = new Date(firstDay + 'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate() + days - 1);
-  return date.toISOString().slice(0, 10);
-}
 
 interface SavedSelection {
   key: string;
@@ -28,19 +27,23 @@ interface SavedSelection {
 /** Состояние живёт в Layout, а не в размонтируемых при переходе страницах. */
 export function useForecastState(report: Report | undefined): ForecastSelection | null {
   const [saved, setSaved] = useState<SavedSelection | null>(null);
-  const key = report ? report.run_id + ':' + report.target_date : null;
+  const dates = report ? reportDates(report) : null;
+  const key = report && dates ? [report.run_id, dates.cutoff, dates.forecastStart, dates.forecastEnd].join(':') : null;
   // При смене расчёта не переносим фильтры, горизонт или старый результат.
   if (saved && saved.key !== key) setSaved(null);
-  if (!report || key === null) return null;
-  const initial: ScenarioQuery = { days: 7, threshold: report.cost.threshold, group_by: 'product' };
+  if (!report || !dates || key === null) return null;
+  const initial: ScenarioQuery = { days: Math.min(7, dates.maxDays), threshold: report.cost.threshold, group_by: 'product' };
   const defaults: SavedSelection = { key, draft: initial, query: initial };
   const { draft, query } = saved?.key === key ? saved : defaults;
   const patch = (p: Partial<ScenarioQuery>) => setSaved(old => {
     const current = old?.key === key ? old : defaults;
-    return { ...current, draft: { ...current.draft, ...p } };
+    return { ...current, draft: { ...current.draft, ...p, days: clampHorizon(p.days ?? current.draft.days, dates.maxDays) } };
   });
-  const run = (q: ScenarioQuery) => setSaved({ key, draft: q, query: q });
-  return { initial, draft, query, patch, run, targetDate: scenarioDate(report.target_date, draft.days) };
+  const run = (q: ScenarioQuery) => {
+    const next = { ...q, days: clampHorizon(q.days, dates.maxDays) };
+    setSaved({ key, draft: next, query: next });
+  };
+  return { ...dates, initial, draft, query, patch, run, targetDate: scenarioDate(dates.forecastStart, draft.days) };
 }
 
 export function useForecastSelection() {

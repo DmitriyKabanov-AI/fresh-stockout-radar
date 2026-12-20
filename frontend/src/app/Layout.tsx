@@ -107,11 +107,11 @@ export function Layout() {
             )}
             {report && forecast && (
               <div className="asof">
-                <span title={'Факт обучения · до ' + formatFull(report.splits.train.end)}>
-                  Обучение до {formatDay(report.splits.train.end)}
+                <span title={'Обучение и калибровка · до ' + formatFull(forecast.cutoff)}>
+                  Обучение до {formatDay(forecast.cutoff)}
                 </span>
                 <br />
-                <span title={'Выбранная дата сценария · ' + formatFull(forecast.targetDate)}>
+                <span title={'Выбранная дата сценария · ' + formatFull(forecast.targetDate) + ' · максимум ' + formatFull(forecast.forecastEnd)}>
                   Прогноз на {formatDay(forecast.targetDate)}
                 </span>
               </div>

@@ -16,11 +16,10 @@ import Products from './Products';
 
 export default function Analytics() {
   const report = useReportData();
-  const { targetDate } = useForecastSelection();
+  const { targetDate, cutoff, forecastEnd } = useForecastSelection();
   const eda = useEda(report.run_id);
   const snapshot = usePredictions(report.run_id,{limit:10, sort:'oos_today', descending:true, observed_only:true});
   const [selectedStore, setSelectedStore] = useState<StoreSelection>();
-  const historicalCutoff = report.splits.train.end;
   const shot = !snapshot.isPlaceholderData && snapshot.data?.run_id === report.run_id ? snapshot.data : undefined;
   const { hash, search } = useLocation();
   useEffect(() => {
@@ -33,15 +32,15 @@ export default function Analytics() {
     <PageTitle title="Аналитика" action={<Link to="/forecast" className={buttonClass('primary')}>Построить прогноз <ArrowUpRight size={16}/></Link>}/>
     <div className="space-y-6">
       <div className="pill-row">
-        <span className="pill sky"><CalendarDays size={15}/>Факт обучения · до {formatFull(report.splits.train.end)}</span>
-        <span className="pill mint" title="Выбранная дата сценария на вкладке «Прогноз»"><CalendarDays size={15}/>Прогноз · {formatFull(targetDate)}</span>
+        <span className="pill sky" title="Последняя дата, доступная обучению и калибровке"><CalendarDays size={15}/>Факт обучения · до {formatFull(cutoff)}</span>
+        <span className="pill mint" title={'Выбранная дата сценария · максимум ' + formatFull(forecastEnd)}><CalendarDays size={15}/>Прогноз · {formatFull(targetDate)}</span>
       </div>
       <div className="section-links" role="group" aria-label="Разделы аналитики">
         {[['next-cycle','Состояние сети'],['positions','Все позиции'],['store-analytics','Магазины'],['product-analytics','Товары'],['history','История']].map(([id, label])=><a href={'#'+id} key={id}>{label}</a>)}
       </div>
       <section id="next-cycle" className="space-y-4">
         <div className="analysis-heading"><h2>Последние наблюдения и следующий цикл</h2><span className="pill">Вся сеть</span></div>
-        {report.holdout ? <p className="text-sm text-muted">Срез перед закрытым месяцем · {formatFull(report.asof)}. Обучение и калибровка завершены до теста.</p> : historicalCutoff !== report.asof && <p className="text-sm text-muted">Сводка на конец обучения ({formatFull(historicalCutoff)}) недоступна в API. Показан факт за {formatFull(report.asof)}.</p> }
+        {report.holdout ? <p className="text-sm text-muted">Срез перед закрытым месяцем · {formatFull(report.asof)}. Обучение и калибровка завершены до теста.</p> : null}
         <Stats items={[
           ['Факт дефицита',number(shot?.observed_stockouts),'Позиций из '+number(s.pairs)+' · '+formatFull(report.asof),PackageCheck,'rose'],
           ['Часы без товара',number(shot?.observed_hours),'В часы торговли · '+formatFull(report.asof),Clock3,'sky'],

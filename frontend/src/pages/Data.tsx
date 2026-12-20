@@ -1,3 +1,4 @@
+import { reportDates } from '../lib/reportDates';
 import { Boxes, CheckCheck, Clock3, Database, Store, Zap } from 'lucide-react';
 import { useEffect } from 'react';
 import { useEda } from '../api/client';
@@ -19,6 +20,7 @@ export default function Data() {
   }, [eda]);
   if (error) return <Message title="Данные расчёта не загрузились">{error.message}</Message>;
   if (!eda) return <PageSkeleton />;
+  const dates = reportDates(report);
   const s = eda.spark;
   const q = s.quality;
   const audit = q.split_audit;
@@ -50,7 +52,7 @@ export default function Data() {
         ) : (
           'Синтетические данные'
         )}{' '}
-        · {formatFull(s.date_min)} – {formatFull(s.date_max)}
+        · Обучение и калибровка: {formatFull(dates.trainingStart)} — {formatFull(dates.cutoff)}
       </PageTitle>
       <div className="space-y-5">
         <Stats
@@ -77,6 +79,7 @@ export default function Data() {
           title="Выборки по времени"
           note={report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
         >
+          <p className="text-xs text-muted mb-3">Весь исходный набор (включая закрытый Test): {formatFull(s.date_min)} — {formatFull(s.date_max)}. Прогноз: {formatFull(dates.forecastStart)} — {formatFull(dates.forecastEnd)}.</p>
           <SplitStrip report={report} />
           <SplitTimeline report={report} />
         </Panel>
