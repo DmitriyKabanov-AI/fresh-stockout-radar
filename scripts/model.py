@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 import uuid
 import warnings
@@ -362,7 +363,7 @@ class LogRegModel:
     def save(self, folder: Path) -> Path:
         import joblib
         path = folder / FILES["logreg"]
-        joblib.dump({"prep": self.prep, "model": self.m}, path)
+        joblib.dump({"prep": self.prep, "model": self.m, "center": self.center}, path)
         return path
 
 
@@ -441,6 +442,128 @@ def lost_by_hour(p, dist, expected_hours, profile):
     total = np.maximum(shape.sum(1, keepdims=True), 1e-9)
     empty = np.minimum(shape * (expected_hours[:, None] / total), 1)
     return profile * empty
+
+
+def restore_explainer(folder: Path, key: str):
+    """Восстанавливаем сохранённую модель без обучения и без чтения Test."""
+    instance = MODELS[key]()
+    if key == "catboost":
+        from catboost import CatBoostClassifier
+        instance.m = CatBoostClassifier(thread_count=cfg.THREADS)
+        instance.m.load_model(str(folder / FILES[key]))
+    elif key == "lightgbm":
+        from lightgbm import Booster
+        booster = Booster(model_file=str(folder / FILES[key]))
+        # Сохранён именно Booster, а не sklearn-обёртка.
+        from types import SimpleNamespace
+        instance.m = SimpleNamespace(booster_=booster)
+    elif key == "logreg":
+        import joblib
+        saved = joblib.load(folder / FILES[key])
+        if "center" not in saved:
+            # Старые артефакты не содержат среднего вектора Train.
+            return None
+        instance.prep, instance.m, instance.center = saved["prep"], saved["model"], saved["center"]
+    else:
+        from xgboost import XGBClassifier
+        instance.m = XGBClassifier(n_jobs=cfg.THREADS)
+        instance.m.load_model(str(folder / FILES[key]))
+    return instance
+
+
+def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=None, duration=None) -> Path:
+    """Срезы H=1…30: тот же p из month_forecasts и обученные вспомогательные модели.
+
+    Все X берутся из origin. Факт присоединяется по точному ID и дате только
+    после вывода прогнозов; отсутствующее наблюдение остаётся null.
+    """
+    import pyarrow.parquet as pq
+    from catboost import CatBoostClassifier, CatBoostRegressor
+
+    folder = cfg.ART / report["run_id"]
+    meta = cfg.read_json(folder / "model.json")
+    if meta["features"] != FEATURES or meta["target_window"] != cfg.TARGET_WINDOW:
+        raise ValueError("Конфигурация признаков или TARGET_WINDOW не совпадает с сохранённой моделью")
+    origin = date.fromisoformat(report["holdout"]["origin"])
+    days = int(report["holdout"]["days"])
+    if encoder is None:
+        encoder = Encoder.__new__(Encoder)
+        encoder.vocab = {k: np.asarray(v) for k, v in meta["vocabulary"].items()}
+    if classifier is None:
+        classifier = restore_explainer(folder, report["champion"])
+    if onset is None:
+        onset = OnsetModel()
+        onset.m = CatBoostClassifier(thread_count=cfg.THREADS)
+        onset.m.load_model(str(folder / "onset.cbm"))
+        onset.classes = np.asarray(onset.m.classes_, int).ravel()
+    if duration is None:
+        duration = CatBoostRegressor(thread_count=cfg.THREADS)
+        duration.load_model(str(folder / "duration.cbm"))
+    grid = forecast_grid(_scan(), origin, days)
+    probabilities = (pl.scan_parquet(folder / "month_forecasts.parquet")
+                     .filter(pl.col("model") == report["champion"])
+                     .select("plan_index", "store_id", "product_id", "target_date", "p"))
+    grid = grid.join(probabilities.collect(), on=["plan_index", "store_id", "product_id", "target_date"], how="left")
+    if grid["p"].null_count() or grid.height != report["holdout"]["planned"]:
+        raise ValueError("Матрица прогнозов не совпадает с исходным снимком")
+    facts = (_scan().filter(pl.col("dt").is_between(origin + timedelta(days=1), origin + timedelta(days=days)))
+             .select("store_id", "product_id", pl.col("dt").alias("target_date"),
+                     pl.col("sales_today").alias("observed_sales"), pl.col("oos_today").alias("observed_hours"))
+             .collect())
+    # Для прежней логистической модели сохраняем доступное точное объяснение H=1.
+    first_explanations = {}
+    if classifier is None:
+        from .api import load_predictions
+        first_explanations = {(r["store_id"], r["product_id"]): (r["factors"], r["factor_values"])
+                              for r in load_predictions(report)}
+    output = folder / "analytics_month.parquet"
+    temporary = output.with_suffix(".tmp")
+    writer = None
+    try:
+        for h in range(1, days + 1):
+            day = grid.filter(pl.col("horizon") == h).sort("plan_index")
+            prepared = day.to_pandas()
+            x = encoder(prepared)
+            p = prepared.p.to_numpy(float)
+            dist = onset.distribution(x)
+            slots = onset.median(dist)
+            hours = p * np.clip(duration.predict(x), 0, len(cfg.OPEN_HOURS))
+            demand = np.stack(prepared.profile.to_numpy()).astype(float)
+            lost = lost_by_hour(p, dist, hours, demand)
+            if classifier is not None:
+                values = classifier.contributions(x)
+                top = np.argsort(-np.abs(values), axis=1)[:, :6]
+                factors = [[FEATURES[j] for j in indices] for indices in top]
+                factor_values = [np.round(v[ix], 5).tolist() for v, ix in zip(values, top)]
+            else:
+                found = [first_explanations.get((r.store_id, r.product_id), ([], [])) if h == 1 else ([], [])
+                         for r in prepared.itertuples()]
+                factors, factor_values = map(list, zip(*found))
+            out = day.select("horizon", "target_date", "city_id", "store_id", "product_id",
+                             "first_category_id", "oos_rate28", "history_days").with_columns(
+                pl.Series("probability", p), pl.Series("onset_slot", slots),
+                pl.Series("onset_dist", np.round(dist, 5).tolist(), dtype=pl.List(pl.Float64)),
+                pl.Series("expected_hours", hours), pl.Series("lost_demand", lost.sum(1)),
+                pl.Series("demand_forecast", demand.sum(1)),
+                pl.Series("profile", np.round(demand, 5).tolist(), dtype=pl.List(pl.Float64)),
+                pl.Series("factors", factors, dtype=pl.List(pl.String)),
+                pl.Series("factor_values", factor_values, dtype=pl.List(pl.Float64)),
+            ).join(facts.filter(pl.col("target_date") == origin + timedelta(days=h)),
+                   on=["store_id", "product_id", "target_date"], how="left").rename(
+                       {"observed_sales": "sales_today", "observed_hours": "oos_today"})
+            arrow = out.to_arrow()
+            if writer is None:
+                writer = pq.ParquetWriter(temporary, arrow.schema, compression="zstd")
+            writer.write_table(arrow)
+            log.info("Аналитика: горизонт %s/%s", h, days)
+        writer.close()
+        writer = None
+        os.replace(temporary, output)
+    finally:
+        if writer is not None:
+            writer.close()
+        temporary.unlink(missing_ok=True)
+    return output
 
 
 # ── Расчёт ──────────────────────────────────────────────────────────────────
@@ -738,6 +861,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "categories": sorted(map(int, cur.first_category_id.unique())),
         "feature_names": FEATURE_NAMES, "stages": [*meta["stages"], *timer.rows],
     }
+    materialize_analytics(report, encoder=encode, classifier=model, onset=onset, duration=duration)
     atomic_json(cfg.ART / "report.json", report)
     return report
 

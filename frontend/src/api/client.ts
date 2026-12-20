@@ -1,5 +1,6 @@
+import { createContext, useContext } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
+import type { AnalyticsParams, AnalyticsSnapshot, Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -37,6 +38,20 @@ async function get<T>(path: string, params: object = {}): Promise<T> {
   return response.json();
 }
 
+// Only the Analytics subtree supplies this context; Forecast keeps its existing API contract.
+export const AnalyticsQueryContext = createContext<AnalyticsParams>({});
+export const useAnalyticsParams = () => useContext(AnalyticsQueryContext);
+export const useAnalytics = (runId: string, scope: AnalyticsParams) =>
+  useQuery({
+    queryKey: ['analytics', runId, scope],
+    queryFn: async () => {
+      const result = await get<AnalyticsSnapshot>('/analytics', scope);
+      if (result.run_id !== runId) throw new ApiError(409, 'Расчёт обновился. Обновите данные.');
+      return result;
+    },
+    enabled: !!runId,
+  });
+
 export const exportUrl = (q: PredictionQuery) => `/api/predictions.csv${search(q)}`;
 
 export const useReport = () =>
@@ -46,36 +61,44 @@ export const useReport = () =>
 export const useEda = (runId?: string) =>
   useQuery({ queryKey: ['eda', runId], queryFn: () => get<Eda>('/eda'), enabled: !!runId });
 
-export const usePredictions = (runId: string | undefined, q: PredictionQuery) =>
-  useQuery({
-    queryKey: ['predictions', runId, q],
-    queryFn: () => get<PredictionPage>('/predictions', q),
+export const usePredictions = (runId: string | undefined, q: PredictionQuery) => {
+  const params = { ...q, ...useAnalyticsParams() };
+  return useQuery({
+    queryKey: ['predictions', runId, params],
+    queryFn: () => get<PredictionPage>('/predictions', params),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
+};
 
-export const usePair = (runId: string | undefined, store?: number, product?: number) =>
-  useQuery({
-    queryKey: ['pair', runId, store, product],
-    queryFn: () => get<Pair>(`/pairs/${store}/${product}`),
+export const usePair = (runId: string | undefined, store?: number, product?: number) => {
+  const scope = useAnalyticsParams();
+  return useQuery({
+    queryKey: ['pair', runId, store, product, scope],
+    queryFn: () => get<Pair>(`/pairs/${store}/${product}`, scope),
     enabled: !!runId && store !== undefined && product !== undefined,
   });
+};
 
-export const useStores = (runId?: string, city?: number) =>
-  useQuery({
-    queryKey: ['stores', runId, city],
-    queryFn: () => get<GroupRow[]>('/stores', { city }),
+export const useStores = (runId?: string, city?: number) => {
+  const scope = useAnalyticsParams();
+  return useQuery({
+    queryKey: ['stores', runId, city, scope],
+    queryFn: () => get<GroupRow[]>('/stores', { city, ...scope }),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
+};
 
-export const useProducts = (runId?: string, category?: number) =>
-  useQuery({
-    queryKey: ['products', runId, category],
-    queryFn: () => get<GroupRow[]>('/products', { category }),
+export const useProducts = (runId?: string, category?: number) => {
+  const scope = useAnalyticsParams();
+  return useQuery({
+    queryKey: ['products', runId, category, scope],
+    queryFn: () => get<GroupRow[]>('/products', { category, ...scope }),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
+};
 
 export const useStatus = (enabled: boolean) =>
   useQuery({ queryKey: ['status'], queryFn: () => get<Status>('/status'), enabled, refetchInterval: 5000 });

@@ -73,7 +73,7 @@ export function Explorer({
         name,
         label,
         'Позиций',
-        'Факт дефицита (последний день)',
+        'Факт дефицита (' + report.asof + ')',
         'Предупреждения',
         'Средний риск',
         'Начало дефицита',
@@ -217,7 +217,7 @@ export function Explorer({
         {groups.data && !groups.error && (
           <Panel
             title={stores ? 'Прогноз по магазинам' : 'Прогноз по товарам'}
-            note="Факт относится к последнему дню данных, прогноз — к следующему циклу. Нажмите на название для детализации."
+            note={'Факт и прогноз за ' + formatDay(report.target_date) + '. Нажмите на название для детализации.'}
             action={
               <div className="rank-tools">
                 <label>

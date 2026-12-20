@@ -2,6 +2,7 @@
 import csv
 import io
 import threading
+from datetime import date, timedelta
 from collections import defaultdict
 from typing import Annotated, Literal
 
@@ -16,6 +17,9 @@ LIST_FIELDS = [c for c in storage.PREDICTION_COLS
                if c not in ("run_id", "onset_dist", "profile", "factors", "factor_values")]
 _cache: dict = {"run_id": None, "rows": []}
 _cache_lock = threading.Lock()
+_analytics_cache: dict = {"key": None, "rows": []}
+Horizon = Annotated[int | None, Query(ge=1, le=30)]
+Threshold = Annotated[float | None, Query(ge=0, le=1)]
 
 
 def load_report() -> dict:
@@ -51,6 +55,64 @@ def load_predictions(report: dict) -> list[dict]:
         return _cache["rows"]
 
 
+def analytics_date(report: dict, horizon: int) -> str:
+    holdout = report.get("holdout") or {}
+    if not 1 <= horizon <= holdout.get("days", 0):
+        raise HTTPException(422, "Дата вне закрытого периода прогноза")
+    return str(date.fromisoformat(holdout["origin"]) + timedelta(days=horizon))
+
+
+def dated_predictions(report: dict, horizon: int | None, threshold: float | None = None) -> list[dict]:
+    """Без horizon API сохраняет исходный контракт, в том числе фильтры сценария."""
+    if horizon is None:
+        return load_predictions(report)
+    target = analytics_date(report, horizon)
+    path = cfg.ART / report["run_id"] / "analytics_month.parquet"
+    if not path.is_file():
+        raise HTTPException(503, "Срезы месяца ещё не готовы. Выполните в engine: python -m scripts.engine analytics")
+    import polars as pl
+    with _cache_lock:
+        key = (report["run_id"], horizon, path.stat().st_mtime_ns)
+        if _analytics_cache["key"] != key:
+            rows = pl.scan_parquet(path).filter(pl.col("horizon") == horizon).drop("horizon").collect().to_dicts()
+            if len(rows) != report["summary"]["pairs"] or any(str(row["target_date"]) != target for row in rows):
+                raise HTTPException(503, "Срез не соответствует сохранённому расчёту")
+            for row in rows:
+                row["target_date"] = target
+            _analytics_cache.update(key=key, rows=rows)
+        cached = _analytics_cache["rows"]
+    t = report["cost"]["threshold"] if threshold is None else threshold
+    return [{**row, "alert": int(row["probability"] >= t)} for row in cached]
+
+
+def observed(rows: list[dict]) -> dict:
+    known = [row["oos_today"] for row in rows if row["oos_today"] is not None]
+    return {"observed_pairs": len(known),
+            "observed_stockouts": sum(v > 0 for v in known) if known or not rows else None,
+            "observed_hours": sum(known) if known or not rows else None}
+
+
+def analytics_summary(report: dict, horizon: int, threshold: float | None) -> dict:
+    rows = dated_predictions(report, horizon, threshold)
+    totals = {"pairs": len(rows), **{name: len({r[key] for r in rows})
+               for name, key in (("stores", "store_id"), ("products", "product_id"), ("cities", "city_id"))},
+              "alerts": sum(r["alert"] for r in rows),
+              **{name: sum(r[key] for r in rows) for name, key in (
+                    ("expected_stockouts", "probability"), ("expected_hours", "expected_hours"),
+                    ("lost_demand", "lost_demand"), ("demand", "demand_forecast"))}}
+    # CDF по часам для выбранного горизонта, а не для первого дня.
+    curve = [0.0] * len(report["day_curve"])
+    for row in rows:
+        cumul = 0.0
+        for i, v in enumerate(row["onset_dist"]):
+            cumul += v
+            curve[i] += row["probability"] * min(1.0, cumul)
+    return {"run_id": report["run_id"], "target_date": analytics_date(report, horizon),
+            "summary": totals, **observed(rows), "day_curve": [
+                {"slot": i, "label": point["label"], "pairs": v}
+                for i, (point, v) in enumerate(zip(report["day_curve"], curve))]}
+
+
 class Filters:
     def __init__(self, city: int | None = None, category: int | None = None,
                  store: int | None = None, product: int | None = None,
@@ -65,14 +127,14 @@ class Filters:
     def apply(self, rows: list[dict]) -> list[dict]:
         return [r for r in rows
                 if r["probability"] >= self.min_risk and (r["alert"] or not self.alerts_only)
-                and (not self.observed_only or r["oos_today"] > 0)
+                and (not self.observed_only or (r["oos_today"] or 0) > 0)
                 and (self.before_slot is None or r["onset_slot"] <= self.before_slot)
                 and all(r[k] == v for k, v in self.equal.items())]
 
 
 def ordered(rows: list[dict], sort: str, descending: bool) -> list[dict]:
     sign = -1 if descending else 1
-    return sorted(rows, key=lambda r: (sign * r[sort], -r["lost_demand"],
+    return sorted(rows, key=lambda r: (r[sort] is None, sign * (r[sort] or 0), -r["lost_demand"],
                                        r["store_id"], r["product_id"]))
 
 
@@ -87,7 +149,7 @@ def grouped(rows: list[dict], key: str) -> list[dict]:
             key: value, "city_id": items[0]["city_id"],
             "first_category_id": items[0]["first_category_id"],
             "pairs": len(items), "alerts": len(slots),
-            "observed_stockouts": sum(r["oos_today"] > 0 for r in items),
+            **observed(items),
             "mean_risk": sum(r["probability"] for r in items) / len(items),
             "expected_hours": sum(r["expected_hours"] for r in items),
             "lost_demand": sum(r["lost_demand"] for r in items),
@@ -138,14 +200,18 @@ def create_api() -> FastAPI:
     @app.get("/predictions")
     def predictions(r: Report, f: Annotated[Filters, Depends()], sort: Sort = "lost_demand",
                     descending: bool = True, limit: Annotated[int, Query(ge=1, le=200)] = 50,
-                    offset: Annotated[int, Query(ge=0)] = 0):
-        rows = ordered(f.apply(load_predictions(r)), sort, descending)
+                    offset: Annotated[int, Query(ge=0)] = 0,
+                    horizon: Horizon = None, threshold: Threshold = None):
+        rows = ordered(f.apply(dated_predictions(r, horizon, threshold)), sort, descending)
         return {"run_id": r["run_id"], "total": len(rows),
                 "alerts": sum(x["alert"] for x in rows),
-                "observed_stockouts": sum(x["oos_today"] > 0 for x in rows),
-                "observed_hours": sum(x["oos_today"] for x in rows),
+                **observed(rows),
                 "lost_demand": sum(x["lost_demand"] for x in rows),
                 "rows": [{k: x[k] for k in LIST_FIELDS} for x in rows[offset:offset + limit]]}
+
+    @app.get("/analytics")
+    def analytics(r: Report, horizon: Annotated[int, Query(ge=1, le=30)], threshold: Threshold = None):
+        return analytics_summary(r, horizon, threshold)
 
     @app.get("/scenario")
     def simulate(r: Report, f: Annotated[Filters, Depends()],
@@ -163,7 +229,7 @@ def create_api() -> FastAPI:
 
     @app.get("/predictions.csv")
     def export(r: Report, f: Annotated[Filters, Depends()], sort: Sort = "lost_demand",
-               descending: bool = True):
+               descending: bool = True, horizon: Horizon = None, threshold: Threshold = None):
         """Выгрузка для Excel: разделитель «;», дробная часть через запятую."""
         columns = {"target_date": "Дата", "city_id": "Город", "store_id": "Магазин",
                    "product_id": "Товар", "oos_today": "Факт часов дефицита", "probability": "Риск",
@@ -172,32 +238,35 @@ def create_api() -> FastAPI:
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";")
         writer.writerow(columns.values())
-        for x in ordered(f.apply(load_predictions(r)), sort, descending):
+        for x in ordered(f.apply(dated_predictions(r, horizon, threshold)), sort, descending):
             writer.writerow([
                 cfg.cycle_label(x[k]) if k == "onset_slot"
                 else f"{x[k]:.4f}".replace(".", ",") if isinstance(x[k], float) else x[k]
                 for k in columns])
-        name = f"stockout_{r['target_date']}.csv"
+        target = r["target_date"] if horizon is None else analytics_date(r, horizon)
+        name = f"stockout_{target}.csv"
         return Response("\ufeff" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.get("/pairs/{store}/{product}")
     def pair(r: Report, store: int, product: int,
-             days: Annotated[int, Query(ge=7, le=180)] = 42):
-        row = next((x for x in load_predictions(r)
+             days: Annotated[int, Query(ge=7, le=180)] = 42,
+             horizon: Horizon = None, threshold: Threshold = None):
+        row = next((x for x in dated_predictions(r, horizon, threshold)
                     if x["store_id"] == store and x["product_id"] == product), None)
         if row is None:
             raise HTTPException(404, "Для этой пары нет прогноза")
-        return {"prediction": row, "history": history(r, store, product, days)}
+        history_report = r if horizon is None else {**r, "asof": analytics_date(r, horizon)}
+        return {"prediction": row, "history": history(history_report, store, product, days)}
 
     @app.get("/stores")
-    def stores(r: Report, city: int | None = None):
-        rows = load_predictions(r)
+    def stores(r: Report, city: int | None = None, horizon: Horizon = None, threshold: Threshold = None):
+        rows = dated_predictions(r, horizon, threshold)
         return grouped([x for x in rows if city is None or x["city_id"] == city], "store_id")
 
     @app.get("/products")
-    def products(r: Report, category: int | None = None):
-        rows = load_predictions(r)
+    def products(r: Report, category: int | None = None, horizon: Horizon = None, threshold: Threshold = None):
+        rows = dated_predictions(r, horizon, threshold)
         return grouped([x for x in rows if category is None
                         or x["first_category_id"] == category], "product_id")
 

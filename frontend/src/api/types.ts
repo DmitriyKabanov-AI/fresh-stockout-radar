@@ -159,13 +159,13 @@ export interface PredictionRow {
   target_date: string; city_id: number; store_id: number; product_id: number;
   first_category_id: number; probability: number; alert: number; onset_slot: number;
   expected_hours: number; lost_demand: number; demand_forecast: number;
-  sales_today: number; oos_today: number; oos_rate28: number; history_days: number;
+  sales_today: number | null; oos_today: number | null; oos_rate28: number; history_days: number;
 }
 export interface PredictionFull extends PredictionRow {
   onset_dist: number[]; profile: number[]; factors: string[]; factor_values: number[];
 }
 export interface PredictionPage {
-  run_id: string; total: number; alerts: number; observed_stockouts?: number; observed_hours?: number; lost_demand: number; rows: PredictionRow[];
+  run_id: string; total: number; alerts: number; observed_pairs?: number; observed_stockouts?: number | null; observed_hours?: number | null; lost_demand: number; rows: PredictionRow[];
 }
 export interface Pair {
   prediction: PredictionFull;
@@ -173,13 +173,19 @@ export interface Pair {
 }
 export interface GroupRow {
   store_id?: number; product_id?: number; city_id: number; first_category_id: number;
-  pairs: number; alerts: number; observed_stockouts?: number; mean_risk: number; expected_hours: number;
+  pairs: number; alerts: number; observed_pairs?: number; observed_stockouts?: number | null; mean_risk: number; expected_hours: number;
   lost_demand: number; demand: number; median_onset: number | null;
 }
 export interface Status { downloaded: boolean; prepared: boolean; reported: boolean; job: string | null }
 
+export interface AnalyticsParams { horizon?: number; threshold?: number }
+export interface AnalyticsSnapshot {
+  run_id: string; target_date: string; summary: Report['summary']; day_curve: Report['day_curve'];
+  observed_pairs: number; observed_stockouts: number | null; observed_hours: number | null;
+}
+
 export type SortKey = 'lost_demand' | 'probability' | 'expected_hours' | 'demand_forecast' | 'onset_slot' | 'oos_today';
-export interface PredictionQuery {
+export interface PredictionQuery extends AnalyticsParams {
   city?: number; category?: number; store?: number; product?: number; min_risk?: number;
   alerts_only?: boolean; observed_only?: boolean; before_slot?: number; sort?: SortKey; descending?: boolean;
   limit?: number; offset?: number;

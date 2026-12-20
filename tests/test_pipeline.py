@@ -251,3 +251,38 @@ def test_optional_forest_and_spark(raw, report):
     assert by_key["random_forest"]["metrics"]["n"] == expanded["splits"]["test"]["rows"]
     assert (cfg.ART / expanded["run_id"] / "random_forest.ubj").stat().st_size > 0
     assert check["run_id"] == expanded["run_id"] and check["max_difference"] <= check["tolerance"]
+
+
+def test_dated_analytics(report, clean):
+    """Факт на выбранный день, ML от фиксированного origin, одна дата во всех API."""
+    from fastapi.testclient import TestClient
+    from scripts.api import create_api
+    http = TestClient(create_api())
+    for h in (1, 7, 30):
+        params = {"horizon": h, "threshold": 0.3}
+        snapshot = http.get("/analytics", params=params)
+        assert snapshot.status_code == 200
+        snap = snapshot.json()
+        scenario = http.get("/scenario", params={"days": h, "threshold": 0.3}).json()
+        assert snap["target_date"] == scenario["target_date"]
+        assert snap["summary"]["alerts"] == scenario["summary"]["alerts"]
+        assert snap["summary"]["expected_stockouts"] == pytest.approx(scenario["summary"]["expected"])
+        page = http.get("/predictions", params={**params, "limit": 200}).json()
+        assert page["observed_pairs"] == snap["observed_pairs"]
+        assert page["observed_stockouts"] == snap["observed_stockouts"]
+        assert page["observed_hours"] == snap["observed_hours"]
+        from datetime import date
+        for row in page["rows"]:
+            assert row["target_date"] == snap["target_date"]
+            fact = clean.get((row["store_id"], row["product_id"], date.fromisoformat(row["target_date"])))
+            assert row["oos_today"] == (sum(fact.hours_stock_status[6:22]) if fact is not None else None)
+        assert sum(row["lost_demand"] for row in page["rows"]) == pytest.approx(snap["summary"]["lost_demand"])
+        for path in ("/stores", "/products"):
+            groups = http.get(path, params=params).json()
+            assert sum(g["lost_demand"] for g in groups) == pytest.approx(snap["summary"]["lost_demand"])
+        row = page["rows"][0]
+        pair = http.get(f"/pairs/{row['store_id']}/{row['product_id']}", params=params).json()
+        assert pair["prediction"]["target_date"] == snap["target_date"]
+        assert pair["history"][-1]["date"] <= snap["target_date"]
+        assert snap["target_date"] in http.get("/predictions.csv", params=params).headers["Content-Disposition"]
+    assert http.get("/analytics?horizon=31").status_code == 422

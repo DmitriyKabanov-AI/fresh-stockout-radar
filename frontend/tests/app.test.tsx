@@ -74,7 +74,7 @@ it('переходит между разделами', async () => {
   for (const name of ['Аналитика','Прогноз','Данные по моделям','Обзор']) {
     await user.click(nav.getByRole('link', { name }));
     await waitFor(() => expect(nav.getByRole('link', { name })).toHaveAttribute('aria-current', 'page'));
-    expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name })).toBeVisible());
   }
 });
 
@@ -197,18 +197,17 @@ it('фактический дефицит фильтруется отдельн�
   const user = userEvent.setup();
   open('/analytics');
   await screen.findByRole('heading', {name:'Аналитика', level:1});
-  const filter = within(document.getElementById('positions')!).getByLabelText('Только фактический дефицит');
+  const filter = await screen.findByLabelText('Только фактический дефицит');
   await user.click(filter);
   expect(filter).toBeChecked();
   await waitFor(()=>expect(requests.some(x=>x.includes('observed_only=true') && x.includes('sort=oos_today'))).toBe(true));
 });
 
-it('обзор показывает обучение и закрытый прогноз раздельно, а также пять показателей', async () => {
+it('обзор показывает период обучения без отдельного блока прогноза, а также пять показателей', async () => {
   open('/');
   const period = (await screen.findByText('Период обучения и калибровки')).closest('.overview-period')!;
   expect(within(period as HTMLElement).getByText('7 октября 2024 — 11 июня 2025')).toBeVisible();
-  const forecast = document.querySelector('.overview-forecast-period')!;
-  expect(within(forecast as HTMLElement).getByText('12 июня 2025 — 11 июля 2025')).toBeVisible();
+  expect(document.querySelector('.overview-forecast-period')).toBeNull();
   expect(within(period as HTMLElement).queryByText(/Обучение \(Train\)/)).not.toBeInTheDocument();
 
   const stats = document.querySelector('.overview-stats .stats')!;
@@ -234,7 +233,7 @@ it('обзор использует границы отчёта и катего�
   open('/');
   expect(await screen.findByText('Период обучения и калибровки')).toBeVisible();
   expect(screen.getByText('7 октября 2024 — 11 июня 2025')).toBeVisible();
-  expect(screen.getByText('12 июня 2025 — 11 июля 2025')).toBeVisible();
+  expect(screen.queryByText('12 июня 2025 — 11 июля 2025')).not.toBeInTheDocument();
   expect(screen.queryByText(/Обучение \(Train\)/)).not.toBeInTheDocument();
   const category = screen.getByText('Категории').closest('.stat')!;
   expect(within(category as HTMLElement).getByText('5', { exact: true })).toBeVisible();
@@ -272,7 +271,8 @@ it('дата отсечения и выбранная дата прогноза 
   expect(await screen.findByText('Прогноз · 23 июня 2025')).toBeInTheDocument();
   expect(screen.getByText('Факт обучения · до 11 июня 2025')).toBeInTheDocument();
   expect(screen.queryByText(/Факт за 11 июня 2025 и предупреждения на 12 июня 2025/)).not.toBeInTheDocument();
-  expect(screen.getByText('Срез перед закрытым месяцем · 11 июня 2025. Обучение и калибровка завершены до теста.')).toBeInTheDocument();
+  expect(screen.queryByText(/Срез перед закрытым месяцем/)).not.toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Факт и прогноз на 23 июня 2025' })).toBeVisible();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
   expect(await screen.findByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
@@ -302,9 +302,9 @@ it('топ-10 фактических дефицитов отсортирован
   const store = storeButton.textContent!.match(/\d+/)![0];
   await user.click(storeButton);
   const drawer = await screen.findByRole('dialog',{name:'Карточка магазина '+store});
-  expect(await within(drawer).findByRole('heading',{name:'Факт за 11 июня 2025'})).toBeInTheDocument();
-  expect(within(drawer).getByRole('heading',{name:'Прогноз на 12 июня 2025'})).toBeInTheDocument();
-  expect(within(drawer).getByText('Позиций в выборке')).toBeInTheDocument();
+  expect(await within(drawer).findByRole('heading',{name:'Факт за 18 июня 2025'})).toBeInTheDocument();
+  expect(within(drawer).getByRole('heading',{name:'Прогноз на 18 июня 2025'})).toBeInTheDocument();
+  expect(within(drawer).getByText('Позиций с известным фактом')).toBeInTheDocument();
   expect(within(drawer).getByText('Позиций с дефицитом')).toBeInTheDocument();
   expect(within(drawer).getByRole('table',{name:'Товары магазина с дефицитом'})).toBeInTheDocument();
   expect(requests.some(r=>r.includes('store='+store+'&') && r.includes('limit=10') && !r.includes('observed_only=true'))).toBe(true);
@@ -316,16 +316,40 @@ it('топ-10 фактических дефицитов отсортирован
   expect(within(document.getElementById('positions')!).getByLabelText('Магазин, ID')).toHaveValue(store);
 });
 
-it('KPI не подменяют факт на дату Train и показывают дату фактической выборки и прогноза', async () => {
+it('KPI, таблицы и подписи используют фактические срезы выбранного горизонта', async () => {
+  const user = userEvent.setup();
   open('/analytics');
-  await screen.findByRole('table',{name:'Топ-10 позиций по длительности дефицита'});
-  const network = document.getElementById('next-cycle')!;
-  const stats = within(network.querySelector('.stats') as HTMLElement);
-  expect(stats.getByText(/Позиций из .* · 11 июня 2025/)).toBeVisible();
-  expect(stats.getByText('В часы торговли · 11 июня 2025')).toBeVisible();
-  expect(stats.getByText(/Риск от .* · 12 июня 2025/)).toBeVisible();
-  expect(stats.getByText(/12 июня 2025 · .* норм. ед./)).toBeVisible();
-  expect(within(network).getByText(/Срез перед закрытым месяцем/)).toBeVisible();
+  const nav = within(await screen.findByRole('navigation', { name: 'Разделы' }));
+  const readStats = async (date: string, horizon: number) => {
+    await screen.findByRole('heading', { name: 'Факт и прогноз на ' + date });
+    const network = document.getElementById('next-cycle')!;
+    const stats = within(network.querySelector('.stats') as HTMLElement);
+    expect(stats.getByText(new RegExp('Позиций из .* · ' + date))).toBeVisible();
+    expect(stats.getByText('В часы торговли · ' + date)).toBeVisible();
+    expect(stats.getByText(new RegExp('Риск от .* · ' + date))).toBeVisible();
+    expect(stats.getByText(new RegExp(date + ' · .* норм. ед.'))).toBeVisible();
+    expect(within(network).queryByText(/Срез перед закрытым месяцем/)).not.toBeInTheDocument();
+    const actual = await handle('/analytics', { horizon }) as import('../src/api/types').AnalyticsSnapshot;
+    const { number, percent } = await import('../src/lib/format');
+    const values = [...network.querySelectorAll('.stats .stat dd:first-of-type')].map(e=>e.textContent);
+    expect(values).toEqual([
+      number(actual.observed_stockouts), number(actual.observed_hours),
+      number(actual.summary.alerts), percent(actual.summary.lost_demand / actual.summary.demand, 1)
+    ]);
+    await screen.findByRole('table',{name:'Топ-10 позиций по длительности дефицита'});
+    await waitFor(()=>expect(requests.some(r=>r.includes('/products?') && r.includes('horizon='+horizon))).toBe(true));
+    return values;
+  };
+  const week = await readStats('18 июня 2025', 7);
+  await user.click(nav.getByRole('link',{name:'Прогноз'}));
+  await user.click(await screen.findByRole('button',{name:'Месяц'}));
+  await user.click(nav.getByRole('link',{name:'Аналитика'}));
+  const month = await readStats('11 июля 2025', 30);
+  expect(month).not.toEqual(week);
+  await user.click(nav.getByRole('link',{name:'Прогноз'}));
+  await user.click(await screen.findByRole('button',{name:'День'}));
+  await user.click(nav.getByRole('link',{name:'Аналитика'}));
+  expect(await readStats('12 июня 2025', 1)).not.toEqual(month);
 });
 
 it('закрытый месяц содержит 30 дней и факт для выбранной модели', async () => {
@@ -352,7 +376,7 @@ it('реальные границы из отчёта: 20 июня в шапке
   open('/');
   const period = (await screen.findByText('Период обучения и калибровки')).closest('.overview-period')!;
   expect(within(period as HTMLElement).getByText('5 июня 2023 — 20 июня 2025')).toBeVisible();
-  expect(screen.getByText('21 июня 2025 — 20 июля 2025')).toBeVisible();
+  expect(screen.queryByText('21 июня 2025 — 20 июля 2025')).not.toBeInTheDocument();
   const header = within(document.querySelector('.asof') as HTMLElement);
   expect(header.getByText('Обучение до 20 июня')).toBeVisible();
   expect(header.getByText('Прогноз на 27 июня')).toHaveAttribute('title', expect.stringContaining('максимум 20 июля 2025'));

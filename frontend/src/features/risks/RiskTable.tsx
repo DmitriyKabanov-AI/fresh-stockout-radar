@@ -81,7 +81,7 @@ export function RiskTable({
                   {categoryName(r.first_category_id, report.labels.categories)}
                 </small>
               </td>
-              <td role="cell" data-label="Факт · ч" title={"Часы без товара " + formatDay(report.asof)} className={r.oos_today > 0 ? "text-beet font-semibold" : ""}>{number(r.oos_today)}</td>
+              <td role="cell" data-label="Факт · ч" title={"Часы без товара " + formatDay(report.asof)} className={(r.oos_today ?? 0) > 0 ? "text-beet font-semibold" : ""}>{number(r.oos_today)}</td>
               <td role="cell" data-label="Риск">
                 <RiskTag value={r.probability} threshold={report.cost.threshold} />
               </td>

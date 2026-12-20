@@ -68,10 +68,6 @@ export default function Overview() {
               <span>Период обучения и калибровки</span>
               <strong>{dateRange(dates.trainingStart, dates.cutoff)}</strong>
             </div>
-            <div className="overview-forecast-period">
-              <span>Период прогноза · {dates.maxDays} дней</span>
-              <strong>{dateRange(dates.forecastStart, dates.forecastEnd)}</strong>
-            </div>
             <div><span>Набор данных</span><strong>{r.source === 'demo' ? 'Синтетические данные' : r.dataset}</strong></div>
             <div><span>Рабочая модель</span><strong>{champion?.name ?? r.champion}</strong></div>
             <div><span>Расчёт</span><code>{r.run_id.slice(0, 12)}</code></div>

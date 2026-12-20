@@ -85,7 +85,7 @@ export default function Risks() {
                 [
                   'Факт дефицита',
                   number(data.observed_stockouts),
-                  'На последний день данных',
+                  'За ' + formatDay(report.asof),
                   PackageCheck,
                   'mint',
                 ],

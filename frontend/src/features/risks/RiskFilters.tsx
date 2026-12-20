@@ -3,7 +3,7 @@ import { downloadCsv } from '../monitoring/ReportTools';
 import { useEffect, useState } from 'react';
 import type { Report, PredictionPage } from '../../api/types';
 import { Button, Field, buttonClass, ripple } from '../../components/ui';
-import { exportUrl } from '../../api/client';
+import { exportUrl, useAnalyticsParams } from '../../api/client';
 import type { PredictionQuery } from '../../api/types';
 import { categoryName, cityName, percent, slotTime } from '../../lib/format';
 
@@ -48,12 +48,13 @@ export function RiskFilters({
   onChange: (patch: Record<string, string | number | boolean | undefined>) => void;
   onReset: () => void;
 }) {
+  const scope = useAnalyticsParams();
   const [risk, setRisk] = useState(query.min_risk ?? 0);
   useEffect(() => setRisk(query.min_risk ?? 0), [query.min_risk]);
   const pick = (value: string) => (value === '' ? undefined : Number(value));
   async function exportMock() {
     const { handle } = await import('../../mocks/handlers');
-    const page = (await handle('/predictions', { ...query, offset: 0, limit: Infinity })) as PredictionPage;
+    const page = (await handle('/predictions', { ...query, ...scope, offset: 0, limit: Infinity })) as PredictionPage;
     downloadCsv('stockout_' + report.target_date, [
       [
         'Дата',
@@ -169,7 +170,7 @@ export function RiskFilters({
             </Button>
           ) : (
             <a
-              href={exportUrl({ ...query, limit: undefined, offset: undefined })}
+              href={exportUrl({ ...query, ...scope, limit: undefined, offset: undefined })}
               onPointerDown={ripple}
               className={buttonClass('primary')}
             >

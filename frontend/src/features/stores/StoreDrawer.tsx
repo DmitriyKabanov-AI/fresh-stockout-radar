@@ -17,7 +17,7 @@ export function StoreDrawer({ report, selected, onClose }: {
     store: selected?.store_id, sort: 'oos_today', descending: true, limit: 10,
   });
   const data = !query.isPlaceholderData && query.data?.run_id === report.run_id ? query.data : undefined;
-  const rows = data?.rows.filter(r => r.oos_today > 0) ?? [];
+  const rows = data?.rows.filter(r => (r.oos_today ?? 0) > 0) ?? [];
 
   return <Drawer open={!!selected} onClose={onClose} title={'Карточка магазина ' + selected?.store_id}>
     {selected && <>
@@ -36,7 +36,7 @@ export function StoreDrawer({ report, selected, onClose }: {
         <section>
           <h3 className="mb-3 text-xl">Факт за {formatFull(report.asof)}</h3>
           <Facts className="grid-cols-2 sm:grid-cols-3" items={[
-            ['Позиций в выборке', number(data.total)],
+            ['Позиций с известным фактом', number(data.observed_pairs ?? data.total)],
             ['Позиций с дефицитом', number(data.observed_stockouts)],
             ['Часов без товара', number(data.observed_hours)],
           ]}/>
@@ -57,7 +57,7 @@ export function StoreDrawer({ report, selected, onClose }: {
               <td className="text-beet font-semibold">{number(r.oos_today)} ч</td>
               <td><RiskTag value={r.probability} threshold={report.cost.threshold}/></td>
             </tr>)}</tbody>
-          </table> : <p className="text-sm text-muted">В последний день данных дефицита по выбранным позициям не было.</p>}
+          </table> : <p className="text-sm text-muted">{data.observed_pairs === 0 ? 'Факт за выбранную дату недоступен.' : 'За выбранную дату по позициям с известным фактом дефицита не было.'}</p>}
           <Link className={buttonClass('quiet') + ' mt-4'} to={'/analytics?store=' + selected.store_id + '&sort=oos_today#positions'} onClick={onClose}>
             Все позиции магазина <ArrowUpRight size={16}/>
           </Link>

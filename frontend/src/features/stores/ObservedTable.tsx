@@ -9,7 +9,7 @@ export function ObservedTable({ rows, report, onOpen }: {
   onOpen: (store: StoreSelection) => void;
 }) {
   // API сортирует весь срез до пагинации; максимум десять позиций с фактом дефицита.
-  const leaders = rows.filter(r => r.oos_today > 0).slice(0, 10);
+  const leaders = rows.filter(r => (r.oos_today ?? 0) > 0).slice(0, 10);
   return leaders.length ? <table className="observed-table ledger num" role="table" aria-label="Топ-10 позиций по длительности дефицита">
     <thead role="rowgroup">
       <tr role="row">
@@ -35,10 +35,10 @@ export function ObservedTable({ rows, report, onOpen }: {
         <td role="cell" data-label="Категория">{categoryName(r.first_category_id, report.labels.categories)}</td>
         <td role="cell" data-label="Без товара, ч">
           <div className="observed-hours"><strong>{number(r.oos_today)} ч</strong>
-            <span className="observed-hours-track" aria-hidden><i style={{width: Math.min(100, r.oos_today / 16 * 100) + '%'}}/></span>
+            <span className="observed-hours-track" aria-hidden><i style={{width: Math.min(100, (r.oos_today ?? 0) / 16 * 100) + '%'}}/></span>
           </div>
         </td>
       </tr>)}
     </tbody>
-  </table> : <p className="text-muted text-sm">За последний день данных дефицит не зафиксирован.</p>;
+  </table> : <p className="text-muted text-sm">За выбранную дату дефицит не зафиксирован.</p>;
 }

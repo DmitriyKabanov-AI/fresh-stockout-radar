@@ -25,7 +25,7 @@ export function RankList({
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col">{name}</th>
-          <th scope="col" title="Дефицит в последний день данных, в часы торговли">Факт дефицита</th><th scope="col">Предупреждения</th>
+          <th scope="col" title="Фактический дефицит в часы торговли выбранного дня">Факт дефицита</th><th scope="col">Предупреждения</th>
           <th scope="col">Средний риск</th>
           <th scope="col" title="Медиана времени начала среди предупреждений">
             Начало дефицита
@@ -44,7 +44,7 @@ export function RankList({
               </Link>
               <small>{detail(r)}</small>
             </td>
-            <td role="cell" data-label="Факт дефицита">{r.observed_stockouts == null ? "—" : number(r.observed_stockouts) + " из " + number(r.pairs)}</td>
+            <td role="cell" data-label="Факт дефицита">{r.observed_stockouts == null ? "—" : number(r.observed_stockouts) + " из " + number(r.observed_pairs ?? r.pairs)}</td>
             <td role="cell" data-label="Предупреждения">
               {number(r.alerts)} из {number(r.pairs)}
             </td>

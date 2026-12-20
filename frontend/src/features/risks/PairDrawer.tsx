@@ -3,7 +3,7 @@ import { usePair } from '../../api/client';
 import type { Pair, Report } from '../../api/types';
 import { Chart, axis } from '../../components/middle/Chart';
 import { Button, Drawer, Facts, Message, RiskTag, Skeleton } from '../../components/ui';
-import { categoryName, cityName, formatShort, number, percent, slotTime } from '../../lib/format';
+import { categoryName, cityName, formatFull, formatShort, number, percent, slotTime } from '../../lib/format';
 import type { ChartColors } from '../../lib/theme';
 
 const OPEN_HOURS = 16;
@@ -198,7 +198,7 @@ export function PairDrawer({
         <>
           <p className="mt-2 text-muted">
             {cityName(p.city_id, report.labels.cities)},{' '}
-            {categoryName(p.first_category_id, report.labels.categories).toLowerCase()}
+            {categoryName(p.first_category_id, report.labels.categories).toLowerCase()} · прогноз на {formatFull(p.target_date)}
           </p>
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <RiskTag value={p.probability} threshold={report.cost.threshold} />
@@ -217,14 +217,14 @@ export function PairDrawer({
                 `${percent(p.lost_demand / Math.max(p.demand_forecast, 1e-9))} прогноза`,
               ],
               ['Часов без товара', number(p.expected_hours, 1), 'из 16'],
-              ['Дней с дефицитом', percent(p.oos_rate28), 'за 28 дней'],
+              ['Дней с дефицитом', percent(p.oos_rate28), report.holdout ? '28 дней до ' + formatShort(report.holdout.origin) : 'за 28 дней'],
             ]}
           />
           <h3 className={block}>Когда полка опустеет</h3>
           <OnsetChart pair={data} />
           <h3 className={block}>Почему такой риск</h3>
           <div className="mt-3">
-            <Factors pair={data} names={report.feature_names} />
+            {p.factors.length ? <Factors pair={data} names={report.feature_names} /> : <p className="text-sm text-muted">В сохранённых артефактах нет вкладов признаков для этого горизонта.</p>}
           </div>
           <h3 className={block}>Спрос в течение дня</h3>
           <DemandChart pair={data} />
