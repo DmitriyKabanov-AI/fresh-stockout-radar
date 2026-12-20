@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+
+// В Docker первая загрузка аналитики читает несколько МБ фикстур и ленивые модули.
+// Ждём появления реальных элементов, не отключая и не ослабляя сами проверки.
+configure({ asyncUtilTimeout: 10_000 });
 
 afterEach(cleanup);
 vi.stubGlobal('scrollTo', vi.fn(() => Promise.resolve()));   // как в новых Chrome
