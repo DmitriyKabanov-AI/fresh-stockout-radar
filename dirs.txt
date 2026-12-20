@@ -8,7 +8,7 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\scripts
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\spark
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\spark-state
-C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\utils
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\tests
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\airflow\scripts
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\processed
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\raw
@@ -34,6 +34,7 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\ris
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\stores
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\mocks\fixtures
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts
-C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\c52a8451de5940888731648752d1d95d
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\notebooks
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts\c52a8451de5940888731648752d1d95d
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts\predictions
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\scripts\__pycache__

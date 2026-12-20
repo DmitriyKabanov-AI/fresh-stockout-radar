@@ -111,7 +111,7 @@ export function SplitTimeline({ report }: { report: Report }) {
   const parts = splitParts(report.splits);
   const day = 864e5;
   const from = Date.parse(parts[0].start);
-  const span = Math.max(day, Date.parse(parts[3].end) - from + day);
+  const span = Math.max(day, Date.parse(parts[parts.length - 1].end) - from + day);
   return (
     <div className="timeline num">
       {parts.map((p) => (

@@ -41,9 +41,9 @@ beforeEach(() => {
 it('ползунок времени меняет заголовок и список', async () => {
   open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
-  fireEvent.change(slider, { target: { value: '17' } });
-  expect(await screen.findByRole('heading', { level: 2, name: /К 23:00/ })).toBeInTheDocument();
-  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=17'))).toBe(true));
+  fireEvent.change(slider, { target: { value: '15' } });
+  expect(await screen.findByRole('heading', { level: 2, name: /К 21:00/ })).toBeInTheDocument();
+  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=15'))).toBe(true));
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
@@ -112,7 +112,7 @@ it('без расчёта показывает шаги и команду зап
   );
   open('/');
   expect(await screen.findByText('Осталось запустить расчёт')).toBeInTheDocument();
-  expect(screen.getByText(/scripts.cli all/)).toBeInTheDocument();
+  expect(screen.getByText(/scripts.engine all/)).toBeInTheDocument();
   expect(await screen.findByLabelText('готово')).toBeInTheDocument();
 });
 
@@ -131,7 +131,7 @@ it('переключатели, сравнение и распределение
   const families = within(await screen.findByRole('group', { name: 'Семейство моделей' }));
   const members = within(screen.getByRole('group', { name: 'Модель и время обучения' }));
   const table = within(screen.getByRole('table', { name: 'Сравнение всех моделей' }));
-  expect(screen.getByRole('img', { name: /Train .*Calibration .*Validation .*Test/ })).toBeVisible();
+  expect(screen.getByRole('img', { name: /Train .*Calibration .*Test/ })).toBeVisible();
   await user.click(families.getByRole('button', { name: 'Деревья' }));
   expect(members.getByRole('button', { name: /Random Forest/ })).toHaveAttribute('aria-pressed', 'true');
   await user.click(families.getByRole('button', { name: /Бустинг/ }));
@@ -178,12 +178,12 @@ it('меняет фильтр по категории с графика и от�
 it('интерактивный прогноз: горизонт, категория, порог и детализация', async () => {
   const user = userEvent.setup();
   open('/forecast');
-  expect(await screen.findByText('Статистический сценарий')).toBeVisible();
+  expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'День' }));
-  expect(await screen.findByText('ML · следующий цикл')).toBeVisible();
+  expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
   await user.selectOptions(screen.getByLabelText('Группировка'), 'category');
   await user.click(screen.getByRole('button', { name: 'Месяц' }));
-  expect(await screen.findByText('Статистический сценарий')).toBeVisible();
+  expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
   await waitFor(() => expect(requests.some(u=>u.includes('days=30') && u.includes('group_by=category'))).toBe(true));
   const table = within(await screen.findByRole('table',{name:'Рейтинг прогнозируемого дефицита'}));
   await user.click(table.getAllByRole('button')[0]);
@@ -231,7 +231,7 @@ it('обзор использует период выборок и катего�
   }));
   open('/');
   expect(await screen.findByText('Период выборок')).toBeVisible();
-  expect(screen.getByText('7 октября 2024 — 9 июля 2025')).toBeVisible();
+  expect(screen.getByText('7 октября 2024 — 11 июля 2025')).toBeVisible();
   expect(screen.queryByText(/Обучение \(Train\)/)).not.toBeInTheDocument();
   const category = screen.getByText('Категории').closest('.stat')!;
   expect(within(category as HTMLElement).getByText('5', { exact: true })).toBeVisible();
@@ -242,41 +242,41 @@ it('дата Train и выбранная дата прогноза синхро�
   const user = userEvent.setup();
   open('/analytics');
   const nav = within(await screen.findByRole('navigation', { name: 'Разделы' }));
-  expect(await screen.findByText('Факт обучения · до 13 апреля 2025')).toBeInTheDocument();
+  expect(await screen.findByText('Факт обучения · до 14 мая 2025')).toBeInTheDocument();
   const header = within(document.querySelector('.asof') as HTMLElement);
-  expect(screen.getByText('Прогноз · 18 июля 2025')).toBeInTheDocument();
+  expect(screen.getByText('Прогноз · 18 июня 2025')).toBeInTheDocument();
   expect(screen.queryByText(/магазинов · .*товаров/)).not.toBeInTheDocument();
-  expect(header.getByText('Обучение до 13 апреля')).toBeInTheDocument();
-  expect(header.getByText('Прогноз на 18 июля')).toBeInTheDocument();
+  expect(header.getByText('Обучение до 14 мая')).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 18 июня')).toBeInTheDocument();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
   await user.click(await screen.findByRole('button', {name:'Месяц'}));
-  expect(header.getByText('Прогноз на 10 августа')).toBeInTheDocument();
-  expect(await screen.findByRole('heading', {name:'10 августа 2025'})).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 11 июля')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', {name:'11 июля 2025'})).toBeInTheDocument();
 
   const slider = screen.getByRole('slider', {name:'Дней до прогноза'});
   fireEvent.change(slider,{target:{value:'12'}});
-  expect(header.getByText('Прогноз на 23 июля')).toBeInTheDocument();
-  expect(within(document.querySelector('.scenario-date') as HTMLElement).getByText('23 июля 2025')).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 23 июня')).toBeInTheDocument();
+  expect(within(document.querySelector('.scenario-date') as HTMLElement).getByText('23 июня 2025')).toBeInTheDocument();
   expect(screen.getByText('Настройки изменены. Рассчитайте сценарий.')).toBeInTheDocument();
   // Сохранённый результат не должен меняться до применения нового горизонта.
-  expect(screen.getByRole('heading', {name:'10 августа 2025'})).toBeInTheDocument();
+  expect(screen.getByRole('heading', {name:'11 июля 2025'})).toBeInTheDocument();
 
   await user.click(nav.getByRole('link', {name:'Аналитика'}));
-  expect(await screen.findByText('Прогноз · 23 июля 2025')).toBeInTheDocument();
-  expect(screen.getByText('Факт обучения · до 13 апреля 2025')).toBeInTheDocument();
-  expect(screen.queryByText(/Факт за 11 июля 2025 и предупреждения на 12 июля 2025/)).not.toBeInTheDocument();
-  expect(screen.getByText('Сводка на конец обучения (13 апреля 2025) недоступна в API. Показан факт за 11 июля 2025.')).toBeInTheDocument();
+  expect(await screen.findByText('Прогноз · 23 июня 2025')).toBeInTheDocument();
+  expect(screen.getByText('Факт обучения · до 14 мая 2025')).toBeInTheDocument();
+  expect(screen.queryByText(/Факт за 11 июня 2025 и предупреждения на 12 июня 2025/)).not.toBeInTheDocument();
+  expect(screen.getByText('Срез перед закрытым месяцем · 11 июня 2025. Обучение и калибровка завершены до теста.')).toBeInTheDocument();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
   expect(await screen.findByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
   await user.click(screen.getByRole('button', {name:'Рассчитать'}));
   await waitFor(()=>expect(requests.filter(url=>url.includes('/scenario')).some(url=>url.includes('days=12'))).toBe(true));
-  expect(await screen.findByRole('heading', {name:'23 июля 2025'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading', {name:'23 июня 2025'})).toBeInTheDocument();
   await user.click(screen.getByRole('button',{name:'День'}));
-  expect(header.getByText('Прогноз на 12 июля')).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 12 июня')).toBeInTheDocument();
   await user.click(screen.getByRole('button',{name:'Сбросить'}));
-  expect(header.getByText('Прогноз на 18 июля')).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 18 июня')).toBeInTheDocument();
 });
 
 it('топ-10 фактических дефицитов отсортирован и открывает карточку всего магазина', async () => {
@@ -296,8 +296,8 @@ it('топ-10 фактических дефицитов отсортирован
   const store = storeButton.textContent!.match(/\d+/)![0];
   await user.click(storeButton);
   const drawer = await screen.findByRole('dialog',{name:'Карточка магазина '+store});
-  expect(await within(drawer).findByRole('heading',{name:'Факт за 11 июля 2025'})).toBeInTheDocument();
-  expect(within(drawer).getByRole('heading',{name:'Прогноз на 12 июля 2025'})).toBeInTheDocument();
+  expect(await within(drawer).findByRole('heading',{name:'Факт за 11 июня 2025'})).toBeInTheDocument();
+  expect(within(drawer).getByRole('heading',{name:'Прогноз на 12 июня 2025'})).toBeInTheDocument();
   expect(within(drawer).getByText('Позиций в выборке')).toBeInTheDocument();
   expect(within(drawer).getByText('Позиций с дефицитом')).toBeInTheDocument();
   expect(within(drawer).getByRole('table',{name:'Товары магазина с дефицитом'})).toBeInTheDocument();
@@ -315,9 +315,17 @@ it('KPI не подменяют факт на дату Train и показыва
   await screen.findByRole('table',{name:'Топ-10 позиций по длительности дефицита'});
   const network = document.getElementById('next-cycle')!;
   const stats = within(network.querySelector('.stats') as HTMLElement);
-  expect(stats.getByText(/Позиций из .* · 11 июля 2025/)).toBeVisible();
-  expect(stats.getByText('В часы торговли · 11 июля 2025')).toBeVisible();
-  expect(stats.getByText(/Риск от .* · 12 июля 2025/)).toBeVisible();
-  expect(stats.getByText(/12 июля 2025 · .* норм. ед./)).toBeVisible();
-  expect(within(network).getByText(/Сводка на конец обучения \(13 апреля 2025\) недоступна в API/)).toBeVisible();
+  expect(stats.getByText(/Позиций из .* · 11 июня 2025/)).toBeVisible();
+  expect(stats.getByText('В часы торговли · 11 июня 2025')).toBeVisible();
+  expect(stats.getByText(/Риск от .* · 12 июня 2025/)).toBeVisible();
+  expect(stats.getByText(/12 июня 2025 · .* норм. ед./)).toBeVisible();
+  expect(within(network).getByText(/Срез перед закрытым месяцем/)).toBeVisible();
+});
+
+it('закрытый месяц содержит 30 дней и факт для выбранной модели', async () => {
+  open('/models');
+  const table = await screen.findByRole('table',{name:'Результаты закрытого месяца по дням'});
+  expect(within(table).getAllByRole('row')).toHaveLength(31);
+  expect(within(table).getByRole('columnheader',{name:'Факт'})).toBeVisible();
+  expect(screen.getAllByText('Дата отсечения')[0]).toBeVisible();
 });

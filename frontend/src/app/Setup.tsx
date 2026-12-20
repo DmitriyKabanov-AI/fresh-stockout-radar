@@ -22,7 +22,7 @@ export function Setup({ error, onRetry }: { error: Error; onRetry: () => void })
         {status?.job === 'running' && <p className="mt-4 font-medium text-leaf">Обучение идёт. Страница обновится сама.</p>}
         {status?.job === 'failed' && <p className="mt-4 font-medium text-beet">Последнее обучение не завершилось. Журнал лежит в models/artifacts/jobs.</p>}
         <p className="mt-6 text-sm text-muted">На сервере, в папке проекта:</p>
-        <pre className="mt-1 overflow-x-auto rounded-md bg-sunken p-3 text-sm"><code>docker compose exec notebook python -m scripts.cli all</code></pre>
+        <pre className="mt-1 overflow-x-auto rounded-md bg-sunken p-3 text-sm"><code>docker compose exec notebook python -m scripts.engine all</code></pre>
         {links?.jupyter && <p className="mt-4"><a href={links.jupyter} target="_blank" rel="noreferrer" className={buttonClass()}>Или пройти по ноутбукам</a></p>}
       </div>
     </>

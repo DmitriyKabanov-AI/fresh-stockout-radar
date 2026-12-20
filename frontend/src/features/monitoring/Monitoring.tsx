@@ -23,7 +23,7 @@ export function TrendChart({ report }: { report: Report }) {
 const PSI = { ok: 'стабильно', warn: 'заметный сдвиг', bad: 'сильный сдвиг' };
 const psiState = (v: number) => (v < 0.1 ? 'ok' : v < 0.25 ? 'warn' : 'bad');
 
-/** PSI последнего дня теста относительно обучающей выборки. */
+/** PSI снимка до теста относительно обучающей выборки. */
 export function DriftTable({ report }: { report: Report }) {
   const features = Object.keys(report.drift[0] ?? {}).filter((k) => k !== 'date');
   const last = report.drift[report.drift.length - 1];
@@ -31,7 +31,7 @@ export function DriftTable({ report }: { report: Report }) {
   const color = { ok: 'text-leaf', warn: 'text-ink', bad: 'text-beet' };
   return (
     <div className="overflow-x-auto"><table className="w-full min-w-[520px] text-sm">
-      <thead><tr className="border-b border-line"><th className="th pl-0">Признак</th><th className="th text-right">Последний день</th><th className="th text-right">Максимум</th><th className="th">Состояние</th></tr></thead>
+      <thead><tr className="border-b border-line"><th className="th pl-0">Признак</th><th className="th text-right">Дата отсечения</th><th className="th text-right">Максимум</th><th className="th">Состояние</th></tr></thead>
       <tbody>{features.map((f) => {
         const series = report.drift.map((d) => d[f]).filter((v): v is number => typeof v === 'number');
         const now = typeof last[f] === 'number' ? (last[f] as number) : null;

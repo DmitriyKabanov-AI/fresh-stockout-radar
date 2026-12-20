@@ -41,7 +41,7 @@ export default function Analytics() {
       </div>
       <section id="next-cycle" className="space-y-4">
         <div className="analysis-heading"><h2>Последние наблюдения и следующий цикл</h2><span className="pill">Вся сеть</span></div>
-        {historicalCutoff !== report.asof && <p className="text-sm text-muted">Сводка на конец обучения ({formatFull(historicalCutoff)}) недоступна в API. Показан факт за {formatFull(report.asof)}.</p>}
+        {report.holdout ? <p className="text-sm text-muted">Срез перед закрытым месяцем · {formatFull(report.asof)}. Обучение и калибровка завершены до теста.</p> : historicalCutoff !== report.asof && <p className="text-sm text-muted">Сводка на конец обучения ({formatFull(historicalCutoff)}) недоступна в API. Показан факт за {formatFull(report.asof)}.</p> }
         <Stats items={[
           ['Факт дефицита',number(shot?.observed_stockouts),'Позиций из '+number(s.pairs)+' · '+formatFull(report.asof),PackageCheck,'rose'],
           ['Часы без товара',number(shot?.observed_hours),'В часы торговли · '+formatFull(report.asof),Clock3,'sky'],

@@ -22,7 +22,7 @@ x-env: &env
   CH_PASSWORD: ${CH_PASSWORD:?Задайте CH_PASSWORD в .env}
   CH_DATABASE: radar_lt
   DATASET_REVISION: ${DATASET_REVISION:-8a9543bee53de0e2edc90881c2bbd2bfb711cc51}
-  TARGET_WINDOW: ${TARGET_WINDOW:-cycle}
+  TARGET_WINDOW: ${TARGET_WINDOW:-open}
   COST_FP: ${COST_FP:-1}
   COST_FN: ${COST_FN:-5}
   TRAIN_CAP: ${TRAIN_CAP:-1000000}
@@ -30,7 +30,6 @@ x-env: &env
   INCLUDE_RANDOM_FOREST: ${INCLUDE_RANDOM_FOREST:-0}
   ML_ITERATIONS: ${ML_ITERATIONS:-350}
   ML_THREADS: ${ML_THREADS:-6}
-  HOLDOUT_DAYS: ${HOLDOUT_DAYS:-28}
   BACKTEST_FOLDS: ${BACKTEST_FOLDS:-3}
 
 services:
@@ -63,7 +62,7 @@ services:
   db-init:
     <<: *runtime
     environment: *env
-    command: ["python", "-m", "scripts.cli", "init-db"]
+    command: ["python", "-m", "scripts.engine", "init-db"]
     restart: "no"
     mem_limit: 256m
     depends_on:

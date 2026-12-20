@@ -1,0 +1,47 @@
+import { useCallback } from 'react';
+import { Panel, Facts } from '../../components/ui';
+import { Chart, axis } from '../../components/middle/Chart';
+import type { Holdout, ModelRow } from '../../api/types';
+import type { ChartColors } from '../../lib/theme';
+import { formatFull, formatShort, number, percent } from '../../lib/format';
+import { CsvButton } from './ReportTools';
+
+export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: ModelRow }) {
+  const rows = holdout.daily_by_model[active.key] ?? [];
+  const option = useCallback((c: ChartColors) => ({
+    grid: {left: 10, right: 12, top: 38, bottom: 8, containLabel: true},
+    legend: {top: 0, left: 0, textStyle: {color:c.muted}},
+    xAxis: axis(c,{type:'category',data:rows.map(r=>formatShort(r.date)),splitLine:{show:false}}),
+    yAxis: axis(c,{type:'value',min:0}),
+    tooltip: {trigger:'axis',valueFormatter:(v:number)=>number(v,1)},
+    series:[
+      {type:'line',name:'Ожидание ML / правила',data:rows.map(r=>r.matched_expected),symbol:'none',lineStyle:{width:3,color:c.series[0]},itemStyle:{color:c.series[0]}},
+      {type:'line',name:'Факт',data:rows.map(r=>r.actual),symbol:'circle',symbolSize:4,lineStyle:{width:2,color:c.series[3]},itemStyle:{color:c.series[3]}},
+    ],
+  }),[rows]);
+  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)}
+    action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
+      ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
+      ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),
+    ]}/>}>
+    <Facts className="grid-cols-2 lg:grid-cols-4" items={[
+      ['Дата отсечения',formatFull(holdout.origin)],
+      ['Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
+      ['Прогнозов',number(holdout.planned)],
+      ['С известным фактом',number(holdout.evaluated),holdout.planned?percent(holdout.evaluated/holdout.planned,1):'—'],
+    ]}/>
+    <div className="mt-4"><Chart option={option} label="Закрытый месяц: прогноз и фактический дефицит" height={285}/></div>
+    <p className="text-xs text-muted my-3">Сравнение на одинаковых парах «магазин и товар». Неизвестный факт исключён из метрик, но не из прогноза. Рабочая модель выбрана до просмотра Test; звезда отмечает результат на Test, не заменяя рабочую модель.</p>
+    <div className="max-h-[440px] overflow-auto"><table className="w-full min-w-[790px] text-sm num" aria-label="Результаты закрытого месяца по дням">
+      <thead className="sticky top-0 bg-surface"><tr>{['Дата','День','С фактом / всего','Прогноз*','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'].map((h,i)=><th key={h} className={'th border-b border-line '+(i?'text-right':'text-left')}>{h}</th>)}</tr></thead>
+      <tbody>{rows.map(r=><tr key={r.date} className="border-b border-line/60 hover:bg-sunken">
+        <td className="td whitespace-nowrap">{formatShort(r.date)}</td><td className="td text-right">{r.horizon}</td>
+        <td className="td text-right whitespace-nowrap">{number(r.n)} / {number(r.forecasts)}</td>
+        <td className="td text-right">{number(r.matched_expected,1)}</td><td className="td text-right font-semibold">{number(r.actual)}</td>
+        <td className="td text-right">{percent(r.accuracy,1)}</td>{[r.tp,r.fp,r.fn,r.tn].map((n,i)=><td key={i} className="td text-right">{number(n)}</td>)}
+        <td className="td text-right">{number(r.cost_per_1000,1)}</td>
+      </tr>)}</tbody>
+    </table></div>
+    <p className="mt-3 text-xs text-muted">* Сумма вероятностей только на позициях с известным фактом. Калибровка: {formatShort(holdout.calibration_parts.fit.start)}–{formatShort(holdout.calibration_parts.fit.end)}; выбор рабочей модели: {formatShort(holdout.calibration_parts.selection.start)}–{formatShort(holdout.calibration_parts.selection.end)}.</p>
+  </Panel>;
+}

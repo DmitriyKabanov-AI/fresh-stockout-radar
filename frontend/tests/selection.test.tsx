@@ -7,7 +7,9 @@ import { distribution, familyOf, leaders, splitParts } from '../src/features/mon
 import raw from '../src/mocks/fixtures/report.json';
 
 const report = raw as unknown as Report;
-const [cat, linear, boost] = report.models;
+const cat = report.models.find(m=>m.key==='catboost')!;
+const linear = report.models.find(m=>m.key==='logreg')!;
+const boost = report.models.find(m=>m.key==='lightgbm')!;
 
 it('считает прогнозные классы по матрице ошибок, включая крайние значения и округление', () => {
   const metrics = { ...cat.metrics, tp: 1, fp: 2, tn: 4, fn: 1 };
@@ -21,9 +23,9 @@ it('считает прогнозные классы по матрице оши�
 it('учитывает калибровку и использованную часть выборки, а не все доступные строки', () => {
   const splits = { ...report.splits, train: { ...report.splits.train, rows: 1 } };
   const parts = splitParts(splits);
-  expect(parts.map((p) => p.key)).toEqual(['train', 'calibration', 'validation', 'test']);
+  expect(parts.map((p) => p.key)).toEqual(['train', 'calibration', 'test']);
   expect(parts[0].share).toBeCloseTo(
-    1 / (1 + splits.test.rows + splits.calibration.rows + splits.validation.rows),
+    1 / (1 + splits.test.rows + splits.calibration.rows),
     10,
   );
   expect(parts.reduce((v, p) => v + p.share, 0)).toBeCloseTo(1, 10);
@@ -34,7 +36,7 @@ it('отмечает все точные минимумы на тесте, не 
     ...report.models[i],
     metrics: { ...report.models[i].metrics, cost_per_1000: x },
   });
-  const models = [cost(0, 0.12341), cost(1, 0.1234), cost(2, 0.1234), cost(5, 0.01)];
+  const models = [cost(report.models.indexOf(cat), 0.12341), cost(report.models.indexOf(linear), 0.1234), cost(report.models.indexOf(boost), 0.1234), cost(5, 0.01)];
   expect([...leaders(models)]).toEqual([linear.key, boost.key]);
   const changed = { ...report, models };
   const { container } = render(

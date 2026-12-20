@@ -48,13 +48,10 @@ export const splitNames = [
 ] as const;
 
 export function splitParts(splits: Report['splits']) {
-  const total = splitNames.reduce((sum, [key]) => sum + splits[key].rows, 0);
-  return splitNames.map(([key, name, label, color]) => ({
-    ...splits[key],
-    key,
-    name,
-    label,
-    color,
-    share: total ? splits[key].rows / total : 0,
-  }));
+  const available = splitNames.flatMap(([key, name, label, color]) => {
+    const split = splits[key];
+    return split ? [{ ...split, key, name, label, color }] : [];
+  });
+  const total = available.reduce((sum, p) => sum + p.rows, 0);
+  return available.map(p => ({ ...p, share: total ? p.rows / total : 0 }));
 }

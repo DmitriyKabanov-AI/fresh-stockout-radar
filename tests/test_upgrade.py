@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.upgrade import LEGACY_RUN, archive_old_code, migrate_run
+from scripts.storage import LEGACY_RUN, archive_old_code, migrate_run
 
 
 def test_move_idempotent_and_reversible(tmp_path: Path):
@@ -25,8 +25,8 @@ def test_move_idempotent_and_reversible(tmp_path: Path):
 
 def test_upgrade_only_archives_old_code(tmp_path: Path):
     root = tmp_path / "radar"
-    moved = ["frontend/src/App.jsx", "utils/repair_frontend_legacy.py", "scripts/old.ps1"]
-    kept = [".env", "data/raw/input.parquet", "frontend/src/app/App.tsx", "scripts/worker.py"]
+    moved = ["frontend/src/App.jsx", "utils/repair_frontend_legacy.py", "scripts/old.ps1", "scripts/worker.py"]
+    kept = [".env", "data/raw/input.parquet", "frontend/src/app/App.tsx", "scripts/engine.py"]
     for name in moved + kept:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)

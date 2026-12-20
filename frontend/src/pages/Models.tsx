@@ -1,4 +1,5 @@
 import Data from './Data';
+import { HoldoutPanel } from '../features/monitoring/HoldoutPanel';
 import { useState } from 'react';
 import { useEda } from '../api/client';
 import { leaders } from '../features/monitoring/selection';
@@ -24,7 +25,7 @@ export default function Models() {
   const champion = report.models.find((m) => m.key === report.champion) ?? report.models[0];
   const best = leaders(report.models);
   const active =
-    report.models.find((m) => m.key === choice) ?? report.models.find((m) => best.has(m.key)) ?? champion;
+    report.models.find((m) => m.key === choice) ?? (report.holdout ? champion : report.models.find((m) => best.has(m.key)) ?? champion);
   const selected = active.key;
   const { test } = report.splits;
   const { onset, duration, demand } = report;
@@ -33,7 +34,7 @@ export default function Models() {
       <PageTitle
         title="Данные по моделям"
         action={
-          <span className="pill mint" title="Минимальная цена ошибок на валидации">
+          <span className="pill mint" title="Минимальная цена ошибок на независимой части калибровки">
             В работе · {champion.name}
           </span>
         }
@@ -49,6 +50,7 @@ export default function Models() {
           validRows={eda?.spark.quality.rows_valid}
         />
         <ModelTable report={report} selected={selected} onSelect={setChoice} />
+        {report.holdout && <HoldoutPanel holdout={report.holdout} active={active}/>}
         <div className="grid gap-6 xl:grid-cols-2">
           <Panel
             title={active.curves ? 'Ранжирование и калибровка' : 'Матрица ошибок'}
@@ -77,9 +79,9 @@ export default function Models() {
           <Panel title="Цена ошибки и порог" note={'Рабочая модель · ' + champion.name}>
             <CostTuner report={report} />
           </Panel>
-          <Panel title="Прогноз и факт по дням" note={champion.name + ' · доля позиций с дефицитом на тесте'}>
+          {!report.holdout && <Panel title="Прогноз и факт по дням" note={champion.name + ' · доля позиций с дефицитом на тесте'}>
             <TrendChart report={report} />
-          </Panel>
+          </Panel>}
           <Panel
             title="Что влияет на прогноз"
             note={champion.name + ' · средний вклад признака в логит риска'}
@@ -128,14 +130,16 @@ export default function Models() {
         <Panel title="Качество по городам" note="Сначала города с самой высокой ценой ошибок.">
           <SegmentTable report={report} />
         </Panel>
-        <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
+        {report.holdout ? <Panel title="Расчёт горизонтов 1–30 дней" note="Единая ML-модель с признаком горизонта">
+          <p className="text-sm text-muted">Каждый день закрытого месяца прогнозируется напрямую по данным до даты отсечения и календарю целевой даты. Фактические продажи и остатки теста не подаются в модель; с ними сравниваются уже рассчитанные вероятности. Порог и рабочая модель зафиксированы до Test. Новые товары вне исходного снимка не входят в прогноз.</p>
+        </Panel> : <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
           <div className="grid gap-4 md:grid-cols-2 text-sm text-muted">
             <div><b className="text-ink">Первый день</b><p>p₁ — сохранённая калиброванная вероятность рабочей модели.</p></div>
             <div><b className="text-ink">Следующие дни</b><p>Частота по дням недели за 56 завершённых дней. Сглаживание к средней частоте пары с весом 4 наблюдения. Требуется минимум 7 наблюдений.</p></div>
             <div><b className="text-ink">Формула</b><p className="num">q = (k + 4 · μ) / (n + 4)</p><p className="num">p(h) = p₁ / h + (1 − 1/h) · q</p><p>n — наблюдения этого дня недели, k — случаи дефицита, μ — средняя частота пары, h — номер дня.</p></div>
             <div><b className="text-ink">Проверка качества</b><p>Сценарий использует только метки, известные на дату отчёта. Отдельные метрики качества на горизонтах 7 и 30 дней отсутствуют. Прогнозы не учитывают новые акции или поставки.</p></div>
           </div>
-        </Panel>
+        </Panel>}
         <section id="training-data" className="pt-2"><Data /></section>
       </div>
     </>

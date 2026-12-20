@@ -60,7 +60,23 @@ export interface Split {
 export interface ErrorScore { mae: number; rmse: number; bias: number; wape: number | null; n: number }
 export interface OnsetScore { mae: number; within_1h: number; n: number; label?: string }
 
+export interface HoldoutDay {
+  date: string; horizon: number; forecasts: number; n: number; expected: number;
+  matched_expected: number | null; actual: number | null; alerts: number;
+  accuracy: number | null; cost_per_1000: number | null; tp: number; fp: number; fn: number; tn: number;
+}
+export interface Holdout {
+  origin: string; first: string; last: string; latest_observed: string;
+  days: number; method: string; planned: number; evaluated: number; pairs_at_origin: number;
+  calibration_parts: { fit: Split; selection: Split };
+  daily_by_model: Record<string, HoldoutDay[]>;
+}
+export interface Comparison {
+  evaluated?: number; actual?: number | null; matched_expected?: number | null;
+  correct?: number; tp?: number; fp?: number; fn?: number; tn?: number;
+}
 export interface Report {
+  holdout?: Holdout;
   run_id: string;
   source: 'real' | 'demo';
   dataset: string;
@@ -74,7 +90,7 @@ export interface Report {
     expected_stockouts: number; expected_hours: number; lost_demand: number; demand: number;
   };
   day_curve: { slot: number; label: string; pairs: number }[];
-  splits: Record<'train' | 'calibration' | 'validation' | 'test', Split>;
+  splits: Record<'train' | 'calibration' | 'test', Split> & { validation?: Split };
   models: ModelRow[];
   champion: string;
   threshold_sweep: { threshold: number; tn: number; fp: number; fn: number; tp: number }[];
@@ -186,19 +202,19 @@ export interface ScenarioResult {
   threshold: number;
   group_by: ScenarioGroup;
   target_date: string;
-  method: 'ml' | 'weekday_scenario';
+  method: 'ml' | 'weekday_scenario' | 'direct_ml';
   lookback: number;
   min_history: number;
-  summary: {
+  summary: Comparison & {
     total: number;
     pairs: number;
     expected: number;
     alerts: number;
     expected_pair_days: number;
   };
-  daily: { date: string; expected: number; alerts: number }[];
-  groups: {
+  daily: (Comparison & { date: string; expected: number; alerts: number })[];
+  groups: (Comparison & {
     id: number; total: number; pairs: number; expected: number; alerts: number;
     expected_pair_days: number; mean_risk: number | null;
-  }[];
+  })[];
 }

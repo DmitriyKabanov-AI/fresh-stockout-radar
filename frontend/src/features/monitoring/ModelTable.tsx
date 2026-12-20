@@ -61,7 +61,7 @@ function ModelName({
           </b>
           <small>
             {row.champion
-              ? 'Выбор на валидации'
+              ? 'Выбор до Test'
               : !trained
                 ? 'Базовое правило'
                 : row.key === 'random_forest'

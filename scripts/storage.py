@@ -1,18 +1,136 @@
-"""Файлы, загрузка датасета, справочники и ClickHouse."""
+"""Конфигурация, данные и ClickHouse, хранение артефактов, сводки прогнозов и миграция."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import csv
-import fcntl
 import json
 import logging
-import os
 import re
 import tempfile
 import time
 from contextlib import contextmanager
-from pathlib import Path
+import sys
+from datetime import date, timedelta
+import shutil
 
-from . import config as cfg
+
+# ── Пути ────────────────────────────────────────────────────────────────────
+ROOT = Path(os.getenv("PROJECT_ROOT", Path(__file__).resolve().parents[1]))
+DATA = ROOT / "data"
+RAW = DATA / "raw"
+PROCESSED = DATA / "processed"
+REFERENCE = DATA / "reference"
+MODELS = ROOT / "models"
+ART = MODELS / "artifacts"
+SPARK_STATE = ROOT / "spark-state"
+LOCK_FILE = ART / ".pipeline.lock"
+
+# ── Датасет ─────────────────────────────────────────────────────────────────
+DATASET_REPO = "Dingdong-Inc/FreshRetailNet-LT"
+DATASET_REVISION = os.getenv(
+    "DATASET_REVISION", "8a9543bee53de0e2edc90881c2bbd2bfb711cc51"
+)
+DATASET_URL = f"https://huggingface.co/datasets/{DATASET_REPO}"
+# Объём из карточки датасета. Расхождение останавливает расчёт.
+EXPECTED_ROWS = {"train": 7_869_549, "eval": 70_000}
+MAX_INVALID_SHARE = float(os.getenv("MAX_INVALID_SHARE", "0.01"))
+
+# ── Отчёт ───────────────────────────────────────────────────────────────────
+# Версия 1 — отчёты по FreshRetailNet-50K; новый интерфейс их не читает.
+SCHEMA_VERSION = 3
+
+# ── Сутки и цикл пополнения ─────────────────────────────────────────────────
+OPEN_HOUR, CLOSE_HOUR = 6, 22          # часы торговли [6, 22)
+REPLENISH_HOUR = 6                     # плановая поставка
+OPEN_HOURS = list(range(OPEN_HOUR, CLOSE_HOUR))
+CYCLE_HOURS = [(REPLENISH_HOUR + i) % 24 for i in range(24)]  # 6…23, 0…5
+# cycle: от поставки в 6:00 до следующей поставки в 6:00.
+# open:  только часы торговли 6:00–22:00.
+TARGET_WINDOW = os.getenv("TARGET_WINDOW", "open").strip().lower()
+if TARGET_WINDOW not in ("cycle", "open"):
+    raise ValueError("TARGET_WINDOW должен быть cycle или open")
+ONSET_SLOTS = 24 if TARGET_WINDOW == "cycle" else len(OPEN_HOURS)
+
+# ── Обучение ────────────────────────────────────────────────────────────────
+SEED = 42
+INCLUDE_RANDOM_FOREST = os.getenv("INCLUDE_RANDOM_FOREST", "0").lower() in {"1", "true", "yes"}
+COST_FP = float(os.getenv("COST_FP", "1"))
+COST_FN = float(os.getenv("COST_FN", "5"))
+TRAIN_CAP = int(os.getenv("TRAIN_CAP", "1000000"))
+EVAL_CAP = int(os.getenv("EVAL_CAP", "400000"))
+THREADS = int(os.getenv("ML_THREADS", "6"))
+ITERATIONS = int(os.getenv("ML_ITERATIONS", "350"))
+HOLDOUT_DAYS = 30
+BACKTEST_FOLDS = int(os.getenv("BACKTEST_FOLDS", "3"))
+
+IDS = [
+    "city_id", "store_id", "product_id", "first_category_id",
+    "second_category_id", "third_category_id", "management_group_id",
+]
+KEYS = ["store_id", "product_id"]
+NUMERIC = [
+    # календарь дня прогноза — известен заранее
+    "next_dow", "next_weekend", "next_month", "next_doy_sin", "next_doy_cos",
+    # состояние на конец текущего дня
+    "sales_today", "oos_today", "onset_today", "oos_close_today",
+    "discount_today", "activity_today", "holiday_today",
+    "temp_today", "rain_today", "humidity_today", "wind_today",
+    # история ряда
+    "sales_lag7", "oos_lag7", "sales_lag14", "oos_lag14",
+    "sales_mean7", "sales_mean14", "sales_mean28", "sales_std28",
+    "oos_mean7", "oos_mean14", "oos_mean28", "oos_rate14", "oos_rate28",
+    "onset_mean28", "available_rate7", "available_rate28", "profile_mean", "profile_peak",
+    "history_days",
+    # соседи: магазин, товар и город за тот же день
+    "store_oos_today", "product_oos_today", "city_oos_today",
+]
+FEATURES = IDS + NUMERIC
+
+FEATURE_NAMES = {
+    "city_id": "Город", "store_id": "Магазин", "product_id": "Товар",
+    "first_category_id": "Категория, уровень 1",
+    "second_category_id": "Категория, уровень 2",
+    "third_category_id": "Категория, уровень 3",
+    "management_group_id": "Группа управления",
+    "next_dow": "День недели прогноза", "next_weekend": "Выходной в день прогноза",
+    "next_month": "Месяц прогноза", "next_doy_sin": "Сезонность (sin)",
+    "next_doy_cos": "Сезонность (cos)",
+    "sales_today": "Продажи за день", "oos_today": "Часы дефицита за день",
+    "onset_today": "Час начала дефицита сегодня",
+    "oos_close_today": "Пусто к закрытию",
+    "discount_today": "Уровень цены (1 = без скидки)",
+    "activity_today": "Акция", "holiday_today": "Праздник",
+    "temp_today": "Температура", "rain_today": "Осадки",
+    "humidity_today": "Влажность", "wind_today": "Ветер",
+    "sales_lag7": "Продажи неделю назад", "oos_lag7": "Дефицит неделю назад",
+    "sales_lag14": "Продажи две недели назад",
+    "oos_lag14": "Дефицит две недели назад",
+    "sales_mean7": "Средние продажи, 7 дней",
+    "sales_mean14": "Средние продажи, 14 дней",
+    "sales_mean28": "Средние продажи, 28 дней",
+    "sales_std28": "Разброс продаж, 28 дней",
+    "oos_mean7": "Средние часы дефицита, 7 дней",
+    "oos_mean14": "Средние часы дефицита, 14 дней",
+    "oos_mean28": "Средние часы дефицита, 28 дней",
+    "oos_rate14": "Доля дней с дефицитом, 14 дней",
+    "oos_rate28": "Доля дней с дефицитом, 28 дней",
+    "onset_mean28": "Обычный час начала дефицита, 28 дней",
+    "available_rate7": "Продажи в час наличия, 7 дней",
+    "available_rate28": "Продажи в час наличия, 28 дней",
+    "profile_mean": "Средний спрос по часам", "profile_peak": "Пиковый спрос по часам",
+    "history_days": "Дней истории (из 28)",
+    "store_oos_today": "Дефицит по магазину", "product_oos_today": "Дефицит по товару",
+    "city_oos_today": "Дефицит по городу",
+}
+
+
+def cycle_label(slot: int) -> str:
+    """Слот цикла 0…23 → час на часах: 0 = 06:00, 18 = 00:00."""
+    return f"{(REPLENISH_HOUR + int(slot)) % 24:02d}:00"
+
+
+cfg = sys.modules[__name__]
 
 log = logging.getLogger("radar.storage")
 
@@ -50,6 +168,7 @@ def read_json(path: Path) -> dict:
 @contextmanager
 def pipeline_lock():
     """Один расчёт на проект: ноутбук, CLI и engine делят один файл."""
+    import fcntl
     cfg.ART.mkdir(parents=True, exist_ok=True)
     with cfg.LOCK_FILE.open("a+") as handle:
         try:
@@ -260,3 +379,226 @@ def publish_predictions(run_id: str, rows: list[dict]) -> None:
                          parameters={"r": run_id}).result_rows[0][0]
     if stored != len(rows):
         raise RuntimeError(f"Прогнозы: отправлено {len(rows)}, сохранено {stored}")
+
+
+
+
+# ── Сохранённые прогнозы и проверка ───────────────────────────────────────────────
+def month_path(report: dict):
+    path = cfg.ART / report["run_id"] / "month_forecasts.parquet"
+    if not path.is_file():
+        raise FileNotFoundError("Нет прогнозов закрытого месяца. Запустите расчёт версии 3.")
+    return path
+
+
+def forecast(report: dict, rows: list[dict], days: int, threshold: float, group_by: str) -> dict:
+    import polars as pl
+
+    first = date.fromisoformat(report["target_date"])
+    group_field = {"category": "first_category_id", "product": "product_id", "store": "store_id"}[group_by]
+    if not 1 <= days <= 30:
+        raise ValueError("Горизонт от 1 до 30 дней")
+    frame = pl.scan_parquet(month_path(report)).filter(
+        (pl.col("model") == report["champion"]) & (pl.col("horizon") <= days))
+    # Фильтры API относятся к срезу пар, зафиксированному до теста.
+    ids = sorted({(int(r["store_id"]), int(r["product_id"])) for r in rows})
+    scope = pl.DataFrame(ids, schema={"store_id": pl.Int32, "product_id": pl.Int32}, orient="row").lazy()
+    frame = frame.with_columns(pl.col("store_id", "product_id").cast(pl.Int32)).join(
+        scope, on=["store_id", "product_id"], how="semi")
+    # Порог только для визуального what-if: вероятности и champion не меняются.
+    pred = pl.col("p") >= threshold
+    y = pl.col("y")
+    aggregations = [
+        pl.len().alias("pairs"), pl.col("p").sum().alias("expected"),
+        pred.sum().alias("alerts"), y.is_not_null().sum().alias("evaluated"),
+        y.sum().alias("actual"), pl.col("p").filter(y.is_not_null()).sum().alias("matched_expected"),
+        ((y == 1) & pred).sum().alias("tp"), ((y == 0) & pred).sum().alias("fp"),
+        ((y == 1) & ~pred).sum().alias("fn"), ((y == 0) & ~pred).sum().alias("tn"),
+    ]
+
+    def nullable(row):
+        row["correct"] = row["tp"] + row["tn"]
+        if not row["evaluated"]:
+            row["actual"] = row["matched_expected"] = None
+        return row
+
+    daily_rows = frame.group_by("horizon").agg(*aggregations).collect().to_dicts()
+    by_day = {r["horizon"]: nullable(r) for r in daily_rows}
+    daily = []
+    for h in range(1, days + 1):
+        row = by_day.get(h, {"pairs": 0, "expected": 0.0, "alerts": 0, "evaluated": 0,
+                            "actual": None, "matched_expected": None,
+                            "tp": 0, "fp": 0, "fn": 0, "tn": 0, "correct": 0})
+        daily.append({**row, "date": str(first + timedelta(days=h - 1)), "horizon": h})
+    totals = frame.group_by(group_field).agg(pl.col("p").sum().alias("expected_pair_days"))
+    last = frame.filter(pl.col("horizon") == days).group_by(group_field).agg(*aggregations)
+    groups = last.join(totals, on=group_field).collect().to_dicts()
+    for r in groups:
+        nullable(r)
+        r["id"] = r.pop(group_field)
+        r["total"] = r["pairs"]
+        r["mean_risk"] = r["expected"] / r["pairs"] if r["pairs"] else None
+    groups.sort(key=lambda r: (-r["expected"], r["id"]))
+    final = daily[-1]
+    return {
+        "run_id": report["run_id"], "asof": report["asof"], "days": days,
+        "threshold": threshold, "group_by": group_by, "target_date": final["date"],
+        "method": "direct_ml", "lookback": 0, "min_history": 0,
+        "summary": {**{k: final[k] for k in ("pairs", "expected", "alerts", "evaluated", "actual",
+                                             "matched_expected", "correct", "tp", "fp", "fn", "tn")},
+                    "total": len(rows), "expected_pair_days": sum(d["expected"] for d in daily)},
+        "daily": daily, "groups": groups,
+    }
+
+
+# ── Миграция предыдущей версии ───────────────────────────────────────────────
+LEGACY_RUN = "c52a8451de5940888731648752d1d95d"
+
+
+def migrate_run(root: Path) -> Path | None:
+    """Перенос только запрошенного каталога. Никаких слияний или перезаписи."""
+    models = root / "models"
+    source = models / LEGACY_RUN
+    target = models / "artifacts" / LEGACY_RUN
+    if not source.exists() and not source.is_symlink():
+        return None
+    if (not source.is_dir() or source.is_symlink() or target.parent.is_symlink()
+            or models.resolve() != source.resolve().parent
+            or target.parent.resolve().parent != models.resolve()):
+        raise ValueError(f"Проверьте пути {source} и {target.parent}")
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Обнаружены две версии {LEGACY_RUN}. Сверьте {source} и {target}.")
+    target.parent.mkdir(exist_ok=True)
+    source.rename(target)
+    return target
+
+
+def archive_old_code(root: Path) -> Path | None:
+    """Сохранить старые исходники за пределами проекта. Локальные данные остаются на месте."""
+    candidates = [root / "utils"]
+    candidates.extend(root / name for name in (
+        "scripts/cli.py", "scripts/config.py", "scripts/metrics.py", "scripts/scenario.py",
+        "scripts/synthetic.py", "scripts/upgrade.py", "scripts/worker.py",
+        "scripts/spark_job_client.py", "scripts/spark_job_runner.py", "scripts/spark_job_service.py",
+        "spark/prepare.py", "spark/metrics.py", "spark/session.py"))
+    for folder in (root, root / "scripts", root / "frontend"):
+        if folder.is_dir() and not folder.is_symlink():
+            candidates.extend(p for p in folder.iterdir()
+                              if p.suffix.lower() in {".ps1", ".psm1", ".psd1"})
+    candidates.extend(root / "frontend" / name for name in OLD_FRONTEND)
+    candidates.extend(root / name for name in ("repair_frontend_legacy.py", "scripts/repair_frontend_legacy.py"))
+    paths = [p for p in candidates if p.exists() or p.is_symlink()]
+    if not paths:
+        return None
+    if any(p.parent.resolve() != p.parent for p in paths):
+        raise ValueError("В старых каталогах обнаружены ссылки. Перенос кода отменён.")
+    backup = Path(tempfile.mkdtemp(prefix=root.name + "-previous-", dir=root.parent))
+    print("Копия старого кода:", backup)
+    for path in paths:
+        target = backup / path.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+    return backup
+
+
+def migrate_project():
+    root = Path(__file__).resolve().parents[1]
+    if not all((root / p).is_file() for p in ("compose.yaml", "frontend/src/app/main.tsx",
+                                               "frontend/src/components/ui.tsx", "tests/test_pipeline.py")):
+        raise SystemExit("Сначала распакуйте обновление целиком в корень проекта.")
+    moved = migrate_run(root)
+    if moved:
+        print("Перенесено:", moved)
+    elif (root / "models" / "artifacts" / LEGACY_RUN).is_dir():
+        print("Каталог расчёта уже на месте.")
+    else:
+        print("Старого каталога расчёта здесь нет. Веса не переносились.")
+    if archive_old_code(root) is None:
+        print("Устаревших файлов не найдено.")
+
+
+# Только файлы прежнего фронтенда из списка исключений версии 2.0.
+OLD_FRONTEND = (
+    ".env.example",
+    "App.jsx.diff",
+    "MIDDLE_DASHBOARD.md",
+    "docker-compose.snippet.yml",
+    "docker-compose.yml",
+    "docs/README.md",
+    "eslint.config.js",
+    "nginx.conf",
+    "postcss.config.js",
+    "src/App.jsx",
+    "src/api/adapters.ts",
+    "src/api/queries.ts",
+    "src/api/schemas.ts",
+    "src/app/providers.tsx",
+    "src/app/router.tsx",
+    "src/app/theme.tsx",
+    "src/components/AnimatedNumber.tsx",
+    "src/components/Banners.tsx",
+    "src/components/ChartCard.tsx",
+    "src/components/DataTable.tsx",
+    "src/components/EChart.tsx",
+    "src/components/FilterBar.tsx",
+    "src/components/KpiCard.tsx",
+    "src/components/Monitoring.jsx",
+    "src/components/PageHeader.tsx",
+    "src/components/Pagination.tsx",
+    "src/components/ProbabilityBar.tsx",
+    "src/components/RiskBadge.tsx",
+    "src/components/Segmented.tsx",
+    "src/components/Skeleton.tsx",
+    "src/components/States.tsx",
+    "src/components/icons.jsx",
+    "src/components/labels.js",
+    "src/components/middle/ActionTable.jsx",
+    "src/components/middle/AnalystPanel.jsx",
+    "src/components/middle/CostPanel.jsx",
+    "src/components/middle/MiddleDashboard.jsx",
+    "src/components/middle/OverviewKpis.jsx",
+    "src/components/middle/TrendCharts.jsx",
+    "src/components/middle/shared.jsx",
+    "src/components/ui.jsx",
+    "src/features/monitoring/RunStatusCard.tsx",
+    "src/features/monitoring/charts.tsx",
+    "src/features/products/HistoryChart.tsx",
+    "src/features/products/ProfileChart.tsx",
+    "src/features/products/ShapBars.tsx",
+    "src/features/risks/CityRiskList.tsx",
+    "src/features/risks/riskColumns.tsx",
+    "src/features/risks/useRiskFilters.ts",
+    "src/features/stores/StoreDemandHeatmap.tsx",
+    "src/lib/cn.ts",
+    "src/lib/echartsTheme.ts",
+    "src/lib/env.ts",
+    "src/lib/motion.ts",
+    "src/lib/risk.ts",
+    "src/lib/useDebounced.ts",
+    "src/main.jsx",
+    "src/main.tsx",
+    "src/mocks/browser.ts",
+    "src/mocks/fixtures/data.ts",
+    "src/mocks/fixtures/random.ts",
+    "src/mocks/server.ts",
+    "src/pages/AboutPage.tsx",
+    "src/pages/MonitoringPage.tsx",
+    "src/pages/NotFoundPage.tsx",
+    "src/pages/OverviewPage.tsx",
+    "src/pages/ProductDetailPage.tsx",
+    "src/pages/RiskListPage.tsx",
+    "src/pages/StoreDetailPage.tsx",
+    "src/pages/StoresPage.tsx",
+    "src/style.css",
+    "src/styles/tokens.css",
+    "tailwind.config.js",
+    "tests/errors.test.tsx",
+    "tests/filters.test.tsx",
+    "tests/motion.test.tsx",
+    "tests/pages.test.tsx",
+    "tests/utils.tsx",
+    "vite.config.js",
+)
+
+if __name__ == "__main__":
+    migrate_project()

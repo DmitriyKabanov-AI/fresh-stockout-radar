@@ -22,9 +22,9 @@ trap 'exit 130' INT
   --memory "${SPARK_WORKER_MEMORY:-18g}" --webui-port 8081 \
   "${SPARK_MASTER_URL:-spark://spark-master:7077}" &
 pids+=("$!")
-python -m uvicorn scripts.worker:create_worker --factory --host 0.0.0.0 --port 8001 &
+python -m uvicorn scripts.engine:create_worker --factory --host 0.0.0.0 --port 8001 &
 pids+=("$!")
-python -m scripts.spark_job_service &
+python -m scripts.engine spark-service &
 pids+=("$!")
 
 # Выход любого процесса завершает контейнер для перезапуска всей группы.

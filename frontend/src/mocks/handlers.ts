@@ -1,4 +1,4 @@
-/** Ответы API для режима mock. Фикстуры получены прогоном scripts.cli demo на синтетике. */
+/** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
 import type { GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report } from '../api/types';
 import { simulate } from './scenario';
 import { ApiError } from '../api/client';
@@ -36,7 +36,7 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
   if (path === '/status') return { downloaded: true, prepared: true, reported: true, job: 'success' };
   const all = await load.predictions();
   if (path === '/scenario') {
-    return simulate(await load.report() as unknown as Report, all, (await import('./fixtures/scenario.json')).default, params as ScenarioQuery);
+    return simulate(await load.report() as unknown as Report, all, (await import('./fixtures/month.json')).default as unknown as Record<string, [number, number | null][] >, params as ScenarioQuery);
   }
   if (path === '/stores') return group(all.filter((r) => params.city === undefined || r.city_id === params.city), 'store_id');
   if (path === '/products') {

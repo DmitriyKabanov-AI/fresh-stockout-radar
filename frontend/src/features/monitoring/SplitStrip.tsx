@@ -28,6 +28,7 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
           {number(features)} {plural(features, 'признак', 'признака', 'признаков')}
         </span>
       </div>
+      {report.holdout && <p className="text-xs text-muted">Train : Calibration = 8 : 1 по календарю до отсечения · Test — последние 30 дней. Доли ниже рассчитаны по строкам.</p>}
       <div className="split-legend">
         {parts.map((p) => (
           <span

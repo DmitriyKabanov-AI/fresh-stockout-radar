@@ -16,18 +16,19 @@ _repo = Path(__file__).resolve().parents[1]
 shutil.copytree(_repo / "db", _tmp / "db")
 os.environ |= {"PROJECT_ROOT": str(_tmp), "SPARK_MASTER": "local[2]", "SPARK_DRIVER_MEMORY": "1g",
                "SPARK_SHUFFLE_PARTITIONS": "4", "ML_THREADS": "2", "ML_ITERATIONS": "40",
-               "INCLUDE_RANDOM_FOREST": "0", "BACKTEST_FOLDS": "1", "TARGET_WINDOW": "cycle", "HOLDOUT_DAYS": "28"}
+               "INCLUDE_RANDOM_FOREST": "0", "BACKTEST_FOLDS": "1", "TARGET_WINDOW": "cycle", "SPARK_LOCAL_IP": "127.0.0.1"}
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from scripts import cli, config as cfg, metrics as mt, model, storage, synthetic
+from scripts import engine as cli, storage as cfg, model, storage
+mt = model
 
 
 @pytest.fixture(scope="session")
 def raw():
-    data = synthetic.generate(stores=6, products=6, days=150)
+    data = model.generate_synthetic(stores=6, products=6, days=150)
     # Пропуск даты, точный дубль ключа и бракованная строка.
     gap = data[(data.store_id == 0) & (data.product_id == 100)].index[40]
     data = data.drop(index=gap)
@@ -102,14 +103,39 @@ def test_features_use_only_past(clean, features):
 
 
 def test_blocks_do_not_leak(report):
-    s = {k: (pd.Timestamp(v["start"]), pd.Timestamp(v["end"])) for k, v in report["splits"].items()}
-    order = ["train", "calibration", "validation", "test"]
-    for before, after in zip(order, order[1:]):
-        # Метка последнего дня блока известна не позже первого дня следующего.
-        assert s[before][1] + pd.Timedelta(days=2) <= s[after][0]
-    assert s["test"][1] + pd.Timedelta(days=2) <= pd.Timestamp(report["asof"])
+    from datetime import date
+    h = report["holdout"]
+    assert set(report["splits"]) == {"train", "calibration", "test"}
+    assert (date.fromisoformat(h["last"]) - date.fromisoformat(h["first"])).days == 29
+    assert (date.fromisoformat(h["first"]) - date.fromisoformat(h["origin"])).days == 1
+    assert report["splits"]["calibration"]["end"] == h["origin"]
+    assert report["splits"]["train"]["end"] < h["calibration_parts"]["fit"]["start"]
+    assert h["calibration_parts"]["fit"]["end"] < h["calibration_parts"]["selection"]["start"]
+    assert h["planned"] == 30 * report["summary"]["pairs"]
+    for row in h["daily_by_model"].values():
+        assert len(row) == 30
+        assert sum(d["n"] for d in row) == h["evaluated"]
+        assert all(d["tp"] + d["tn"] + d["fp"] + d["fn"] == d["n"] for d in row)
     for fold in report["backtest"]:
-        assert pd.Timestamp(fold["train_end"]) + pd.Timedelta(days=2) <= pd.Timestamp(fold["start"])
+        assert fold["end"] < h["first"]
+
+
+def test_future_features_do_not_change_plan(report):
+    import polars as pl
+    from datetime import date
+    scan = model._scan()
+    origin = date.fromisoformat(report["holdout"]["origin"])
+    modified = scan.with_columns(
+        pl.when(pl.col("dt") > origin).then(pl.lit(999999., dtype=pl.Float32)).otherwise(pl.col("sales_today")).alias("sales_today"),
+        pl.when(pl.col("dt") > origin).then(pl.lit([1]*24, dtype=pl.List(pl.Int32))).otherwise(pl.col("observed_status")).alias("observed_status"),
+    )
+    assert model.forecast_grid(scan, origin).equals(model.forecast_grid(modified, origin))
+    start, end = [date.fromisoformat(report["splits"]["train"][k]) for k in ("start", "end")]
+    a, _ = model.training_block(scan, start, end, 100000)
+    b, _ = model.training_block(modified, start, end, 100000)
+    pd.testing.assert_frame_equal(a, b)
+    assert a.label_end.max().date() <= end if hasattr(a.label_end.max(), "date") else a.label_end.max() <= end
+    assert set(a.horizon).issubset(set(range(1,31)))
 
 
 def test_champion_is_chosen_without_test(report):
@@ -136,6 +162,7 @@ def test_forecast_is_consistent(report):
 
 
 def test_encoder_marks_unknown_ids(features):
+    features = features.assign(horizon=1)
     encode = model.Encoder(features[features.store_id < 5])
     codes = encode(features)["store_id"]
     assert (codes[features.store_id == 5] == -1).all() and (codes[features.store_id < 5] >= 0).all()
@@ -179,6 +206,7 @@ def test_scenario_api(report):
     day = http.get("/scenario?days=1").json()
     assert day["summary"]["expected"] == pytest.approx(report["summary"]["expected_stockouts"])
     assert day["summary"]["alerts"] == report["summary"]["alerts"]
+    assert day["method"] == "direct_ml" and day["summary"]["evaluated"] == 36
     for days in (7, 30):
         result = http.get(f"/scenario?days={days}&city=1&group_by=category&threshold=0").json()
         assert len(result["daily"]) == days
@@ -197,7 +225,7 @@ def test_old_report_is_rejected(report):
     try:
         storage.atomic_json(path, {"schema_version": 1})
         response = TestClient(create_api()).get("/report")
-        assert response.status_code == 503 and "50K" in response.json()["detail"]
+        assert response.status_code == 503 and "3" in response.json()["detail"]
     finally:
         path.write_text(saved)
 
@@ -206,7 +234,7 @@ def test_training_artifacts_live_with_report(report):
     folder = cfg.ART / report["run_id"]
     assert not (cfg.MODELS / report["run_id"]).exists()
     assert storage.read_json(folder / "model.json")["champion"] == report["champion"]
-    assert len(storage.read_json(folder / "scenario.json")["rows"]) == report["summary"]["pairs"]
+    assert (folder / "month_forecasts.parquet").stat().st_size > 0
     manifest = storage.read_json(folder / "model.json")
     assert set(manifest["files"]) == {"catboost", "lightgbm", "xgboost", "logreg"}
     for name in (*manifest["files"].values(), "onset.cbm", "duration.cbm"):

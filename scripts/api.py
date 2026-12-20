@@ -8,7 +8,8 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import Response
 
-from . import __version__, config as cfg, storage, scenario
+from . import __version__, storage
+cfg = scenario = storage
 
 Sort = Literal["lost_demand", "probability", "expected_hours", "demand_forecast", "onset_slot", "oos_today"]
 LIST_FIELDS = [c for c in storage.PREDICTION_COLS
@@ -23,8 +24,7 @@ def load_report() -> dict:
         raise HTTPException(503, "Расчёта ещё нет. Запустите его по инструкции в README.")
     report = storage.read_json(path)
     if report.get("schema_version") != cfg.SCHEMA_VERSION:
-        raise HTTPException(503, "Сохранён отчёт прежней версии (FreshRetailNet-50K). "
-                                 "Запустите расчёт на FreshRetailNet-LT.")
+        raise HTTPException(503, "Сохранён отчёт прежней версии. Запустите prepare и train для закрытого месяца (schema 3).")
     return report
 
 
@@ -156,12 +156,10 @@ def create_api() -> FastAPI:
         all_rows = load_predictions(r)
         rows = f.apply(all_rows)
         try:
-            profiles = scenario.profiles_for(r, all_rows) if days > 1 and rows else {}
+            return scenario.forecast(r, rows, days,
+                                     r["cost"]["threshold"] if threshold is None else threshold, group_by)
         except FileNotFoundError as exc:
-            raise HTTPException(503, f"{exc} Для прогноза на несколько дней нужны данные этого расчёта. "
-                                     "Выберите «День» или восстановите data/processed/features.") from exc
-        return scenario.forecast(r, rows, profiles, days,
-                                 r["cost"]["threshold"] if threshold is None else threshold, group_by)
+            raise HTTPException(503, str(exc)) from exc
 
     @app.get("/predictions.csv")
     def export(r: Report, f: Annotated[Filters, Depends()], sort: Sort = "lost_demand",

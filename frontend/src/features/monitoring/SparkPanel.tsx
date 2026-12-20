@@ -73,7 +73,7 @@ function Check({ check, report }: { check: Eda['check']; report: Report }) {
     return <details className="spark-check">
       <summary>Сверка Spark SQL <span>Нет результата для этого расчёта</span></summary>
       <p className="mt-2 text-sm text-muted">Команда для запуска в контейнере notebook</p>
-      <code className="text-xs">python -m scripts.spark_job_client verify</code>
+      <code className="text-xs">python -m scripts.engine verify</code>
     </details>;
   }
   const names = new Map(report.models.map(m => [m.key, m.name]));
