@@ -200,3 +200,38 @@ it('фактический дефицит фильтруется отдельн�
   expect(within(document.getElementById('positions')!).getByLabelText('Только фактический дефицит')).toBeChecked();
   await waitFor(()=>expect(requests.some(x=>x.includes('observed_only=true') && x.includes('sort=oos_today'))).toBe(true));
 });
+
+it('обзор показывает весь период данных, отдельно Train и пять показателей', async () => {
+  open('/');
+  const period = (await screen.findByText('Период данных')).closest('.overview-period')!;
+  expect(within(period as HTMLElement).getByText('7 октября 2024 — 11 июля 2025')).toBeVisible();
+  expect(within(period as HTMLElement).getByText('Обучение (Train) · 7 октября 2024 — 13 апреля 2025')).toBeVisible();
+
+  const stats = document.querySelector('.overview-stats .stats')!;
+  expect(stats.querySelectorAll('.stat')).toHaveLength(5);
+  const category = within(stats as HTMLElement).getByText('Категории').closest('.stat')!;
+  expect(within(category as HTMLElement).getByText('5', { exact: true })).toBeVisible();
+  expect(within(category as HTMLElement).getByText('В прогнозе · в истории 5')).toBeVisible();
+  expect(within(stats as HTMLElement).getByText('Позиций в прогнозе · 480')).toBeVisible();
+
+  const flow = within(screen.getByRole('list', { name: 'Этапы работы проекта' }));
+  expect(flow.getAllByRole('listitem').map(item => item.querySelector('.overview-flow-tech')?.textContent))
+    .toEqual(['Hugging Face', 'Apache Spark', 'ML-модели', 'ClickHouse', 'FastAPI', 'React']);
+  expect(flow.getAllByRole('listitem').filter(item => item.querySelector('.overview-flow-arrow'))).toHaveLength(5);
+});
+
+it('обзор использует период выборок и категории отчёта, если EDA недоступна', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const { pathname } = new URL(url, 'http://x');
+    if (pathname === '/api/eda') return json({ detail: 'EDA недоступна' }, 503);
+    if (pathname === '/api/report') return json(await handle('/report', {}));
+    return json({});
+  }));
+  open('/');
+  expect(await screen.findByText('Период выборок')).toBeVisible();
+  expect(screen.getByText('7 октября 2024 — 9 июля 2025')).toBeVisible();
+  expect(screen.getByText('Обучение (Train) · 7 октября 2024 — 13 апреля 2025')).toBeVisible();
+  const category = screen.getByText('Категории').closest('.stat')!;
+  expect(within(category as HTMLElement).getByText('5', { exact: true })).toBeVisible();
+  expect(within(category as HTMLElement).getByText('В прогнозе', { exact: true })).toBeVisible();
+});
