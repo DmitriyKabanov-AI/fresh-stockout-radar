@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight, BellRing, CalendarDays, Clock3, PackageCheck, TrendingDown } from 'lucide-react';
 import { useEda, usePredictions } from '../api/client';
@@ -6,7 +6,9 @@ import { useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
 import { Message, PageTitle, Panel, Skeleton, Stats, buttonClass } from '../components/ui';
 import { HourCurve, MonthlyChart } from '../features/monitoring/DatasetCharts';
-import { cityName, categoryName, formatFull, number, percent } from '../lib/format';
+import { formatFull, number, percent } from '../lib/format';
+import { StoreDrawer, type StoreSelection } from '../features/stores/StoreDrawer';
+import { ObservedTable } from '../features/stores/ObservedTable';
 import Today from './Today';
 import Risks from './Risks';
 import Stores from './Stores';
@@ -16,7 +18,10 @@ export default function Analytics() {
   const report = useReportData();
   const { targetDate } = useForecastSelection();
   const eda = useEda(report.run_id);
-  const snapshot = usePredictions(report.run_id,{limit:3, sort:'oos_today', observed_only:true});
+  const snapshot = usePredictions(report.run_id,{limit:10, sort:'oos_today', descending:true, observed_only:true});
+  const [selectedStore, setSelectedStore] = useState<StoreSelection>();
+  const historicalCutoff = report.splits.train.end;
+  const shot = !snapshot.isPlaceholderData && snapshot.data?.run_id === report.run_id ? snapshot.data : undefined;
   const { hash, search } = useLocation();
   useEffect(() => {
     if (!hash) return;
@@ -25,9 +30,7 @@ export default function Analytics() {
   }, [hash, search]);
   const s = report.summary;
   return <>
-    <PageTitle title="Аналитика" action={<Link to="/forecast" className={buttonClass('primary')}>Построить прогноз <ArrowUpRight size={16}/></Link>}>
-      Факт за {formatFull(report.asof)} и предупреждения на {formatFull(report.target_date)}. В шапке — выбранная дата сценария.
-    </PageTitle>
+    <PageTitle title="Аналитика" action={<Link to="/forecast" className={buttonClass('primary')}>Построить прогноз <ArrowUpRight size={16}/></Link>}/>
     <div className="space-y-6">
       <div className="pill-row">
         <span className="pill sky"><CalendarDays size={15}/>Факт обучения · до {formatFull(report.splits.train.end)}</span>
@@ -38,25 +41,19 @@ export default function Analytics() {
       </div>
       <section id="next-cycle" className="space-y-4">
         <div className="analysis-heading"><h2>Последние наблюдения и следующий цикл</h2><span className="pill">Вся сеть</span></div>
+        {historicalCutoff !== report.asof && <p className="text-sm text-muted">Сводка на конец обучения ({formatFull(historicalCutoff)}) недоступна в API. Показан факт за {formatFull(report.asof)}.</p>}
         <Stats items={[
-          ['Факт дефицита',number(snapshot.data?.observed_stockouts),'Позиций из '+number(s.pairs)+' · '+formatFull(report.asof),PackageCheck,'rose'],
-          ['Часы без товара',number(snapshot.data?.observed_hours),'В часы торговли · '+formatFull(report.asof),Clock3,'sky'],
-          ['Предупреждения',number(s.alerts),'Риск от '+percent(report.cost.threshold,1)+' · следующий цикл',BellRing,'amber'],
-          ['Ожидаемые потери спроса',s.demand ? percent(s.lost_demand/s.demand,1):'—','Следующий цикл · '+number(s.lost_demand,2)+' норм. ед.',TrendingDown,'rose'],
+          ['Факт дефицита',number(shot?.observed_stockouts),'Позиций из '+number(s.pairs)+' · '+formatFull(report.asof),PackageCheck,'rose'],
+          ['Часы без товара',number(shot?.observed_hours),'В часы торговли · '+formatFull(report.asof),Clock3,'sky'],
+          ['Предупреждения',number(s.alerts),'Риск от '+percent(report.cost.threshold,1)+' · '+formatFull(report.target_date),BellRing,'amber'],
+          ['Ожидаемые потери спроса',s.demand ? percent(s.lost_demand/s.demand,1):'—',formatFull(report.target_date)+' · '+number(s.lost_demand,2)+' норм. ед.',TrendingDown,'rose'],
         ]}/>
-        <Panel title="Где дольше всего не было товара" note={'В часы торговли за ' + formatFull(report.asof)}
-          action={<Link className="text-leaf font-medium text-sm inline-flex items-center gap-2" to="/analytics?observed=1&sort=oos_today#positions">Показать позиции с фактическим дефицитом <ArrowUpRight size={16}/></Link>}>
-          {snapshot.data ? snapshot.data.rows.length ?
-            <div className="observed-leaders">{snapshot.data.rows.map(r=>
-              <Link key={r.store_id+'-'+r.product_id} to={'/analytics?store='+r.store_id+'&product='+r.product_id+'#positions'}>
-                <div><b>Магазин {r.store_id} · товар {r.product_id}</b>
-                  <small>{cityName(r.city_id,report.labels.cities)} · {categoryName(r.first_category_id,report.labels.categories)}</small>
-                </div>
-                <strong>{number(r.oos_today)} ч</strong>
-              </Link>)}</div> : <p className="text-muted text-sm">За последний день дефицит не зафиксирован.</p>
-            : !snapshot.error && <Skeleton className="h-16"/>}
+        <Panel title="Топ-10 · где дольше всего не было товара" note={'В часы торговли за ' + formatFull(report.asof)}>
+          {snapshot.error ? <Message title="Фактическая сводка недоступна">{snapshot.error.message}</Message>
+            : !shot ? <Skeleton className="h-64"/>
+            : <ObservedTable rows={shot.rows} report={report} onOpen={setSelectedStore}/>}
         </Panel>
-        {snapshot.error && <Message title="Фактическая сводка недоступна">{snapshot.error.message}</Message>}
+        <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
         <Today/>
       </section>
       <section id="positions" className="space-y-3"><Risks/></section>

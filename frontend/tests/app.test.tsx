@@ -196,8 +196,10 @@ it('интерактивный прогноз: горизонт, категор�
 it('фактический дефицит фильтруется отдельно от прогноза', async () => {
   const user = userEvent.setup();
   open('/analytics');
-  await user.click(await screen.findByRole('link',{name:'Показать позиции с фактическим дефицитом'}));
-  expect(within(document.getElementById('positions')!).getByLabelText('Только фактический дефицит')).toBeChecked();
+  await screen.findByRole('heading', {name:'Аналитика', level:1});
+  const filter = within(document.getElementById('positions')!).getByLabelText('Только фактический дефицит');
+  await user.click(filter);
+  expect(filter).toBeChecked();
   await waitFor(()=>expect(requests.some(x=>x.includes('observed_only=true') && x.includes('sort=oos_today'))).toBe(true));
 });
 
@@ -263,7 +265,8 @@ it('дата Train и выбранная дата прогноза синхро�
   await user.click(nav.getByRole('link', {name:'Аналитика'}));
   expect(await screen.findByText('Прогноз · 23 июля 2025')).toBeInTheDocument();
   expect(screen.getByText('Факт обучения · до 13 апреля 2025')).toBeInTheDocument();
-  expect(screen.getByText(/Факт за 11 июля 2025 и предупреждения на 12 июля 2025/)).toBeInTheDocument();
+  expect(screen.queryByText(/Факт за 11 июля 2025 и предупреждения на 12 июля 2025/)).not.toBeInTheDocument();
+  expect(screen.getByText('Сводка на конец обучения (13 апреля 2025) недоступна в API. Показан факт за 11 июля 2025.')).toBeInTheDocument();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
   expect(await screen.findByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
@@ -274,4 +277,47 @@ it('дата Train и выбранная дата прогноза синхро�
   expect(header.getByText('Прогноз на 12 июля')).toBeInTheDocument();
   await user.click(screen.getByRole('button',{name:'Сбросить'}));
   expect(header.getByText('Прогноз на 18 июля')).toBeInTheDocument();
+});
+
+it('топ-10 фактических дефицитов отсортирован и открывает карточку всего магазина', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const top = await screen.findByRole('table', {name:'Топ-10 позиций по длительности дефицита'});
+  const rows = within(top).getAllByRole('row').slice(1);
+  expect(rows).toHaveLength(10);
+  const hours = rows.map(r => Number(r.querySelector('.observed-hours strong')!.textContent!.replace(/[^0-9]/g,'')));
+  expect(hours).toEqual([...hours].sort((a,b)=>b-a));
+  expect(hours.every(h=>h>0)).toBe(true);
+  await waitFor(()=>expect(requests.some(r=>r.includes('limit=10') && r.includes('sort=oos_today') && r.includes('observed_only=true'))).toBe(true));
+  expect(screen.queryByRole('link', {name:'Показать позиции с фактическим дефицитом'})).not.toBeInTheDocument();
+  expect(screen.getByRole('heading',{name:'Аналитика',level:1}).closest('.page-title')!.querySelector('.page-subtitle')).toBeNull();
+
+  const storeButton = within(rows[0]).getByRole('button',{name:/Магазин /});
+  const store = storeButton.textContent!.match(/\d+/)![0];
+  await user.click(storeButton);
+  const drawer = await screen.findByRole('dialog',{name:'Карточка магазина '+store});
+  expect(await within(drawer).findByRole('heading',{name:'Факт за 11 июля 2025'})).toBeInTheDocument();
+  expect(within(drawer).getByRole('heading',{name:'Прогноз на 12 июля 2025'})).toBeInTheDocument();
+  expect(within(drawer).getByText('Позиций в выборке')).toBeInTheDocument();
+  expect(within(drawer).getByText('Позиций с дефицитом')).toBeInTheDocument();
+  expect(within(drawer).getByRole('table',{name:'Товары магазина с дефицитом'})).toBeInTheDocument();
+  expect(requests.some(r=>r.includes('store='+store+'&') && r.includes('limit=10') && !r.includes('observed_only=true'))).toBe(true);
+  await user.keyboard('{Escape}');
+  await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Карточка магазина '+store})).not.toBeInTheDocument());
+  expect(storeButton).toHaveFocus();
+  await user.click(storeButton);
+  await user.click(await screen.findByRole('link',{name:'Все позиции магазина'}));
+  expect(within(document.getElementById('positions')!).getByLabelText('Магазин, ID')).toHaveValue(store);
+});
+
+it('KPI не подменяют факт на дату Train и показывают дату фактической выборки и прогноза', async () => {
+  open('/analytics');
+  await screen.findByRole('table',{name:'Топ-10 позиций по длительности дефицита'});
+  const network = document.getElementById('next-cycle')!;
+  const stats = within(network.querySelector('.stats') as HTMLElement);
+  expect(stats.getByText(/Позиций из .* · 11 июля 2025/)).toBeVisible();
+  expect(stats.getByText('В часы торговли · 11 июля 2025')).toBeVisible();
+  expect(stats.getByText(/Риск от .* · 12 июля 2025/)).toBeVisible();
+  expect(stats.getByText(/12 июля 2025 · .* норм. ед./)).toBeVisible();
+  expect(within(network).getByText(/Сводка на конец обучения \(13 апреля 2025\) недоступна в API/)).toBeVisible();
 });
