@@ -87,10 +87,17 @@ services:
 
   engine:
     <<: *runtime
-    command: ["bash", "/app/scripts/run_engine.sh"]
+    command: ["bash", "/app/scripts/run_engine_with_spark_jobs.sh"]
     environment:
       <<: *env
       SPARK_MASTER_URL: spark://spark-master:7077
+      # Dedicated ETL subprocess in this container; the worker stays on the standalone master.
+      RADAR_ETL_SPARK_MASTER: ${SPARK_MASTER:-local[8]}
+      RADAR_ETL_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-24g}
+      RADAR_ETL_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
+      RADAR_ETL_WRITE_PARTITIONS: ${SPARK_WRITE_PARTITIONS:-256}
+      RADAR_MODE: ${RADAR_MODE:-real}
+      SPARK_JOB_TOKEN: ${JUPYTER_TOKEN:?Задайте JUPYTER_TOKEN в .env}
       SPARK_WORKER_HOST: engine
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-6}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-18g}
@@ -103,6 +110,7 @@ services:
         - CMD-SHELL
         - >-
           curl -fsS http://127.0.0.1:8001/health >/dev/null &&
+          curl -fsS http://127.0.0.1:8002/health >/dev/null &&
           curl -fsS http://spark-master:8080/json/ | grep -q '"aliveworkers" : [1-9]'
       interval: 15s
       timeout: 10s
@@ -179,14 +187,18 @@ services:
       <<: *env
       JUPYTER_TOKEN: ${JUPYTER_TOKEN:?Задайте JUPYTER_TOKEN в .env}
       ENGINE_URL: http://engine:8001
-      SPARK_MASTER: spark://spark-master:7077
+      SPARK_JOB_URL: http://engine:8002
+      SPARK_JOB_TOKEN: ${JUPYTER_TOKEN:?Задайте JUPYTER_TOKEN в .env}
+      # Notebook is a controller and never launches a JVM in this workflow.
+      SPARK_MASTER: ${NOTEBOOK_SPARK_MASTER:-local[1]}
       SPARK_MASTER_UI_URL: http://spark-master:8080
       SPARK_DRIVER_HOST: notebook
-      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-2g}
+      SPARK_DRIVER_MEMORY: ${NOTEBOOK_SPARK_DRIVER_MEMORY:-384m}
       SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-16g}
       SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-6}
       SPARK_CORES_MAX: ${SPARK_CORES_MAX:-6}
-      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-256}
+      SPARK_SHUFFLE_PARTITIONS: ${NOTEBOOK_SPARK_SHUFFLE_PARTITIONS:-32}
+      ML_THREADS: ${NOTEBOOK_ML_THREADS:-1}
     command:
       - jupyter
       - lab
