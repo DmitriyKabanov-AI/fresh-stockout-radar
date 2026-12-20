@@ -1,77 +1,176 @@
-import { motion, useReducedMotion } from 'framer-motion';
-import { useRef, type PointerEvent } from 'react';
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useId, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { number, percent, plural, slotTime } from '../../lib/format';
+import { formatFull, number, percent, plural, slotTime } from '../../lib/format';
+import { Button, PageTitle, Panel } from '../ui';
 
-const ROWS = 10;
-
-/**
- * Полка за один цикл поставки. Столбец — час, ящик — десятая часть позиций.
- * Высота столбца равна доле позиций, которые ещё есть в наличии.
- */
-export function ShelfDay({ report, slot, onChange }: { report: Report; slot: number; onChange: (slot: number) => void }) {
-  const curve = report.day_curve;
-  const total = report.summary.pairs;
-  const track = useRef<HTMLDivElement>(null);
-  const still = useReducedMotion();
-  const gone = curve[slot].pairs;
-
-  const pick = (event: PointerEvent) => {
-    const box = track.current!.getBoundingClientRect();
-    const index = Math.floor(((event.clientX - box.left) / box.width) * curve.length);
-    onChange(Math.min(curve.length - 1, Math.max(0, index)));
-  };
-
+export function ForecastTitle({ report, slot }: { report: Report; slot: number }) {
+  const count = report.day_curve[slot].pairs;
   return (
-    <section aria-labelledby="shelf-title" className="rounded-lg bg-surface px-4 pb-5 pt-6 sm:px-8 sm:pt-8">
-      <h1 id="shelf-title" className="max-w-[22ch] text-[40px] leading-[0.95] sm:max-w-none sm:text-6xl">
-        К {slotTime(slot)} {plural(gone, 'закончится', 'закончатся', 'закончатся')}{' '}
-        <span className="num inline-block rounded-md bg-tag px-2.5 pb-1 text-tag-ink">{number(gone)}</span>{' '}
-        из {number(total)} {plural(total, 'позиции', 'позиций', 'позиций')}
-      </h1>
-      <p className="mt-3 max-w-[70ch] text-muted">
-        Прогноз от поставки в 06:00. Двигайте отметку времени: полка и список ниже покажут этот час.
-      </p>
+    <PageTitle
+      title={
+        <>
+          К {slotTime(slot)}
+          {slot >= 18 && ' следующего дня'}{' '}
+          {plural(count, 'может закончиться', 'могут закончиться', 'могут закончиться')}{' '}
+          <span className="text-leaf num">{number(count)}</span>{' '}
+          {plural(count, 'позиция', 'позиции', 'позиций')}
+        </>
+      }
+      action={
+        <span className="date-label">
+          <CalendarDays size={16} aria-hidden />
+          {formatFull(report.target_date)}
+        </span>
+      }
+    >
+      Прогноз от поставки в 06:00 · {number(report.summary.stores)}{' '}
+      {plural(report.summary.stores, 'магазин', 'магазина', 'магазинов')} · {number(report.summary.products)}{' '}
+      {plural(report.summary.products, 'товар', 'товара', 'товаров')}
+    </PageTitle>
+  );
+}
 
-      <div className="mt-7 flex gap-3">
-        <div aria-hidden className="num flex h-52 flex-col justify-between text-right text-xs text-muted sm:h-64">
-          <span>100%</span><span>50%</span><span>0%</span>
+/** Накопленное математическое ожидание из day_curve, до выбранного часа включительно. */
+export function ShelfDay({
+  report,
+  slot,
+  onChange,
+}: {
+  report: Report;
+  slot: number;
+  onChange: (slot: number) => void;
+}) {
+  const id = useId().replaceAll(':', '');
+  const curve = report.day_curve;
+  const last = curve.length - 1;
+  const peak = Math.max(1, ...curve.map((p) => p.pairs));
+  const step = Math.pow(10, Math.floor(Math.log10(peak / 4)));
+  const top = Math.ceil(peak / (4 * step)) * 4 * step;
+  const x = (i: number) => (i * 100) / last;
+  const y = (i: number) => 100 - (curve[i].pairs / top) * 100;
+  const line = curve.map((_, i) => (i ? 'L' : 'M') + x(i) + ' ' + y(i)).join(' ');
+  function pick(e: PointerEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    onChange(Math.max(0, Math.min(last, Math.round(((e.clientX - rect.left) / rect.width) * last))));
+  }
+  return (
+    <Panel
+      className="shelf"
+      title="Дефицит по часам"
+      note="Сколько позиций может закончиться с момента поставки"
+      action={
+        <div className="time-nav num">
+          <Button icon disabled={!slot} aria-label="На час раньше" onClick={() => onChange(slot - 1)}>
+            <ChevronLeft size={16} />
+          </Button>
+          <b>
+            {slotTime(slot)}
+            {slot >= 18 && <sup> +1</sup>}
+          </b>
+          <Button icon disabled={slot === last} aria-label="На час позже" onClick={() => onChange(slot + 1)}>
+            <ChevronRight size={16} />
+          </Button>
         </div>
-        <div className="min-w-0 flex-1">
-          <div ref={track} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); pick(e); }}
-            onPointerMove={(e) => e.buttons && pick(e)}
-            className="relative flex h-52 cursor-ew-resize touch-pan-y gap-[3px] border-b-[6px] border-ink/80 sm:h-64 sm:gap-1.5">
-            {curve.map((point, i) => {
-              const left = 1 - point.pairs / total;
-              return (
-                <div key={point.slot} title={`${point.label}: в наличии ${percent(left, 1)}`}
-                  className={`flex h-full flex-1 flex-col-reverse gap-[2px] rounded-t-sm transition-colors duration-200 ${i === slot ? 'bg-tag/35' : ''}`}>
-                  {Array.from({ length: ROWS }, (_, row) => {
-                    const fill = Math.min(1, Math.max(0, left * ROWS - row));
-                    return (
-                      <div key={row} className="relative flex-1 overflow-hidden rounded-[2px] bg-ink/[0.06]">
-                        <motion.div className="absolute inset-0 origin-bottom"
-                          style={{ background: i <= slot ? 'var(--s1)' : 'color-mix(in oklab, var(--s1) 42%, var(--surface))', transition: 'background-color 200ms' }}
-                          initial={still ? false : { scaleY: 0 }} animate={{ scaleY: fill }}
-                          transition={{ duration: 0.35, delay: still ? 0 : i * 0.012 + row * 0.025, ease: 'easeOut' }} />
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
+      }
+    >
+      <div
+        className="plot num"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pick(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) pick(e);
+        }}
+      >
+        {[0, 1, 2, 3, 4].map((t) => (
+          <div key={t} className="gridline" style={{ top: t * 25 + '%' }}>
+            <span>{number((top * (4 - t)) / 4, top < 4 ? 1 : 0)}</span>
           </div>
-          <input type="range" min={0} max={curve.length - 1} value={slot} onChange={(e) => onChange(Number(e.target.value))}
-            aria-label="Время" aria-valuetext={`${slotTime(slot)}, закончатся ${number(gone)} позиций`}
-            className="shelf-range mt-3 block w-full" />
-          <div aria-hidden className="num relative mt-1 h-5 text-xs text-muted">
-            {curve.filter((p) => p.slot % 3 === 0).map((p) => (
-              <span key={p.slot} className={p.slot % 6 ? 'absolute hidden -translate-x-1/2 sm:block' : 'absolute -translate-x-1/2'}
-                style={{ left: `${((p.slot + 0.5) / curve.length) * 100}%` }}>{p.label}</span>
-            ))}
-          </div>
+        ))}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
+          <defs>
+            <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
+              <stop stopColor="var(--s1)" stopOpacity=".35" />
+              <stop offset="1" stopColor="var(--s1)" stopOpacity=".02" />
+            </linearGradient>
+          </defs>
+          <path d={line + ' L100 100 H0 Z'} fill={'url(#' + id + ')'} />
+          <path
+            d={line}
+            fill="none"
+            stroke="var(--s1)"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <div className="plot-marker" style={{ left: x(slot) + '%' }}>
+          <i style={{ top: y(slot) + '%' }} />
+          <b style={{ top: y(slot) + '%' }} className={slot > last / 2 ? 'on-left' : ''}>
+            {number(curve[slot].pairs)}
+          </b>
         </div>
+        {curve.map(
+          (p, i) =>
+            ((i % 3 === 0 && last - i > 2) || i === last) && (
+              <span
+                key={i}
+                className={'tick ' + (i % 6 && i !== last ? 'hidden sm:inline' : '')}
+                style={{ left: x(i) + '%' }}
+              >
+                {p.label}
+              </span>
+            ),
+        )}
       </div>
-    </section>
+      <input
+        type="range"
+        min={0}
+        max={last}
+        value={slot}
+        onChange={(e) => onChange(Number(e.target.value))}
+        aria-label="Время"
+        aria-valuetext={slotTime(slot) + ', ожидается дефицит по ' + number(curve[slot].pairs) + ' позициям'}
+        className="shelf-range"
+        style={{ backgroundSize: x(slot) + '% 5px, 100% 5px' }}
+      />
+    </Panel>
+  );
+}
+
+export function SupplyRing({ report, slot }: { report: Report; slot: number }) {
+  const total = report.summary.pairs;
+  const empty = Math.round(report.day_curve[slot].pairs);
+  const fraction = total ? report.day_curve[slot].pairs / total : 0;
+  return (
+    <Panel
+      className="supply"
+      title="Наличие на полках"
+      note={'Ожидаемое распределение к ' + slotTime(slot) + (slot >= 18 ? ' (+1 день)' : '')}
+    >
+      <div className="supply-body num">
+        <div
+          className="stock-ring"
+          style={{ background: 'conic-gradient(var(--s1) ' + (1 - fraction) * 100 + '%, var(--tag) 0)' }}
+        >
+          <div>
+            <b>{percent(1 - fraction, 1)}</b>
+            <span>в наличии</span>
+          </div>
+        </div>
+        <dl>
+          <div>
+            <dt>В наличии</dt>
+            <dd>{number(total - empty)}</dd>
+          </div>
+          <div>
+            <dt>Дефицит</dt>
+            <dd>{number(empty)}</dd>
+          </div>
+        </dl>
+      </div>
+    </Panel>
   );
 }

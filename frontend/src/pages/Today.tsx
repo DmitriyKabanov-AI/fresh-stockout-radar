@@ -1,49 +1,104 @@
+import { ArrowUpRight, Boxes, Clock3, BellRing, TrendingDown } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePredictions, useStores } from '../api/client';
 import type { PredictionRow } from '../api/types';
 import { useReportData } from '../app/ReportContext';
 import { RankList } from '../components/middle/RankList';
-import { ShelfDay } from '../components/middle/ShelfDay';
-import { Facts, Message, Panel, Skeleton, buttonClass, ripple } from '../components/ui';
+import { ForecastTitle, ShelfDay, SupplyRing } from '../components/middle/ShelfDay';
+import { Message, Panel, Skeleton, Stats, buttonClass } from '../components/ui';
 import { PairDrawer } from '../features/risks/PairDrawer';
 import { RiskTable } from '../features/risks/RiskTable';
-import { cityName, formatDay, number, percent, slotTime } from '../lib/format';
+import { cityName, number, percent, slotTime } from '../lib/format';
 
 export default function Today() {
   const report = useReportData();
-  // Начинаем с часа, к которому наступит половина ожидаемых дефицитов.
+  const { summary: s, cost, day_curve: curve } = report;
   const [slot, setSlot] = useState(() =>
-    report.day_curve.findIndex((p) => p.pairs >= report.summary.expected_stockouts / 2));
+    Math.max(
+      0,
+      curve.findIndex((p) => p.pairs >= s.expected_stockouts / 2),
+    ),
+  );
   const [open, setOpen] = useState<PredictionRow>();
-  const list = usePredictions(report.run_id, { alerts_only: true, before_slot: slot, sort: 'lost_demand', limit: 8 });
+  const list = usePredictions(report.run_id, {
+    alerts_only: true,
+    before_slot: slot,
+    sort: 'lost_demand',
+    limit: 8,
+  });
   const stores = useStores(report.run_id);
-  const { summary: s, cost } = report;
   return (
-    <div className="space-y-6">
-      <ShelfDay report={report} slot={slot} onChange={setSlot} />
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <Panel title={`Заказать в первую очередь: закончатся до ${slotTime(slot)}`}
-          note="Позиции выше порога риска, сначала с наибольшими потерями спроса."
-          action={<Link to="/risks?alerts=1" onPointerDown={ripple} className={buttonClass('primary')}>Открыть очередь</Link>}>
-          {list.error ? <Message title="Список не загрузился">{list.error.message}</Message>
-            : !list.data ? <Skeleton className="h-80" />
-            : list.data.rows.length ? <RiskTable rows={list.data.rows} report={report} onOpen={setOpen} dim={list.isPlaceholderData} />
-            : <Message title={`До ${slotTime(slot)} предупреждений нет`}>Сдвиньте время вправо: основная часть дефицитов приходится на вечер.</Message>}
+    <>
+      <ForecastTitle report={report} slot={slot} />
+      <div className="space-y-5">
+        <Stats
+          items={[
+            ['Всего позиций', number(s.pairs), 'Пары «магазин и товар»', Boxes, 'mint'],
+            ['Предупреждения', number(s.alerts), 'Риск от ' + percent(cost.threshold, 1), BellRing, 'amber'],
+            ['Часов без товара', number(s.expected_hours), 'По всем позициям за день', Clock3, 'sky'],
+            [
+              'Потери спроса',
+              s.demand ? percent(s.lost_demand / s.demand, 1) : '—',
+              number(s.lost_demand, 2) + ' из ' + number(s.demand, 2) + ' ед.',
+              TrendingDown,
+              'rose',
+            ],
+          ]}
+        />
+        <div className="analysis-grid">
+          <ShelfDay report={report} slot={slot} onChange={setSlot} />
+          <SupplyRing report={report} slot={slot} />
+        </div>
+        <Panel
+          title={'В первую очередь к ' + slotTime(slot) + (slot >= 18 ? ' (+1 день)' : '')}
+          note="До восьми предупреждений с наибольшими потерями спроса"
+          action={
+            <Link to={'/risks?alerts=1&before_slot=' + slot} className={buttonClass('primary')}>
+              Открыть очередь <ArrowUpRight size={17} />
+            </Link>
+          }
+        >
+          {list.error ? (
+            <Message title="Список не загрузился">{list.error.message}</Message>
+          ) : !list.data ? (
+            <Skeleton className="h-80" />
+          ) : list.data.rows.length ? (
+            <RiskTable rows={list.data.rows} report={report} onOpen={setOpen} dim={list.isPlaceholderData} />
+          ) : (
+            <Message title="К этому часу предупреждений нет">Выберите более поздний час на графике.</Message>
+          )}
         </Panel>
-        <Panel title="Итог цикла" note={`Поставка ${formatDay(report.target_date)}, 06:00`}>
-          <Facts items={[
-            ['Выше порога риска', `${number(s.alerts)} из ${number(s.pairs)}`, `порог ${percent(cost.threshold)}`],
-            ['Ожидается дефицитов', number(s.expected_stockouts), 'сумма вероятностей'],
-            ['Часов без товара', number(s.expected_hours), 'по всем позициям, 6:00–22:00'],
-            ['Потери спроса', percent(s.lost_demand / Math.max(s.demand, 1e-9), 1), 'от прогноза на день'],
-          ]} />
+        <Panel
+          title="Магазины с наибольшими потерями"
+          note="Прогноз за весь цикл"
+          action={
+            <Link to="/stores" className={buttonClass()}>
+              Все магазины <ArrowUpRight size={17} />
+            </Link>
+          }
+        >
+          {stores.error ? (
+            <Message title="Магазины не загрузились">{stores.error.message}</Message>
+          ) : stores.data ? (
+            <RankList
+              rows={stores.data}
+              limit={6}
+              idKey="store_id"
+              name="Магазин"
+              detail={(r) => cityName(r.city_id, report.labels.cities)}
+            />
+          ) : (
+            <Skeleton className="h-64" />
+          )}
         </Panel>
       </div>
-      <Panel title="Магазины с наибольшими потерями" action={<Link to="/stores" onPointerDown={ripple} className={buttonClass()}>Все магазины</Link>}>
-        {stores.data ? <RankList rows={stores.data} limit={6} idKey="store_id" name="Магазин" detail={(r) => cityName(r.city_id, report.labels.cities)} /> : <Skeleton className="h-64" />}
-      </Panel>
-      <PairDrawer report={report} store={open?.store_id} product={open?.product_id} onClose={() => setOpen(undefined)} />
-    </div>
+      <PairDrawer
+        report={report}
+        store={open?.store_id}
+        product={open?.product_id}
+        onClose={() => setOpen(undefined)}
+      />
+    </>
   );
 }

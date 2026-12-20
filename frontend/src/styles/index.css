@@ -1,5 +1,8 @@
 @import 'tailwindcss';
 @import './monitoring.css';
+@import './dashboard.css';
+@import './models.css';
+@import './operations.css';
 @import '@fontsource-variable/golos-text';
 @import '@fontsource-variable/sofia-sans-extra-condensed';
 
@@ -7,7 +10,7 @@
 
 /* Холодильная витрина: прохладный фон, бутылочный зелёный, жёлтый ценник, свёкла для риска. */
 :root {
-  --bg: #e9f0f0;
+  --bg: #eef4f3;
   --surface: #ffffff;
   --sunken: #f3f7f7;
   --line: #d3dfde;
@@ -19,6 +22,7 @@
   --tag-ink: #2b2200;
   --beet: #b3264a;
   --beet-soft: #f8dfe6;
+  --violet: #9266cf;
   --s1: #0f8a63;
   --s2: #d9830f;
   --s3: #3f6fd8;
@@ -81,7 +85,7 @@
 @layer components {
   .num { font-variant-numeric: tabular-nums; }
   .field {
-    @apply h-10 rounded-md border border-line bg-surface px-3 text-sm text-ink transition-colors duration-200 hover:border-muted;
+    @apply h-10 rounded-xl border border-line bg-surface px-3 min-w-0 max-w-full text-sm text-ink transition-colors duration-200 hover:border-muted;
   }
   .th { @apply px-3 py-2.5 text-left text-[13px] font-medium text-muted; }
   .td { @apply px-3 py-2.5 align-middle; }
@@ -121,17 +125,4 @@
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
-/* Ползунок времени в виде ценника на рейке полки. */
-.shelf-range { appearance: none; height: 28px; background: transparent; cursor: ew-resize; }
-.shelf-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
-.shelf-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
-.shelf-range::-webkit-slider-thumb {
-  appearance: none; width: 30px; height: 24px; margin-top: -10px; border-radius: 4px;
-  background: var(--tag); border: 2px solid var(--ink); transition: transform 180ms;
-}
-.shelf-range::-moz-range-thumb {
-  width: 26px; height: 20px; border-radius: 4px; background: var(--tag); border: 2px solid var(--ink); transition: transform 180ms;
-}
-.shelf-range:hover::-webkit-slider-thumb { transform: scale(1.1); }
-.shelf-range:active::-webkit-slider-thumb { transform: scale(1.18); }
 .plain-range { accent-color: var(--leaf); }

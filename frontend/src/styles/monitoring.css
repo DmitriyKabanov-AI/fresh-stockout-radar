@@ -184,7 +184,7 @@
   .mc-tools .report-tool, .mc-sorting { height: 37px; font-size: 11.5px; }
 }
 
-.spark-panel { scroll-margin-top: 175px; }
+.spark-panel { scroll-margin-top: 8px; }
 .spark-mode { border-radius: 999px; background: var(--leaf-soft); color: var(--leaf); padding: 3px 10px; font-size: 11.5px; font-weight: 600; }
 .spark-version, .spark-clock, .spark-diff, .spark-stats dd, .spark-sql td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .spark-context, .spark-version, .spark-verify-info, .spark-meta, .spark-footer { color: var(--muted); font-size: 12px; }
@@ -265,8 +265,6 @@
   .spark-list-head .report-tool { padding-inline: 8px; }
 }
 @media (max-width: 639px) {
-  .radar-nav a { font-size: clamp(10px, 3.13vw, 14px); padding: 10px 1px; }
-  .radar-nav a > span:first-child { left: 1px; right: 1px; height: 3px; }
   .curve-tools [role=group] button { padding: 7px 8px; font-size: 12px; }
 }
 @media (max-width: 360px) {

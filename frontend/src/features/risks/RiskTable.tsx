@@ -1,55 +1,107 @@
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from 'lucide-react';
 import type { PredictionRow, Report, SortKey } from '../../api/types';
 import { RiskTag } from '../../components/ui';
 import { categoryName, cityName, number, slotTime } from '../../lib/format';
 
 const COLUMNS: { key: SortKey; label: string }[] = [
-  { key: 'probability', label: 'Риск' }, { key: 'onset_slot', label: 'Закончится около' },
-  { key: 'expected_hours', label: 'Часов без товара' }, { key: 'lost_demand', label: 'Потери спроса' },
+  { key: 'probability', label: 'Риск' },
+  { key: 'onset_slot', label: 'Начало' },
+  { key: 'expected_hours', label: 'Часов без товара' },
+  { key: 'lost_demand', label: 'Потери спроса' },
   { key: 'demand_forecast', label: 'Прогноз спроса' },
 ];
 
-export function RiskTable({ rows, report, sort, descending, onSort, onOpen, dim }: {
-  rows: PredictionRow[]; report: Report; sort?: SortKey; descending?: boolean;
-  onSort?: (key: SortKey) => void; onOpen: (r: PredictionRow) => void; dim?: boolean;
+export function RiskTable({
+  rows,
+  report,
+  sort,
+  descending,
+  onSort,
+  onOpen,
+  dim,
+}: {
+  rows: PredictionRow[];
+  report: Report;
+  sort?: SortKey;
+  descending?: boolean;
+  onSort?: (key: SortKey) => void;
+  onOpen: (r: PredictionRow) => void;
+  dim?: boolean;
 }) {
+  const max = Math.max(...rows.map((r) => r.lost_demand), 1e-9);
   return (
-    <div className={`overflow-x-auto transition-opacity duration-200 ${dim ? 'opacity-55' : ''}`}>
-      <table aria-busy={!!dim} className="w-full min-w-[760px] text-sm">
-        <thead>
-          <tr className="border-b border-line">
-            <th className="th">Магазин и товар</th>
-            {COLUMNS.map((c) => (
-              <th key={c.key} className="th text-right" aria-sort={sort === c.key ? (descending ? 'descending' : 'ascending') : undefined}>
-                {onSort ? (
-                  <button type="button" onClick={() => onSort(c.key)}
-                    className={`inline-flex items-center gap-1 rounded transition-colors duration-200 hover:text-ink ${sort === c.key ? 'text-ink' : ''}`}>
-                    {c.label}
-                    <svg viewBox="0 0 10 10" aria-hidden className={`size-2 transition duration-200 ${sort === c.key ? '' : 'opacity-30'} ${sort === c.key && !descending ? 'rotate-180' : ''}`}>
-                      <path d="M1 2h8L5 9Z" fill="currentColor" />
-                    </svg>
-                  </button>
-                ) : c.label}
-              </th>
-            ))}
+    <div className={dim ? 'opacity-55' : ''}>
+      <table
+        aria-label="Прогноз по позициям"
+        aria-busy={!!dim}
+        className="ledger risk-table num"
+        role="table"
+      >
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col">Магазин и товар</th>
+            {COLUMNS.map((c) => {
+              const Icon = sort !== c.key ? ArrowUpDown : descending ? ArrowDown : ArrowUp;
+              return (
+                <th
+                  scope="col"
+                  key={c.key}
+                  aria-sort={sort === c.key ? (descending ? 'descending' : 'ascending') : undefined}
+                >
+                  {onSort ? (
+                    <button type="button" onClick={() => onSort(c.key)}>
+                      {c.label}
+                      <Icon size={13} aria-hidden />
+                    </button>
+                  ) : (
+                    c.label
+                  )}
+                </th>
+              );
+            })}
+            <th aria-hidden />
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.map((r) => (
-            <tr key={`${r.store_id}-${r.product_id}`} onClick={() => onOpen(r)}
-              className="cursor-pointer border-b border-line/60 transition-colors duration-200 hover:bg-sunken">
-              <td className="td">
-                <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(r); }} className="rounded text-left font-medium text-leaf hover:underline">
+            <tr key={r.store_id + '-' + r.product_id} onClick={() => onOpen(r)} role="row">
+              <td role="cell">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(r);
+                  }}
+                >
                   Магазин {r.store_id}, товар {r.product_id}
                 </button>
-                <div className="text-[13px] text-muted">
-                  {cityName(r.city_id, report.labels.cities)}, {categoryName(r.first_category_id, report.labels.categories).toLowerCase()}
+                <small>
+                  {cityName(r.city_id, report.labels.cities)} ·{' '}
+                  {categoryName(r.first_category_id, report.labels.categories)}
+                </small>
+              </td>
+              <td role="cell" data-label="Риск">
+                <RiskTag value={r.probability} threshold={report.cost.threshold} />
+              </td>
+              <td role="cell" data-label="Начало">
+                {slotTime(r.onset_slot)}
+                {r.onset_slot >= 18 && <sup> +1</sup>}
+              </td>
+              <td role="cell" data-label="Часов без товара">
+                {number(r.expected_hours, 1)}
+              </td>
+              <td role="cell" data-label="Потери спроса">
+                <b>{number(r.lost_demand, 3)}</b>
+                <div className="loss-track">
+                  <i style={{ width: (r.lost_demand / max) * 100 + '%' }} />
                 </div>
               </td>
-              <td className="td text-right"><RiskTag value={r.probability} threshold={report.cost.threshold} /></td>
-              <td className="td num text-right">{slotTime(r.onset_slot)}</td>
-              <td className="td num text-right">{number(r.expected_hours, 1)}</td>
-              <td className="td num text-right font-semibold">{number(r.lost_demand, 3)}</td>
-              <td className="td num text-right">{number(r.demand_forecast, 2)}</td>
+              <td role="cell" data-label="Прогноз спроса">
+                {number(r.demand_forecast, 2)}
+              </td>
+              <td aria-hidden>
+                <ChevronRight size={16} />
+              </td>
             </tr>
           ))}
         </tbody>

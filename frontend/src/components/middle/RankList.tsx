@@ -1,42 +1,71 @@
 import { Link } from 'react-router-dom';
+import { ArrowUpRight } from 'lucide-react';
 import type { GroupRow } from '../../api/types';
 import { number, percent, slotTime } from '../../lib/format';
 
-/** Рейтинг магазинов или товаров. Полоса — потери спроса относительно первого места. */
-export function RankList({ rows, idKey, name, detail, limit }: {
-  rows: GroupRow[]; idKey: 'store_id' | 'product_id'; name: string; detail: (r: GroupRow) => string; limit?: number;
+export function RankList({
+  rows,
+  idKey,
+  name,
+  detail,
+  limit,
+}: {
+  rows: GroupRow[];
+  idKey: 'store_id' | 'product_id';
+  name: string;
+  detail: (r: GroupRow) => string;
+  limit?: number;
 }) {
   const max = Math.max(...rows.map((r) => r.lost_demand), 1e-9);
   const param = idKey === 'store_id' ? 'store' : 'product';
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[620px] text-sm">
-        <thead><tr className="border-b border-line">
-          <th className="th">{name}</th><th className="th text-right">Под риском</th>
-          <th className="th text-right">Средний риск</th><th className="th text-right">Обычно пусто с</th>
-          <th className="th w-[34%]">Ожидаемые потери спроса</th>
-        </tr></thead>
-        <tbody>
-          {rows.slice(0, limit).map((r) => (
-            <tr key={r[idKey]} className="border-b border-line/60 transition-colors duration-200 hover:bg-sunken">
-              <td className="td">
-                <Link to={`/risks?${param}=${r[idKey]}`} className="rounded font-medium text-leaf hover:underline">{name} {r[idKey]}</Link>
-                <div className="text-[13px] text-muted">{detail(r)}</div>
-              </td>
-              <td className="td num text-right">{r.alerts} из {r.pairs}</td>
-              <td className="td num text-right">{percent(r.mean_risk)}</td>
-              <td className="td num text-right">{r.median_onset === null ? '—' : slotTime(r.median_onset)}</td>
-              <td className="td">
-                <div className="flex items-center gap-3">
-                  <div className="h-2.5 flex-1"><div className="h-full rounded-r-[4px] transition-[width] duration-300"
-                    style={{ width: `${(r.lost_demand / max) * 100}%`, background: 'var(--s4)' }} /></div>
-                  <span className="num w-24 text-right">{number(r.lost_demand, 2)} <span className="text-muted">({percent(r.demand ? r.lost_demand / r.demand : 0, 1)})</span></span>
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <table className="ledger ranking num" aria-label={'Рейтинг · ' + name} role="table">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col">{name}</th>
+          <th scope="col">Предупреждения</th>
+          <th scope="col">Средний риск</th>
+          <th scope="col" title="Медиана времени начала среди предупреждений">
+            Начало дефицита
+          </th>
+          <th scope="col">Часов без товара</th>
+          <th scope="col">Потери спроса</th>
+          <th scope="col">Доля потерь</th>
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        {rows.slice(0, limit).map((r) => (
+          <tr role="row" key={r[idKey]}>
+            <td role="cell">
+              <Link to={'/risks?' + param + '=' + r[idKey]}>
+                {name} {r[idKey]} <ArrowUpRight className="inline" size={14} aria-hidden />
+              </Link>
+              <small>{detail(r)}</small>
+            </td>
+            <td role="cell" data-label="Предупреждения">
+              {number(r.alerts)} из {number(r.pairs)}
+            </td>
+            <td role="cell" data-label="Средний риск">
+              {percent(r.mean_risk, 1)}
+            </td>
+            <td role="cell" data-label="Начало дефицита">
+              {r.median_onset === null ? '—' : slotTime(r.median_onset) + (r.median_onset >= 18 ? ' +1' : '')}
+            </td>
+            <td role="cell" data-label="Часов без товара">
+              {number(r.expected_hours, 1)}
+            </td>
+            <td role="cell" data-label="Потери спроса">
+              <b>{number(r.lost_demand, 2)}</b>
+              <div className="loss-track">
+                <i style={{ width: (r.lost_demand / max) * 100 + '%' }} />
+              </div>
+            </td>
+            <td role="cell" data-label="Доля потерь">
+              {r.demand ? percent(r.lost_demand / r.demand, 1) : '—'}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
