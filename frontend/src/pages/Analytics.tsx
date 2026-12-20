@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight, BellRing, CalendarDays, Clock3, PackageCheck, TrendingDown } from 'lucide-react';
 import { useEda, usePredictions } from '../api/client';
 import { useReportData } from '../app/ReportContext';
+import { useForecastSelection } from '../app/ForecastContext';
 import { Message, PageTitle, Panel, Skeleton, Stats, buttonClass } from '../components/ui';
 import { HourCurve, MonthlyChart } from '../features/monitoring/DatasetCharts';
 import { cityName, categoryName, formatFull, number, percent } from '../lib/format';
@@ -13,6 +14,7 @@ import Products from './Products';
 
 export default function Analytics() {
   const report = useReportData();
+  const { targetDate } = useForecastSelection();
   const eda = useEda(report.run_id);
   const snapshot = usePredictions(report.run_id,{limit:3, sort:'oos_today', observed_only:true});
   const { hash, search } = useLocation();
@@ -24,13 +26,12 @@ export default function Analytics() {
   const s = report.summary;
   return <>
     <PageTitle title="Аналитика" action={<Link to="/forecast" className={buttonClass('primary')}>Построить прогноз <ArrowUpRight size={16}/></Link>}>
-      Состояние сети по последним данным и предупреждения на следующий цикл.
+      Факт за {formatFull(report.asof)} и предупреждения на {formatFull(report.target_date)}. В шапке — выбранная дата сценария.
     </PageTitle>
     <div className="space-y-6">
       <div className="pill-row">
-        <span className="pill sky"><CalendarDays size={15}/>Факт · {formatFull(report.asof)}</span>
-        <span className="pill mint"><CalendarDays size={15}/>Прогноз · {formatFull(report.target_date)}</span>
-        <span className="pill">{number(s.stores)} магазинов · {number(s.products)} товаров</span>
+        <span className="pill sky"><CalendarDays size={15}/>Факт обучения · до {formatFull(report.splits.train.end)}</span>
+        <span className="pill mint" title="Выбранная дата сценария на вкладке «Прогноз»"><CalendarDays size={15}/>Прогноз · {formatFull(targetDate)}</span>
       </div>
       <div className="section-links" role="group" aria-label="Разделы аналитики">
         {[['next-cycle','Состояние сети'],['positions','Все позиции'],['store-analytics','Магазины'],['product-analytics','Товары'],['history','История']].map(([id, label])=><a href={'#'+id} key={id}>{label}</a>)}

@@ -145,15 +145,6 @@
 .overview-meta span, .overview-meta strong, .overview-meta code { display:block; overflow-wrap:anywhere; }
 .overview-meta span { color:var(--muted); font-size:12px; margin-bottom:3px; }
 .overview-meta strong { font-weight:620; font-size:16px; }
-.overview-period small {
-  display:block;
-  color:var(--muted);
-  font-size:12px;
-  line-height:1.55;
-  margin-top:7px;
-  padding-top:7px;
-  border-top:var(--border);
-}
 .overview-stats > .stats { grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; }
 .overview-stats .stat { padding:15px; }
 .overview-stats .stat dt { font-size:13px; gap:8px; }

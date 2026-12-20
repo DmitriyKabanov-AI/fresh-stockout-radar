@@ -201,11 +201,11 @@ it('фактический дефицит фильтруется отдельн�
   await waitFor(()=>expect(requests.some(x=>x.includes('observed_only=true') && x.includes('sort=oos_today'))).toBe(true));
 });
 
-it('обзор показывает весь период данных, отдельно Train и пять показателей', async () => {
+it('обзор показывает весь период данных без отдельного Train и пять показателей', async () => {
   open('/');
   const period = (await screen.findByText('Период данных')).closest('.overview-period')!;
   expect(within(period as HTMLElement).getByText('7 октября 2024 — 11 июля 2025')).toBeVisible();
-  expect(within(period as HTMLElement).getByText('Обучение (Train) · 7 октября 2024 — 13 апреля 2025')).toBeVisible();
+  expect(within(period as HTMLElement).queryByText(/Обучение \(Train\)/)).not.toBeInTheDocument();
 
   const stats = document.querySelector('.overview-stats .stats')!;
   expect(stats.querySelectorAll('.stat')).toHaveLength(5);
@@ -230,8 +230,48 @@ it('обзор использует период выборок и катего�
   open('/');
   expect(await screen.findByText('Период выборок')).toBeVisible();
   expect(screen.getByText('7 октября 2024 — 9 июля 2025')).toBeVisible();
-  expect(screen.getByText('Обучение (Train) · 7 октября 2024 — 13 апреля 2025')).toBeVisible();
+  expect(screen.queryByText(/Обучение \(Train\)/)).not.toBeInTheDocument();
   const category = screen.getByText('Категории').closest('.stat')!;
   expect(within(category as HTMLElement).getByText('5', { exact: true })).toBeVisible();
   expect(within(category as HTMLElement).getByText('В прогнозе', { exact: true })).toBeVisible();
+});
+
+it('дата Train и выбранная дата прогноза синхронизируются между вкладками', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const nav = within(await screen.findByRole('navigation', { name: 'Разделы' }));
+  expect(await screen.findByText('Факт обучения · до 13 апреля 2025')).toBeInTheDocument();
+  const header = within(document.querySelector('.asof') as HTMLElement);
+  expect(screen.getByText('Прогноз · 18 июля 2025')).toBeInTheDocument();
+  expect(screen.queryByText(/магазинов · .*товаров/)).not.toBeInTheDocument();
+  expect(header.getByText('Обучение до 13 апреля')).toBeInTheDocument();
+  expect(header.getByText('Прогноз на 18 июля')).toBeInTheDocument();
+
+  await user.click(nav.getByRole('link', {name:'Прогноз'}));
+  await user.click(await screen.findByRole('button', {name:'Месяц'}));
+  expect(header.getByText('Прогноз на 10 августа')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', {name:'10 августа 2025'})).toBeInTheDocument();
+
+  const slider = screen.getByRole('slider', {name:'Дней до прогноза'});
+  fireEvent.change(slider,{target:{value:'12'}});
+  expect(header.getByText('Прогноз на 23 июля')).toBeInTheDocument();
+  expect(within(document.querySelector('.scenario-date') as HTMLElement).getByText('23 июля 2025')).toBeInTheDocument();
+  expect(screen.getByText('Настройки изменены. Рассчитайте сценарий.')).toBeInTheDocument();
+  // Сохранённый результат не должен меняться до применения нового горизонта.
+  expect(screen.getByRole('heading', {name:'10 августа 2025'})).toBeInTheDocument();
+
+  await user.click(nav.getByRole('link', {name:'Аналитика'}));
+  expect(await screen.findByText('Прогноз · 23 июля 2025')).toBeInTheDocument();
+  expect(screen.getByText('Факт обучения · до 13 апреля 2025')).toBeInTheDocument();
+  expect(screen.getByText(/Факт за 11 июля 2025 и предупреждения на 12 июля 2025/)).toBeInTheDocument();
+
+  await user.click(nav.getByRole('link', {name:'Прогноз'}));
+  expect(await screen.findByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
+  await user.click(screen.getByRole('button', {name:'Рассчитать'}));
+  await waitFor(()=>expect(requests.filter(url=>url.includes('/scenario')).some(url=>url.includes('days=12'))).toBe(true));
+  expect(await screen.findByRole('heading', {name:'23 июля 2025'})).toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'День'}));
+  expect(header.getByText('Прогноз на 12 июля')).toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'Сбросить'}));
+  expect(header.getByText('Прогноз на 18 июля')).toBeInTheDocument();
 });

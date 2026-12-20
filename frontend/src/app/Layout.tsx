@@ -5,10 +5,11 @@ import { Suspense, useEffect } from 'react';
 import { NavLink, useLocation, useOutlet } from 'react-router-dom';
 import { useReport } from '../api/client';
 import { Button, Message, PageSkeleton } from '../components/ui';
-import { formatDay } from '../lib/format';
+import { formatDay, formatFull } from '../lib/format';
 import { setTheme, useTheme } from '../lib/theme';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ReportContext } from './ReportContext';
+import { ForecastContext, useForecastState } from './ForecastContext';
 import { Setup } from './Setup';
 
 const NAV = [
@@ -67,6 +68,7 @@ function ThemeButton() {
 
 export function Layout() {
   const { data: report, error, isPending, isFetching, refetch } = useReport();
+  const forecast = useForecastState(report);
   const client = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
@@ -103,11 +105,15 @@ export function Layout() {
                 Демо
               </span>
             )}
-            {report && (
+            {report && forecast && (
               <div className="asof">
-                Данные до {formatDay(report.asof)}
+                <span title={'Факт обучения · до ' + formatFull(report.splits.train.end)}>
+                  Обучение до {formatDay(report.splits.train.end)}
+                </span>
                 <br />
-                Прогноз на {formatDay(report.target_date)}
+                <span title={'Выбранная дата сценария · ' + formatFull(forecast.targetDate)}>
+                  Прогноз на {formatDay(forecast.targetDate)}
+                </span>
               </div>
             )}
             <Button onClick={() => client.invalidateQueries()} aria-label="Обновить данные" icon>
@@ -129,26 +135,28 @@ export function Layout() {
       </header>
       <main id="main" className="dashboard">
         {report ? (
-          <ReportContext.Provider value={report}>
-            {report.labels.warnings.length > 0 && (
-              <div className="mb-6">
-                <Message title="Справочник названий не прочитан">{report.labels.warnings.join('; ')}</Message>
-              </div>
-            )}
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={location.pathname + report.run_id}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.15 }}
-              >
-                <ErrorBoundary>
-                  <Suspense fallback={<PageSkeleton />}>{outlet}</Suspense>
-                </ErrorBoundary>
-              </motion.div>
-            </AnimatePresence>
-          </ReportContext.Provider>
+          <ForecastContext.Provider value={forecast}>
+            <ReportContext.Provider value={report}>
+              {report.labels.warnings.length > 0 && (
+                <div className="mb-6">
+                  <Message title="Справочник названий не прочитан">{report.labels.warnings.join('; ')}</Message>
+                </div>
+              )}
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={location.pathname + report.run_id}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                >
+                  <ErrorBoundary>
+                    <Suspense fallback={<PageSkeleton />}>{outlet}</Suspense>
+                  </ErrorBoundary>
+                </motion.div>
+              </AnimatePresence>
+            </ReportContext.Provider>
+          </ForecastContext.Provider>
         ) : isPending ? (
           <PageSkeleton />
         ) : (

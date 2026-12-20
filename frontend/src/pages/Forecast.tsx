@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useProducts, useScenario, useStores } from '../api/client';
 import type { ScenarioGroup, ScenarioQuery, ScenarioResult } from '../api/types';
 import { useReportData } from '../app/ReportContext';
+import { useForecastSelection } from '../app/ForecastContext';
 import { Chart, axis } from '../components/middle/Chart';
 import { Button, Field, Message, PageTitle, Panel, Skeleton, Stats } from '../components/ui';
 import { CsvButton } from '../features/monitoring/ReportTools';
@@ -14,11 +15,6 @@ const groups: { key: ScenarioGroup; label: string }[] = [
   { key: 'product', label: 'Товары' }, { key: 'category', label: 'Категории' }, { key: 'store', label: 'Магазины' },
 ];
 type Group = ScenarioResult['groups'][number];
-function addDays(iso: string, days: number) {
-  const d = new Date(iso + 'T00:00:00Z');
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
 function ScenarioChart({ result }: { result: ScenarioResult }) {
   const option = useCallback((c: ChartColors) => ({
     grid: { left: 10, right: 15, top: 35, bottom: 10, containLabel: true },
@@ -39,9 +35,7 @@ function ScenarioChart({ result }: { result: ScenarioResult }) {
 
 export default function Forecast() {
   const report = useReportData();
-  const initial: ScenarioQuery = { days: 7, threshold: report.cost.threshold, group_by: 'product' };
-  const [draft, setDraft] = useState<ScenarioQuery>(initial);
-  const [query, setQuery] = useState<ScenarioQuery>(initial);
+  const { initial, draft, query, patch, run: apply, targetDate } = useForecastSelection();
   const [sort, setSort] = useState<'expected' | 'mean_risk' | 'expected_pair_days' | 'alerts'>('expected');
   const [onlyRisk, setOnlyRisk] = useState(false);
   const [limit, setLimit] = useState(20);
@@ -51,8 +45,7 @@ export default function Forecast() {
   const result = scenario.data;
   const dirty = JSON.stringify(draft) !== JSON.stringify(query);
   const select = (s: string) => s === '' ? undefined : Number(s);
-  const patch = (p: Partial<ScenarioQuery>) => setDraft(old => ({ ...old, ...p }));
-  const run = (q: ScenarioQuery) => { setDraft(q); setQuery(q); setLimit(20); };
+  const run = (q: ScenarioQuery) => { apply(q); setLimit(20); };
   const name = (g: Group) => result?.group_by === 'category' ? categoryName(g.id, report.labels.categories)
     : result?.group_by === 'store' ? 'Магазин ' + g.id : 'Товар ' + g.id;
   const ranked = (result?.groups ?? []).filter(g => !onlyRisk || g.alerts > 0)
@@ -78,7 +71,9 @@ export default function Forecast() {
     </PageTitle>
     <div className="space-y-5">
       <Panel title="Настройки сценария">
-        <form onSubmit={e => { e.preventDefault(); run(draft); }} className="space-y-4">
+        {/* Точный порог модели может не совпадать с шагом ползунка 0,01.
+            Значения управляются range/select, не блокируем расчёт из-за stepMismatch. */}
+        <form noValidate onSubmit={e => { e.preventDefault(); run(draft); }} className="space-y-4">
           <div className="scenario-period">
             <div>
               <span className="caption block mb-2">Горизонт</span>
@@ -93,7 +88,7 @@ export default function Forecast() {
             </Field>
             <div className="scenario-date">
               <span>Выбранная дата</span>
-              <strong>{formatFull(addDays(report.target_date,draft.days-1))}</strong>
+              <strong>{formatFull(targetDate)}</strong>
             </div>
           </div>
           <div className="scenario-fields">

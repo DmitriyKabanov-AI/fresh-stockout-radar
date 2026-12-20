@@ -67,7 +67,6 @@ export default function Overview() {
             <div className="overview-period">
               <span>{hasDataRange ? 'Период данных' : 'Период выборок'}</span>
               <strong>{hasDataRange ? dateRange(spark!.date_min, spark!.date_max) : dateRange(train.start, test.end)}</strong>
-              <small>Обучение (Train) · {dateRange(train.start, train.end)}</small>
             </div>
             <div><span>Набор данных</span><strong>{r.source === 'demo' ? 'Синтетические данные' : r.dataset}</strong></div>
             <div><span>Рабочая модель</span><strong>{champion?.name ?? r.champion}</strong></div>

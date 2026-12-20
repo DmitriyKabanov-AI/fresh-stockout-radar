@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { scenarioDate } from '../src/app/ForecastContext';
 import { costAt } from '../src/features/monitoring/CostTuner';
 import { sortModels } from '../src/features/monitoring/ModelTable';
 import { duration, number, percent, plural, riskLevel, slotTime } from '../src/lib/format';
@@ -46,4 +47,12 @@ it('цена при пороге 0 — все ложные тревоги, пр�
   expect(costAt(first, 5)).toBeCloseTo((first.fp * 1000) / (first.fp + first.tp), 6);
   const last = sweep[sweep.length - 1];
   expect(costAt(last, 5)).toBeCloseTo((last.fn * 5000) / (last.fn + last.tn), 6);
+});
+
+it('горизонт начинается с даты прогноза и корректно пересекает границы месяцев и года', () => {
+  expect(scenarioDate('2025-07-21', 1)).toBe('2025-07-21');
+  expect(scenarioDate('2025-07-21', 7)).toBe('2025-07-27');
+  expect(scenarioDate('2025-07-21', 30)).toBe('2025-08-19');
+  expect(scenarioDate('2025-12-30', 5)).toBe('2026-01-03');
+  expect(scenarioDate('2024-02-28', 3)).toBe('2024-03-01');
 });
