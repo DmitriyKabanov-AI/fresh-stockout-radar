@@ -4,13 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "dev:mock": "vite --mode mock",
+    "dev": "vite --config vite.config.ts",
+    "dev:mock": "vite --config vite.config.ts --mode mock",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "build": "tsc --noEmit && vite build",
-    "build:mock": "vite build --mode mock --outDir dist-mock",
-    "preview": "vite preview"
+    "test": "vitest run --config vite.config.ts",
+    "build": "tsc --noEmit && vite build --config vite.config.ts",
+    "build:mock": "vite build --config vite.config.ts --mode mock --outDir dist-mock",
+    "preview": "vite preview --config vite.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/golos-text": "^5.3.1",
