@@ -83,3 +83,35 @@ def test_night_onsets_are_first_in_cycle_and_never_look_into_holdout():
     assert night[0]["at_risk"] == 2 and night[0]["onsets"] == 1
     assert night[1]["at_risk"] == 1 and night[1]["onsets"] == 1
     assert night[2]["at_risk"] == 0 and night[2]["probability"] is None
+
+
+def test_recovery_partitioned_parquet_matches_in_memory(tmp_path):
+    """Spark-style Hive partitions + wide parquet schema + midnight self-join."""
+    report = {"run_id": "test", "holdout": {"origin": "2025-06-20"}}
+    rows = []
+    for day in ("2025-05-31", "2025-06-01", "2025-06-19", "2025-06-20", "2025-06-21"):
+        for product in (1, 2):
+            hours = [0] * 24
+            if product == 1 and day in ("2025-05-31", "2025-06-19"):
+                hours[23] = 1
+            if product == 2 and day == "2025-06-20":
+                hours[0] = 1
+            dt = date.fromisoformat(day)
+            rows.append({"dt": dt, "store_id": 1, "product_id": product, "observed_status": hours,
+                         "month": dt.year * 100 + dt.month,
+                         **{f"feature_{i}": i for i in range(74)}})
+    frame = pl.DataFrame(rows)
+    for (month,), group in frame.partition_by("month", as_dict=True).items():
+        folder = tmp_path / f"month={month}"
+        folder.mkdir()
+        for i, part in enumerate(group.iter_slices(2)):
+            part.drop("month").write_parquet(folder / f"part-{i}.parquet")
+    cohort = pl.DataFrame({"store_id": [1, 1], "product_id": [1, 2], "first_category_id": [5, 6]})
+    scan = pl.scan_parquet(tmp_path / "**" / "*.parquet", hive_partitioning=True).filter(
+        pl.col("month").is_between(202505, 202506))
+    expected = recovery_profile(report, frame.lazy(), cohort)
+    actual = recovery_profile(report, scan, cohort)
+    assert actual == expected
+    assert actual["network"]["pair_days"] == 8
+    night = {h["hour"]: h for h in actual["network"]["night_onset"]}
+    assert night[0]["onsets"] == 1

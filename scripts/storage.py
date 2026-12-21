@@ -671,9 +671,14 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             col = f"{prefix}_{h}"
             expressions.append(exp.fill_null(False).cast(pl.Int64).sum().alias(col))
             cols.append(col)
+    # Polars 1.26: streaming MultiScan может падать на разветвлении плана
+    # с Hive-партициями и разными наборами проецируемых колонок.
+    # Читаем только ключи и статусы за ограниченный период один раз,
+    # затем обе ветви self-join работают с одним материализованным срезом.
     rows = (history.filter(pl.col("dt").is_between(start - timedelta(days=1), origin))
             .select("dt", "store_id", "product_id", "observed_status")
-            .join(cohort.lazy(), on=["store_id", "product_id"], how="inner"))
+            .join(cohort.lazy(), on=["store_id", "product_id"], how="inner")
+            .collect(engine="in-memory").lazy())
     previous = rows.select(
         (pl.col("dt") + pl.duration(days=1)).alias("dt"), "store_id", "product_id",
         status(23).alias("_previous_23"), day_clear.alias("_previous_clear"))
@@ -681,7 +686,7 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
              .join(previous, on=["dt", "store_id", "product_id"], how="left")
              .group_by("dt", "store_id", "first_category_id")
              .agg(pl.len().cast(pl.Int64).alias("pair_days"), *expressions)
-             .collect(engine="streaming"))
+             .collect(engine="in-memory"))
 
     def summarize(key=None):
         grouped = daily.group_by(key).agg(pl.col("dt").n_unique().alias("days"),
