@@ -302,3 +302,10 @@
   .scenario-fields { grid-template-columns:minmax(0,1fr); }
   .scenario-table td:last-child { white-space:normal; }
 }
+
+/* Фирменный знак Stockout Radar — только шапка. */
+.radar-brand-logo{display:inline-grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,var(--s1) 9%,var(--surface));border:1px solid color-mix(in srgb,var(--s1) 22%,var(--line))}
+.radar-brand-logo svg{width:31px;height:31px}
+.radar-brand-sweep{transform-origin:19px 19px;animation:radar-brand-rotation 5s linear infinite}
+@keyframes radar-brand-rotation{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.radar-brand-sweep{animation:none}}

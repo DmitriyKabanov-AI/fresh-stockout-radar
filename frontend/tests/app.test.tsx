@@ -70,6 +70,36 @@ it('почасовой график, кольцо и категории синх
   expect(within(avail).queryByRole('link',{name:/Предупреждения к/})).not.toBeInTheDocument();
 });
 
+it('поставки меняют сценарий и кольцо только с часа прибытия; базовый прогноз и факт неизменны', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  const slider=within(avail).getByRole('slider',{name:'Время'});
+  const sw=within(avail).getByRole('switch',{name:'Учитывать поставку в 08:00'});
+  const {number}=await import('../src/lib/format');
+  const data=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const out=()=>avail.querySelectorAll('.av-legend-row b')[2].textContent;
+  const base=()=>avail.querySelector('.aw-hour-bad-val')!.textContent;
+  const actual=document.querySelector('.analytics-kpis')!.textContent;
+  expect(sw).toHaveAttribute('aria-checked','false');
+  fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 08:00'}),{target:{value:'20'}});
+  fireEvent.change(slider,{target:{value:'1'}});
+  const prior=out();
+  await user.click(sw);
+  expect(sw).toHaveAttribute('aria-checked','true');
+  expect(out()).toBe(prior);
+  fireEvent.change(slider,{target:{value:'15'}});
+  expect(base()).toBe(number(data.day_curve[15].pairs));
+  expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
+  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
+  expect(document.querySelector('.analytics-kpis')!.textContent).toBe(actual);
+  await user.click(sw);
+  expect(out()).toBe(base());
+  const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));
+  expect(shares).toEqual([...shares].sort((a,b)=>a-b));
+  expect(document.querySelector('.radar-brand-logo svg')).toBeInTheDocument();
+});
+
 it('горизонт аналитики сохраняет ползунок и обновляет все срезы и дату сценария', async () => {
   const user = userEvent.setup();
   open('/analytics');

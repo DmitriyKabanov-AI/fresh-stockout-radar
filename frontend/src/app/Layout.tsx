@@ -21,14 +21,20 @@ const NAV = [
 
 function Logo() {
   return (
-    <svg viewBox="0 0 32 32" className="size-8 shrink-0" aria-hidden>
-      <rect width="32" height="32" rx="7" className="fill-ink" />
-      <g className="fill-surface">
-        <rect x="6" y="8" width="5" height="16" rx="1" />
-        <rect x="13.5" y="13" width="5" height="11" rx="1" />
-      </g>
-      <rect x="21" y="20" width="5" height="4" rx="1" className="fill-tag" />
-    </svg>
+    <span className="radar-brand-logo" aria-hidden="true">
+      <svg viewBox="0 0 38 38" fill="none">
+        <circle cx="19" cy="19" r="16" stroke="var(--s1)" strokeOpacity=".35" strokeWidth="1.4"/>
+        <circle cx="19" cy="19" r="10.5" stroke="var(--s1)" strokeOpacity=".48" strokeWidth="1.2"/>
+        <circle cx="19" cy="19" r="5" stroke="var(--s1)" strokeOpacity=".65" strokeWidth="1.2"/>
+        <g className="radar-brand-sweep">
+          <path d="M19 19 L19 3 A16 16 0 0 1 30.3 7.7 Z" fill="var(--s1)" fillOpacity=".45"/>
+          <line x1="19" y1="19" x2="19" y2="3" stroke="var(--s1)" strokeWidth="1.6" strokeLinecap="round"/>
+        </g>
+        <circle cx="25.5" cy="12" r="2" fill="var(--s4)"/>
+        <circle cx="12" cy="23" r="1.8" fill="var(--s2)"/>
+        <circle cx="22" cy="26" r="1.6" fill="var(--s1)"/>
+      </svg>
+    </span>
   );
 }
 

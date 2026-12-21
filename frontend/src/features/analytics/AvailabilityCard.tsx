@@ -39,9 +39,9 @@ function Donut({counts,active,slot,onHover,onSelect}:{counts:AvailabilityCounts;
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot}:{
+export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
-  forecastView:ReactNode;slot:number;
+  forecastView:ReactNode;slot:number;supplyView:ReactNode;scenarioActive:boolean;
 }) {
   const [expanded,setExpanded]=useState(false);
   const [search,setSearch]=useState('');
@@ -53,7 +53,9 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
   const counts=sum(filtered.map(values)),n=total(counts);
   const active=hoveredSegment ?? focusedSegment ?? selectedSegment;
   const name=category==null?'Вся сеть':categoryName(category,report.labels.categories);
-  const ranked=[...categories].sort((a,b)=>values(b)[2]-values(a)[2] || a.category_id-b.category_id);
+  // Плохое состояние — доля позиций с дефицитом или риском, а не размер категории.
+  const badShare=(c:AvailabilityCategory)=>{const v=values(c);return ratio(v[1]+v[2],total(v));};
+  const ranked=[...categories].sort((a,b)=>badShare(b)-badShare(a) || ratio(values(b)[2],total(values(b)))-ratio(values(a)[2],total(values(a))) || a.category_id-b.category_id);
   const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
   const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
   return <Panel className="av-card aw-availability" title="Наличие на полках"
@@ -73,10 +75,11 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
         </button>)}
       </div>
     </div>
-    <p className="av-definition">Прогноз к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.</p>
+    <p className="av-definition">{scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.</p>
     </div>{forecastView}</div>
+    {supplyView}
     <div className="aw-category-header">
-      <div><h3>Доступность по категориям</h3><span>По ожидаемому дефициту к {slotTime(slot)} · выберите категорию для детализации</span></div>
+      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)} · сначала проблемные категории</span></div>
       <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
     </div>
     <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>

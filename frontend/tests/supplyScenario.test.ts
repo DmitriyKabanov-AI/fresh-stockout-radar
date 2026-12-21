@@ -1,0 +1,18 @@
+import { expect, it } from 'vitest';
+import type { AvailabilityCategory } from '../src/api/types';
+import { applySupplyScenario, scenarioCurve } from '../src/features/analytics/supplyScenario';
+
+it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
+  const categories:AvailabilityCategory[]=[
+    {category_id:1,fact:[3,2,5,0],forecast:[[6,2,2,0],[4,2,4,0],[2,2,6,0]]},
+    {category_id:2,fact:[4,0,6,0],forecast:[[8,0,2,0],[6,0,4,0],[4,0,6,0]]},
+  ];
+  const supplied=applySupplyScenario(categories,[{slot:1,qty:5,enabled:true},{slot:2,qty:30,enabled:true},{slot:0,qty:99,enabled:false}]);
+  expect(scenarioCurve(supplied,3)).toEqual([4,3,0]);
+  expect(supplied[0].forecast[1]).toEqual([6.5,2,1.5,0]);
+  for(let i=0;i<categories.length;i++){
+    expect(supplied[i].fact).toEqual(categories[i].fact);
+    for(const slot of supplied[i].forecast)expect(slot.reduce((a,b)=>a+b,0)).toBeCloseTo(10);
+  }
+  expect(applySupplyScenario(categories,[{slot:0,qty:20,enabled:false}])).toEqual(categories);
+});
