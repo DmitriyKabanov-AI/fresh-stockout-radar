@@ -93,8 +93,14 @@ it('поставки меняют сценарий и кольцо только 
   expect(out()).toBe(number(Math.max(0,data.day_curve[0].pairs-covered)));
   fireEvent.change(slider,{target:{value:'15'}});
   expect(base()).toBe(number(data.day_curve[15].pairs));
-  expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-covered)));
+  expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
   expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
+  fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 06:00'}),{target:{value:'40'}});
+  expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-40)));
+  expect(avail.querySelector('.aw-hour-supply-val')).toHaveTextContent(number(Math.round(data.day_curve[15].pairs)-Math.round(Math.max(0,data.day_curve[15].pairs-40))));
+  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
+  expect(avail.querySelector('.aw-hour-reserve')).toHaveTextContent('пополнение 40');
+
   expect(document.querySelector('.analytics-kpis')!.textContent).toBe(actual);
   await user.click(sw);
   expect(out()).toBe(base());

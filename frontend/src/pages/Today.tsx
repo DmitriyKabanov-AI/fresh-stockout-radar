@@ -38,7 +38,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot}
       scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={Math.max(0,(baseline[slot]??0)-(scenario[slot]??0))} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} supplies={supplies} scope={scope}/>
       </div>}/>

@@ -4,7 +4,10 @@ export type Supply = { slot: number; qty: number; enabled: boolean };
 
 /**
  * What-if: дополнительное пополнение покрывает до qty ожидаемых позиций
- * в выбранный час; неиспользованный объём не переносится на будущие часы. Восстановленные позиции остаются в наличии до конца цикла. Это не прогноз остатков или маршрутов.
+ * начиная с выбранного часа. Неиспользованная ёмкость остаётся резервом
+ * до конца торгового дня и предотвращает последующий дефицит.
+ * Восстановленные позиции остаются в наличии до конца цикла.
+ * Это условный сценарий, не прогноз физических остатков или маршрутов.
  * Ёмкость распределяется пропорционально прогнозируемому дефициту сети.
  * Факт, вероятности ML и число позиций не изменяются.
  */
@@ -12,12 +15,14 @@ export function applySupplyScenario(categories: AvailabilityCategory[], supplies
   const slots = Math.max(0, ...categories.map(c => c.forecast.length));
   const covered = categories.map(()=>0);
   const history: number[][] = [];
+  let reserve=0;
   for(let i=0;i<slots;i++){
     const remaining = categories.map((c,j)=>Math.max(0,(c.forecast[i]?.[2]??0)-covered[j]));
     const out=remaining.reduce((a,b)=>a+b,0);
-    const capacity=supplies.reduce((n,s)=>n+(s.enabled&&s.slot===i?Math.max(0,s.qty):0),0);
-    const share=out>0?Math.min(1,capacity/out):0;
+    reserve+=supplies.reduce((n,s)=>n+(s.enabled&&s.slot===i?Math.max(0,s.qty):0),0);
+    const share=out>0?Math.min(1,reserve/out):0;
     remaining.forEach((v,j)=>{covered[j]+=v*share;});
+    reserve=Math.max(0,reserve-out*share);
     history.push([...covered]);
   }
   return categories.map((c,j)=>({

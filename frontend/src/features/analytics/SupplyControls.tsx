@@ -2,12 +2,14 @@ import type { RecoveryHour, RecoveryProfile, RecoveryScope } from '../../api/typ
 import type { Supply } from './supplyScenario';
 import { formatShort, number, percent, slotTime } from '../../lib/format';
 
-export function SupplyControls({supplies, typical, profile, recovery, scope, slot, maxPairs, onChange}:{
+export function SupplyControls({supplies, typical, profile, recovery, scope, slot, maxPairs, covered, onChange}:{
   supplies:Supply[]; typical:RecoveryHour[]; profile?:RecoveryScope; recovery:RecoveryProfile|null;
-  scope:string;slot:number;maxPairs:number;onChange:(rows:Supply[])=>void;
+  scope:string;slot:number;maxPairs:number;covered:number;onChange:(rows:Supply[])=>void;
 }) {
   const count=supplies.filter(s=>s.enabled).length;
   const arrived=supplies.filter(s=>s.enabled&&s.slot<=slot).length;
+  const capacity=supplies.filter(s=>s.enabled&&s.slot<=slot).reduce((n,s)=>n+s.qty,0);
+  const reserve=Math.max(0,capacity-covered);
   const update=(i:number,patch:Partial<Supply>)=>onChange(supplies.map((s,j)=>i===j?{...s,...patch}:s));
   return <section className="aw-supplies" aria-label="Сценарные поставки">
     <div className="aw-supply-head">
@@ -32,12 +34,12 @@ export function SupplyControls({supplies, typical, profile, recovery, scope, slo
           <div className="aw-recovery-fact num" title={number(h.restored)+' переходов 1→0 из '+number(h.previous_deficit)+' случаев предыдущего дефицита'}>
             <b>{number(h.mean_restored,1)} поз./день</b><span>{h.probability===null?'—':percent(h.probability,1)} восстановлений*</span>
           </div>
-          <label className="aw-supply-qty"><span>Сценарий</span><input type="number" step={1} min={0} max={maxPairs} value={s.qty} aria-label={'Объём поставки в '+slotTime(s.slot)}
+          <label className="aw-supply-qty"><span>Пополнение, поз.</span><input type="number" step={1} min={0} max={maxPairs} value={s.qty} aria-label={'Объём поставки в '+slotTime(s.slot)}
             onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
         </div>})}
       </div>
-      <p className="aw-supply-note"><span className="num">Учтено к {slotTime(slot)}: {arrived} из {count} включённых · до {number(supplies.filter(s=>s.enabled&&s.slot<=slot).reduce((n,s)=>n+s.qty,0))} поз.</span>
-        * Доля восстановлений среди позиций с дефицитом в предыдущий час. Объём по умолчанию — среднее число переходов 1→0 за наблюдавшийся день. Это не подтверждённые поставки; переключатели моделируют дополнительное восстановление сверх базового ML-прогноза. Неиспользованный объём не переносится на следующие часы.</p>
+      <p className="aw-supply-note"><span className="num">К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. пополнения. Закрыто {number(covered)} · резерв {number(reserve)} поз.</span>
+        * Доля восстановлений среди позиций с дефицитом в предыдущий час. Объём по умолчанию — среднее число переходов 1→0 за наблюдавшийся день. Это не подтверждённые поставки; переключатели моделируют дополнительное восстановление сверх базового ML-прогноза. Неиспользованный объём остаётся резервом до конца торгового дня; закрытие ограничено прогнозируемым дефицитом.</p>
     </>}
   </section>;
 }

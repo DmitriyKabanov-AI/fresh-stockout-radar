@@ -159,3 +159,57 @@
 .aw-forecast{justify-content:flex-start}
 @media(min-width:1051px){.aw-forecast .aw-hourly-supply .plot{height:240px}}
 @media(max-width:420px){.aw-distribution .aw-supplies{padding:9px}.aw-recovery-fact span{overflow-wrap:anywhere}}
+
+/* Почасовой график: обе колонки имеют одну высоту, график занимает свободное место. */
+.aw-forecast .aw-hourly-supply.panel{display:flex;flex-direction:column;flex:1;min-width:0}
+.aw-hourly-supply .aw-hour-legend{gap:9px 16px;margin:6px 0 0;font-size:12px}
+.aw-hourly-supply .aw-hour-legend i{width:21px}
+.aw-hourly-supply .aw-hour-legend .aw-hour-delivery{width:9px;height:9px;border-radius:3px}
+.aw-forecast .aw-hourly-supply .plot{
+  flex:1 0 280px;height:auto;min-height:280px;
+  margin:calc(18px + var(--flag-lanes,1)*26px) 15px 38px 46px;
+}
+.aw-hourly-supply .gridline{border-color:#34443d}
+.aw-hourly-supply .gridline span,.aw-hourly-supply .tick{font-size:11px}
+.aw-hourly-supply .aw-hour-flag{border-color:#83acf96b}
+.aw-hourly-supply .aw-hour-flag[data-arrived=true]{border-color:#83acf9c9}
+.aw-hourly-supply .aw-hour-flag>span{
+  top:calc(-12px - (var(--flag-lane,0) + 1)*26px);
+  border-radius:999px;line-height:1.15;padding:5px 8px;font-size:11px;font-weight:650;
+  background:#162332;color:#a8c7ff;border-color:#587bb0;opacity:1;
+}
+.aw-hourly-supply .aw-hour-flag[data-arrived=true]>span{background:#3869ba;border-color:#6998ed;color:#fff}
+.aw-hourly-supply .aw-hour-flag[data-edge=start]>span{transform:translateX(-12%)}
+.aw-hourly-supply .aw-hour-flag[data-edge=end]>span{transform:translateX(-88%)}
+.aw-hourly-supply .aw-hour-flag i{width:8px;height:8px;left:-4px;bottom:-4px;background:#83acf9}
+.aw-hourly-supply .aw-dual-marker{z-index:2;border-left:1px solid #a3b5ad70}
+.aw-hourly-supply .aw-dual-marker i{width:13px;height:13px;border-width:2px;box-shadow:none}
+.aw-hourly-supply .aw-dual-marker b{left:0;right:auto;transform:translate(-50%,calc(-100% - 12px));padding:5px 9px;border-radius:8px;font-size:12px;font-weight:700}
+.aw-hourly-supply .aw-dual-marker b.aw-label-scenario[data-separated=true]{transform:translate(-50%,12px)}
+.aw-hourly-supply .aw-dual-marker b.aw-label-scenario[data-separated=true][data-low=true]{transform:translate(-50%,8px)}
+.aw-hourly-supply .aw-dual-marker[data-edge=start] b{left:0;transform:translate(8px,calc(-100% - 12px))}
+.aw-hourly-supply .aw-dual-marker[data-edge=start] b.aw-label-scenario[data-separated=true]{transform:translate(8px,8px)}
+.aw-hourly-supply .aw-dual-marker[data-edge=end] b{transform:translate(calc(-100% - 8px),calc(-100% - 12px))}
+.aw-hourly-supply .aw-dual-marker[data-edge=end] b.aw-label-scenario[data-separated=true]{transform:translate(calc(-100% - 8px),8px)}
+.aw-hourly-supply .shelf-range{margin:0 15px 0 46px;width:calc(100% - 61px);height:22px;border-radius:999px}
+.aw-hourly-supply .shelf-range:focus-visible{outline:2px solid #83acf9;outline-offset:3px}
+.aw-hourly-supply .aw-hour-stats{grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-top:18px}
+.aw-hourly-supply .aw-hour-stats>div{border:1px solid #34443d;padding:11px;border-radius:11px}
+.aw-hourly-supply .aw-hour-stats small{line-height:1.3}
+.aw-hourly-supply .aw-hour-stats strong{font-size:23px}
+.aw-hourly-supply .aw-hour-stats .aw-hour-next{font-size:15px;line-height:1.5}
+.aw-hour-reserve{color:var(--muted);font-size:11px;line-height:1.5;margin:10px 0 0;overflow-wrap:anywhere}
+.aw-hour-reserve b{color:var(--hour-supply);font-weight:650}
+@media(max-width:1050px){.aw-forecast .aw-hourly-supply .plot{flex:0 0 auto;height:clamp(230px,40vw,360px);min-height:0}}
+@media(max-width:420px){
+  .aw-forecast .aw-hourly-supply .plot{height:235px;margin-left:35px;margin-right:11px}
+  .aw-hourly-supply .shelf-range{margin-left:35px;margin-right:11px;width:calc(100% - 46px)}
+  .aw-hourly-supply .aw-hour-flag>span{font-size:10px;padding:4px 6px}
+  .aw-hourly-supply .aw-hour-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .aw-hourly-supply .aw-hour-stats>div{padding:9px}
+  .aw-hourly-supply .aw-hour-stats strong{font-size:20px}
+  .aw-supply-qty{flex-wrap:wrap}
+  .aw-supply-qty input{max-width:100%;width:100%}
+}
+.aw-forecast .aw-hourly-supply .plot{margin-bottom:59px}
+.aw-hourly-supply .tick{top:calc(100% + 35px)}
