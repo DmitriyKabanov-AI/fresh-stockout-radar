@@ -4,7 +4,7 @@ import { Chart, axis } from '../../components/middle/Chart';
 import { cityName, percent, slotTime } from '../../lib/format';
 import type { ChartColors } from '../../lib/theme';
 
-/** Доля пустых полок: город × час, начиная с поставки в 6:00. */
+/** Доля пустых полок: город × час, начиная с 06:00. */
 export function CityHeatmap({
   eda,
   labels,

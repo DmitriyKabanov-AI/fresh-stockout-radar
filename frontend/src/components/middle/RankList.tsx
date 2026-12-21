@@ -25,7 +25,7 @@ export function RankList({
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col">{name}</th>
-          <th scope="col" title="Фактический дефицит в часы торговли выбранного дня">Факт дефицита</th><th scope="col">Предупреждения</th>
+          <th scope="col" title="Фактический дефицит в прогнозном цикле выбранного дня">Факт дефицита</th><th scope="col">Предупреждения</th>
           <th scope="col">Средний риск</th>
           <th scope="col" title="Медиана времени начала среди предупреждений">
             Начало дефицита

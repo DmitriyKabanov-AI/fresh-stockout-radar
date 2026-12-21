@@ -35,7 +35,7 @@ export function HourCurve({ eda }: { eda: Eda }) {
     }),
     [rows],
   );
-  return <Chart option={option} label="Доля пустых полок по часам от поставки" />;
+  return <Chart option={option} label="Доля пустых полок по часам от 06:00" />;
 }
 
 export function MonthlyChart({ eda }: { eda: Eda }) {

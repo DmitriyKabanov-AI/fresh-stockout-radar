@@ -59,7 +59,7 @@ export default function Overview() {
         <section className="overview-hero">
           <div>
             <span className="pill mint"><Radar size={15}/>Мониторинг наличия</span>
-            <h2>Предупреждаем дефицит до следующей поставки</h2>
+            <h2>Предупреждаем дефицит на весь суточный цикл</h2>
             <p>История продаж и наличия помогает выявлять товары с риском исчезновения с полок, оценивать потери спроса и планировать проверку запасов. Выберите раздел для работы с данными.</p>
             <Link to="/analytics" className={buttonClass('primary')}>Перейти в аналитику <ArrowUpRight size={18}/></Link>
           </div>

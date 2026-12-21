@@ -19,7 +19,7 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
       {type:'line',name:'Факт',data:rows.map(r=>r.actual),symbol:'circle',symbolSize:4,lineStyle:{width:2,color:c.series[3]},itemStyle:{color:c.series[3]}},
     ],
   }),[rows]);
-  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)}
+  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
     action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
       ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
       ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),

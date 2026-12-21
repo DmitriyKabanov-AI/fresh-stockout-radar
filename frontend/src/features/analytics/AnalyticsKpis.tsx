@@ -46,7 +46,7 @@ export function AnalyticsKpis({data,threshold}:{data:AnalyticsSnapshot;threshold
   const items:{key:Key;label:string;value:number|null;sub:string;Icon:LucideIcon;color:string;rate?:boolean}[]=[
     {key:'observed_pairs',label:'Позиций отслеживается',value:data.observed_pairs,sub:number(d.observed_stores)+' магазинов · '+number(d.observed_categories)+' категорий',Icon:Layers3,color:'var(--s1)'},
     {key:'observed_stockouts',label:'Позиции с дефицитом',value:data.observed_stockouts,sub:(data.observed_pairs && data.observed_stockouts!==null ? percent(data.observed_stockouts/data.observed_pairs,1)+' ассортимента' : 'Факт неизвестен')+' · '+date,Icon:TriangleAlert,color:'var(--s4)'},
-    {key:'observed_hours',label:'Часы без товара',value:data.observed_hours,sub:(data.observed_stockouts && data.observed_hours!==null ? number(data.observed_hours/data.observed_stockouts,1)+' ч на позицию с дефицитом' : 'В часы торговли')+' · '+date,Icon:Clock3,color:'var(--s2)'},
+    {key:'observed_hours',label:'Часы без товара',value:data.observed_hours,sub:(data.observed_stockouts && data.observed_hours!==null ? number(data.observed_hours/data.observed_stockouts,1)+' ч на позицию с дефицитом' : (data.day_curve.length===24?'За полный цикл':'За контрольный интервал'))+' · '+date,Icon:Clock3,color:'var(--s2)'},
     {key:'alerts',label:'Предупреждения',value:s.alerts,sub:'Риск от '+percent(threshold,1)+' · '+date,Icon:BellRing,color:'var(--s3)'},
     {key:'loss_rate',label:'Ожидаемые потери спроса',value:s.demand?s.lost_demand/s.demand:null,sub:number(s.lost_demand,2)+' норм. ед. · '+date,Icon:TrendingDown,color:'var(--violet)',rate:true},
   ];

@@ -105,7 +105,7 @@ def load_recovery(report: dict) -> dict | None:
 
 
 def analytics_dashboard(report: dict, horizon: int, threshold: float | None, rows: list[dict]) -> dict:
-    """Сводки по выбранному срезу. Факт — часы торговли, не live-остатки."""
+    """Сводки по выбранному срезу. Факт — целевой интервал из сохранённой модели, не live-остатки."""
     import polars as pl
     t = report["cost"]["threshold"] if threshold is None else threshold
     path = cfg.ART / report["run_id"] / "analytics_month.parquet"
@@ -239,7 +239,7 @@ Report = Annotated[dict, Depends(load_report)]
 
 def create_api() -> FastAPI:
     app = FastAPI(title="Fresh Stockout Radar", version=__version__,
-                  description="Прогноз дефицита скоропортящихся товаров до следующей поставки.")
+                  description="Прогноз дефицита скоропортящихся товаров в суточном цикле 06:00–05:59 следующего дня.")
 
     @app.get("/health")
     def health():
@@ -315,7 +315,7 @@ def create_api() -> FastAPI:
         writer.writerow(columns.values())
         for x in ordered(f.apply(dated_predictions(r, horizon, threshold)), sort, descending):
             writer.writerow([
-                cfg.cycle_label(x[k]) if k == "onset_slot"
+                (cfg.cycle_label(x[k]) + (" +1" if x[k] >= 18 else "")) if k == "onset_slot"
                 else f"{x[k]:.4f}".replace(".", ",") if isinstance(x[k], float) else x[k]
                 for k in columns])
         target = r["target_date"] if horizon is None else analytics_date(r, horizon)

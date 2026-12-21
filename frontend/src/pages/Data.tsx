@@ -134,13 +134,13 @@ export default function Data() {
         </div>
         <Panel
           title="Как определяется дефицит"
-          action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Часы торговли'}</span>}
+          action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Контрольный интервал'}</span>}
         >
           <div className="grid gap-5 md:grid-cols-2">
             <p className="text-sm text-muted">
               На дату отсечения модель оценивает риск того, что товар будет отсутствовать хотя бы час
               {cycle
-                ? ' с 06:00 прогнозируемого дня до поставки в 06:00 через сутки.'
+                ? ' с 06:00 прогнозируемого дня до 05:59 следующих календарных суток (24 часа).'
                 : ' с 06:00 до 22:00 прогнозируемого дня.'}{' '}
               Если в ряду нет нужного дня, строка пропускается при обучении.
             </p>
@@ -148,7 +148,7 @@ export default function Data() {
               className="grid-cols-2"
               items={[
                 ['Дни с дефицитом за цикл', percent(s.prevalence.cycle, 1)],
-                ['В часы торговли', percent(s.prevalence.open, 1)],
+                ['Интервал 06:00–22:00', percent(s.prevalence.open, 1)],
               ]}
             />
           </div>

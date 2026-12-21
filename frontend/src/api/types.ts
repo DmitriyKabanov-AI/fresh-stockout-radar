@@ -66,7 +66,7 @@ export interface HoldoutDay {
   accuracy: number | null; cost_per_1000: number | null; tp: number; fp: number; fn: number; tn: number;
 }
 export interface Holdout {
-  origin: string; first: string; last: string; latest_observed: string;
+  origin: string; first: string; last: string; latest_observed: string; evaluation_through?: string;
   days: number; method: string; planned: number; evaluated: number; pairs_at_origin: number;
   calibration_parts: { fit: Split; selection: Split };
   daily_by_model: Record<string, HoldoutDay[]>;

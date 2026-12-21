@@ -42,7 +42,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
   }
   return (
     <Panel className="shelf aw-hourly-supply" title="Дефицит по часам"
-      note={'Цикл 06:00–05:00 (+1 день), в позициях · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':'')}
+      note={'Цикл 06:00–05:00 (+1 день), в позициях · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':night==='model'?' · ML на 24 часа':'')}
       action={<div className="time-nav num">
         <Button icon disabled={!slot} aria-label="На час раньше" onClick={()=>onChange(slot-1)}><ChevronLeft size={16}/></Button>
         <b>{slotTime(slot)}{slot>=18&&<sup> +1</sup>}</b>

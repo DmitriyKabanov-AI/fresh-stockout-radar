@@ -75,7 +75,7 @@ export function RiskFilters({
         r.product_id,
         r.oos_today,
         r.probability,
-        slotTime(r.onset_slot),
+        slotTime(r.onset_slot)+(r.onset_slot>=18?' +1':''),
         r.expected_hours,
         r.lost_demand,
         r.demand_forecast,
@@ -124,7 +124,7 @@ export function RiskFilters({
             <option value="">Весь цикл</option>
             {report.day_curve.map((p) => (
               <option key={p.slot} value={p.slot}>
-                К {slotTime(p.slot)}
+                К {slotTime(p.slot)}{p.slot>=18?' +1':''}
                 {p.slot >= 18 && ' (+1 день)'}
               </option>
             ))}

@@ -60,7 +60,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
   const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
   const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
   return <Panel className="av-card aw-availability" title="Наличие на полках"
-    note={'Прогноз за часы торговли · '+formatFull(report.target_date)}>
+    note={(modelSlots===24?'Прогноз на полный цикл 06:00–05:59 (+1 день)':'Прогноз · контрольный интервал 06:00–22:00')+' · '+formatFull(report.target_date)}>
     <AnalyticsHorizon displayedDate={report.target_date}/>
     <div className="aw-visual-grid"><div className="aw-distribution">
     <div className="av-scope"><span>{name}</span>{category!==null&&<button type="button" onClick={()=>onCategory(null)} aria-label="Сбросить категорию"><X size={14}/></button>}</div>
@@ -80,7 +80,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">
-      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)} · сначала проблемные категории</span></div>
+      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)}{slot>=18?' +1':''} · сначала проблемные категории</span></div>
       <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
     </div>
     <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>

@@ -44,7 +44,7 @@ export default function Risks() {
   return (
     <>
       <PageTitle level={2} title="Позиции и предупреждения">
-        Поставка {formatDay(report.target_date)} · Откройте позицию, чтобы увидеть причины риска и историю
+        Цикл {formatDay(report.target_date)} · Откройте позицию, чтобы увидеть причины риска и историю
         продаж.
       </PageTitle>
       <div className="space-y-3">

@@ -57,16 +57,16 @@ it('горизонт начинается с даты прогноза и кор
   expect(scenarioDate('2024-02-28', 3)).toBe('2024-03-01');
 });
 
-it('для полного периода 05.06.2023–20.07.2025 отсечение 20 июня, прогноз включительно по 20 июля', () => {
+it('для полного периода 05.06.2023–20.07.2025 отсечение 21 мая, прогноз включительно по 20 июня', () => {
   const instance: Report = {
-    ...data, asof: '2025-06-20', target_date: '2025-06-21',
+    ...data, asof: '2025-05-21', target_date: '2025-05-22',
     splits: { ...data.splits, train: { ...data.splits.train, start: '2023-06-05', end: '2025-03-31' } },
-    holdout: { ...data.holdout!, origin: '2025-06-20', first: '2025-06-21', last: '2025-07-20', days: 30, latest_observed: '2025-07-20' },
+    holdout: { ...data.holdout!, origin: '2025-05-21', first: '2025-05-22', last: '2025-06-20', days: 30, latest_observed: '2025-07-20', evaluation_through: '2025-06-21' },
   };
   const dates = reportDates(instance);
-  expect(dates).toEqual({ trainingStart: '2023-06-05', cutoff: '2025-06-20', forecastStart: '2025-06-21', forecastEnd: '2025-07-20', maxDays: 30 });
-  expect(scenarioDate(dates.forecastStart, 7)).toBe('2025-06-27');
-  expect(scenarioDate(dates.forecastStart, clampHorizon(31, dates.maxDays))).toBe('2025-07-20');
-  expect(scenarioDate(dates.forecastStart, clampHorizon(0, dates.maxDays))).toBe('2025-06-21');
-  expect(reportDates({ ...instance, holdout: { ...instance.holdout!, last: '2025-07-10' } }).maxDays).toBe(20);
+  expect(dates).toEqual({ trainingStart: '2023-06-05', cutoff: '2025-05-21', forecastStart: '2025-05-22', forecastEnd: '2025-06-20', maxDays: 30 });
+  expect(scenarioDate(dates.forecastStart, 7)).toBe('2025-05-28');
+  expect(scenarioDate(dates.forecastStart, clampHorizon(31, dates.maxDays))).toBe('2025-06-20');
+  expect(scenarioDate(dates.forecastStart, clampHorizon(0, dates.maxDays))).toBe('2025-05-22');
+  expect(reportDates({ ...instance, holdout: { ...instance.holdout!, last: '2025-06-10' } }).maxDays).toBe(20);
 });

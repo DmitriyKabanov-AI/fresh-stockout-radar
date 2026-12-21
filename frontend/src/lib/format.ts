@@ -50,7 +50,7 @@ export const formatShort = (iso: string) => shortDay.format(parse(iso));
 export const formatFull = (iso: string) => full.format(parse(iso)).replace(/\s*г\.$/, '');
 export const formatMonth = (ym: string) => monthName.format(parse(`${ym}-01`)).replace(/\s*г\.$/, '');
 
-/** Слот цикла поставки: 0 = 06:00, 18 = 00:00 следующего дня. */
+/** Слот суточного цикла: 0 = 06:00, 18 = 00:00 следующего дня. */
 export const slotTime = (slot: number) => `${String((slot + 6) % 24).padStart(2, '0')}:00`;
 
 export type RiskLevel = 'high' | 'medium' | 'low';

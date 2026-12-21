@@ -146,7 +146,7 @@ def prepare(mode: str = "real") -> dict:
             "source": mode, "dataset": cfg.DATASET_REPO if mode == "real" else "synthetic",
             "revision": manifest["revision"] if manifest else None,
             "download_seconds": manifest["seconds"] if manifest else None,
-            "target_window": cfg.TARGET_WINDOW, "hourly_rows": hourly_rows,
+            "target_window": cfg.TARGET_WINDOW, "feature_window_version": 2, "hourly_rows": hourly_rows,
             "cluster": describe(spark), "quality": quality, "stages": stages.rows,
             **eda.pop("scope"),
         }
@@ -260,7 +260,8 @@ def _write_facts(d, F) -> None:
         "month", "dt", F.col("city_id").cast("int"), F.col("store_id").cast("int"),
         F.col("product_id").cast("int"), F.col("first_category_id").cast("int"),
         F.expr("aggregate(hours_sale, 0D, (a, x) -> a + x)").cast("float").alias("sales"),
-        F.col("oos_today").cast("short").alias("oos_hours"),
+        (F.expr("aggregate(hours_stock_status, 0, (a, x) -> a + int(x))") if cfg.TARGET_WINDOW == "cycle"
+         else F.col("oos_today")).cast("short").alias("oos_hours"),
         F.coalesce("discount", F.lit(1.0)).cast("float").alias("discount"),
         F.coalesce("activity_flag", F.lit(0)).cast("short").alias("activity"))
     for name, frame in (("hourly", hourly), ("daily", daily)):
@@ -273,19 +274,26 @@ def _write_facts(d, F) -> None:
 def _features(d, F):
     from pyspark.sql import Window
 
-    open_from, n_open = cfg.OPEN_HOUR + 1, len(cfg.OPEN_HOURS)  # slice() считает с 1
+    open_from, n_open = cfg.OPEN_HOUR + 1, len(cfg.OPEN_HOURS)  # 1-based slice
     open_status = f"slice(hours_stock_status, {open_from}, {n_open})"
     open_sales = f"slice(hours_sale, {open_from}, {n_open})"
+    cycle_mode = cfg.TARGET_WINDOW == "cycle"
+    # X на дату t не должен использовать утро t+1: исторические признаки
+    # берём за законченные календарные сутки t, а профиль поворачиваем 06…05.
+    past_status = "hours_stock_status" if cycle_mode else open_status
+    past_sales = "hours_sale" if cycle_mode else open_sales
+    n_hours = len(cfg.forecast_hours())
     d = (
-        d.withColumn("sales_today", F.expr(f"aggregate({open_sales}, 0D, (a, x) -> a + x)"))
-        .withColumn("_pos", F.expr(f"array_position(transform({open_status}, x -> int(x)), 1)"))
-        .withColumn("onset_today", F.expr(f"if(_pos = 0, {n_open}, _pos - 1)"))
-        .withColumn("oos_close_today", F.col("hours_stock_status")[cfg.CLOSE_HOUR - 1])
+        d.withColumn("sales_today", F.expr(f"aggregate({past_sales}, 0D, (a, x) -> a + x)"))
+        .withColumn("oos_today", F.expr(f"aggregate({past_status}, 0, (a, x) -> a + int(x))"))
+        .withColumn("_pos", F.expr(f"array_position(transform({past_status}, x -> int(x)), 1)"))
+        .withColumn("onset_today", F.expr(f"if(_pos = 0, {n_hours}, _pos - 1)"))
+        .withColumn("oos_close_today", F.col("hours_stock_status")[23 if cycle_mode else cfg.CLOSE_HOUR - 1])
         .withColumn("_oos_any", (F.col("oos_today") > 0).cast("double"))
         .withColumn("_avail_sales", F.expr(
-            f"aggregate(zip_with({open_sales}, {open_status}, (s, o) -> if(o = 0, s, 0D)),"
+            f"aggregate(zip_with({past_sales}, {past_status}, (s, o) -> if(o = 0, s, 0D)),"
             " 0D, (a, x) -> a + x)"))
-        .withColumn("_avail_hours", F.lit(n_open) - F.col("oos_today"))
+        .withColumn("_avail_hours", F.lit(n_hours) - F.col("oos_today"))
         .withColumn("_day", F.datediff("dt", F.lit("1970-01-01")))
     )
     for dest, src in {"discount_today": "discount", "activity_today": "activity_flag",
@@ -324,11 +332,12 @@ def _features(d, F):
         F.coalesce(
             F.avg(F.when(F.col("hours_stock_status")[h] == 0, F.col("hours_sale")[h]))
             .over(last(14)),
+            F.avg(F.when(F.col("hours_stock_status")[h] == 0, F.col("hours_sale")[h])).over(last(28)) if cycle_mode else F.lit(None).cast("double"),
             F.col("available_rate28"), F.lit(0.0))
-        for h in cfg.OPEN_HOURS
+        for h in cfg.forecast_hours()
     ]
     d = d.withColumn("profile", F.array(*profile))
-    d = (d.withColumn("profile_mean", F.expr(f"aggregate(profile, 0D, (a, x) -> a + x) / {n_open}"))
+    d = (d.withColumn("profile_mean", F.expr(f"aggregate(profile, 0D, (a, x) -> a + x) / {n_hours}"))
          .withColumn("profile_peak", F.array_max("profile")))
     for name, column in (("store", "store_id"), ("product", "product_id"), ("city", "city_id")):
         d = d.withColumn(f"{name}_oos_today",
@@ -346,16 +355,20 @@ def _features(d, F):
     # день отсутствует, метки нет — иначе остались бы только видимые дефициты.
     d = (d.withColumn("_s1", F.first("hours_stock_status").over(at(1)))
          .withColumn("_s2", F.first("hours_stock_status").over(at(2)))
-         .withColumn("target_hour_sales", F.first(F.expr(open_sales)).over(at(1)))
-         .withColumn("target_hours", F.first("oos_today").over(at(1))))
+         .withColumn("_sale1", F.first("hours_sale").over(at(1)))
+         .withColumn("_sale2", F.first("hours_sale").over(at(2))))
     d = (d.withColumn("_cycle", F.expr(
             f"concat(slice(_s1, {open_from}, {24 - cfg.OPEN_HOUR}), slice(_s2, 1, {cfg.REPLENISH_HOUR}))"))
-         .withColumn("target_status", F.expr(f"slice(_s1, {open_from}, {n_open})"))
+         .withColumn("_open_target", F.expr(f"slice(_s1, {open_from}, {n_open})"))
          .withColumn("target_cycle_any", F.expr("int(exists(_cycle, x -> x = 1))"))
-         .withColumn("target_open_any", F.expr("int(target_hours > 0)")))
-    window = "_cycle" if cfg.TARGET_WINDOW == "cycle" else "target_status"
-    d = (d.withColumn("target_any", F.col(
-            "target_cycle_any" if cfg.TARGET_WINDOW == "cycle" else "target_open_any"))
+         .withColumn("target_open_any", F.expr("int(exists(_open_target, x -> x = 1))")))
+    window = "_cycle" if cycle_mode else "_open_target"
+    target_sales = (f"concat(slice(_sale1, {open_from}, {24 - cfg.OPEN_HOUR}), slice(_sale2, 1, {cfg.REPLENISH_HOUR}))"
+                    if cycle_mode else f"slice(_sale1, {open_from}, {n_open})")
+    d = (d.withColumn("target_status", F.col(window))
+         .withColumn("target_hour_sales", F.expr(target_sales))
+         .withColumn("target_hours", F.expr("aggregate(target_status, 0, (a, x) -> a + int(x))"))
+         .withColumn("target_any", F.col("target_cycle_any" if cycle_mode else "target_open_any"))
          .withColumn("target_onset", F.expr(
              f"nullif(array_position(transform({window}, x -> int(x)), 1), 0) - 1")))
     # Последний день, данные которого нужны для метки.
@@ -378,6 +391,9 @@ def _features(d, F):
 
 # ── Агрегаты для интерфейса ─────────────────────────────────────────────────
 def _eda(spark, daily, features, F) -> dict:
+    # Дневные агрегаты EDA используют то же 24-часовое окно, что и история.
+    if cfg.TARGET_WINDOW == "cycle":
+        daily = daily.withColumn("oos_today", F.expr("aggregate(hours_stock_status, 0, (a, x) -> a + int(x))"))
     hourly = spark.read.parquet(str(cfg.PROCESSED / "hourly"))
     curve = hourly.groupBy("hour").agg(
         F.avg("oos").alias("rate"),

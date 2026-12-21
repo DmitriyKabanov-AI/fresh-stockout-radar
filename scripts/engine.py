@@ -63,7 +63,7 @@ def train(asof: str | None = None, publish: bool = True, random_forest: bool | N
     if not path.is_file():
         raise RuntimeError("Нет признаков Spark. Сначала выполните prepare.")
     meta = storage.read_json(path)
-    if "quality" not in meta:
+    if "quality" not in meta or meta.get("feature_window_version") != 2:
         raise RuntimeError("Признаки посчитаны прежней версией проекта. Повторите prepare.")
     if meta["target_window"] != cfg.TARGET_WINDOW:
         raise RuntimeError(f"Признаки посчитаны для TARGET_WINDOW={meta['target_window']}, "
@@ -112,8 +112,8 @@ def demo(random_forest: bool | None = None) -> dict:
 
 def summary(report: dict) -> None:
     best = next(m for m in report["models"] if m["champion"])
-    log.info("Расчёт %s: данные до %s, прогноз на %s", report["run_id"][:8], report["asof"],
-             report["target_date"])
+    log.info("Расчёт %s: данные до %s, прогноз %s — %s", report["run_id"][:8], report["asof"],
+             report["target_date"], report["holdout"]["last"])
     log.info("Рабочая модель %s, ROC-AUC %.4f, цена ошибок %.0f на 1000", best["name"],
              best["metrics"]["roc_auc"], best["metrics"]["cost_per_1000"])
 

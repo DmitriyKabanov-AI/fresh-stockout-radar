@@ -6,7 +6,7 @@ import { Button, Drawer, Facts, Message, RiskTag, Skeleton } from '../../compone
 import { categoryName, cityName, formatFull, formatShort, number, percent, slotTime } from '../../lib/format';
 import type { ChartColors } from '../../lib/theme';
 
-const OPEN_HOURS = 16;
+const cycleTime = (i: number) => slotTime(i) + (i >= 18 ? ' +1' : '');
 
 function OnsetChart({ pair }: { pair: Pair }) {
   const { onset_dist, probability } = pair.prediction;
@@ -17,7 +17,7 @@ function OnsetChart({ pair }: { pair: Pair }) {
       return {
         xAxis: axis(c, {
           type: 'category',
-          data: onset_dist.map((_, i) => slotTime(i)),
+          data: onset_dist.map((_, i) => cycleTime(i)),
           splitLine: { show: false },
         }),
         yAxis: axis(c, {
@@ -30,7 +30,7 @@ function OnsetChart({ pair }: { pair: Pair }) {
         series: [
           {
             type: 'line',
-            name: 'Полка пуста',
+            name: 'Дефицит уже возник',
             data: empty,
             smooth: 0.2,
             symbol: 'none',
@@ -52,7 +52,7 @@ function DemandChart({ pair }: { pair: Pair }) {
     (c: ChartColors) => ({
       xAxis: axis(c, {
         type: 'category',
-        data: profile.map((_, i) => slotTime(i)),
+        data: profile.map((_, i) => cycleTime(i)),
         splitLine: { show: false },
       }),
       yAxis: axis(c, { type: 'value', splitNumber: 3 }),
@@ -72,7 +72,7 @@ function DemandChart({ pair }: { pair: Pair }) {
   return <Chart option={option} height={160} label="Ожидаемый спрос по часам" />;
 }
 
-function HistoryCharts({ history }: { history: Pair['history'] }) {
+function HistoryCharts({ history, hours }: { history: Pair['history']; hours: number }) {
   const make = useCallback(
     (c: ChartColors) => {
       const dates = history.map((h) => formatShort(h.date));
@@ -88,7 +88,7 @@ function HistoryCharts({ history }: { history: Pair['history'] }) {
         ],
         yAxis: [
           axis(c, { type: 'value', splitNumber: 2, axisLabel: { color: c.muted, width: 32 } }),
-          axis(c, { type: 'value', gridIndex: 1, min: 0, max: OPEN_HOURS, interval: 8 }),
+          axis(c, { type: 'value', gridIndex: 1, min: 0, max: hours, interval: 8 }),
         ],
         tooltip: { trigger: 'axis' },
         series: [
@@ -111,11 +111,11 @@ function HistoryCharts({ history }: { history: Pair['history'] }) {
         ],
       };
     },
-    [history],
+    [history, hours],
   );
   return (
     <>
-      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара с 6:00 до 22:00.</p>
+      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара {hours === 24 ? 'за календарные сутки' : 'в интервале 06:00–22:00'}.</p>
       <Chart option={make} height={236} label="Продажи и часы дефицита по дням" />
     </>
   );
@@ -204,7 +204,7 @@ export function PairDrawer({
             <RiskTag value={p.probability} threshold={report.cost.threshold} />
             <span>
               {p.alert
-                ? `Если закончится, то скорее всего около ${slotTime(p.onset_slot)}`
+                ? `Если закончится, то скорее всего около ${cycleTime(p.onset_slot)}`
                 : 'Риск ниже порога, дополнительный заказ не нужен'}
             </span>
           </div>
@@ -216,7 +216,7 @@ export function PairDrawer({
                 number(p.lost_demand, 2),
                 `${percent(p.lost_demand / Math.max(p.demand_forecast, 1e-9))} прогноза`,
               ],
-              ['Часов без товара', number(p.expected_hours, 1), 'из 16'],
+              ['Часов без товара', number(p.expected_hours, 1), 'из ' + p.onset_dist.length],
               ['Дней с дефицитом', percent(p.oos_rate28), report.holdout ? '28 дней до ' + formatShort(report.holdout.origin) : 'за 28 дней'],
             ]}
           />
@@ -230,7 +230,7 @@ export function PairDrawer({
           <DemandChart pair={data} />
           <h3 className={block}>Последние {data.history.length} дн.</h3>
           {data.history.length ? (
-            <HistoryCharts history={data.history} />
+            <HistoryCharts history={data.history} hours={p.onset_dist.length} />
           ) : (
             <p className="text-muted">История недоступна.</p>
           )}

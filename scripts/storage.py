@@ -41,16 +41,20 @@ MAX_INVALID_SHARE = float(os.getenv("MAX_INVALID_SHARE", "0.01"))
 SCHEMA_VERSION = 3
 
 # ── Сутки и цикл пополнения ─────────────────────────────────────────────────
-OPEN_HOUR, CLOSE_HOUR = 6, 22          # часы торговли [6, 22)
-REPLENISH_HOUR = 6                     # плановая поставка
+OPEN_HOUR, CLOSE_HOUR = 6, 22          # исторический контрольный интервал датасета [6, 22)
+REPLENISH_HOUR = 6                     # граница аналитического цикла, не факт поставки
 OPEN_HOURS = list(range(OPEN_HOUR, CLOSE_HOUR))
 CYCLE_HOURS = [(REPLENISH_HOUR + i) % 24 for i in range(24)]  # 6…23, 0…5
-# cycle: от поставки в 6:00 до следующей поставки в 6:00.
-# open:  только часы торговли 6:00–22:00.
-TARGET_WINDOW = os.getenv("TARGET_WINDOW", "open").strip().lower()
+# cycle: полный 24-часовой расчётный цикл 06:00–05:59.
+# open:  прежний контрольный интервал 06:00–21:59.
+TARGET_WINDOW = os.getenv("TARGET_WINDOW", "cycle").strip().lower()
 if TARGET_WINDOW not in ("cycle", "open"):
     raise ValueError("TARGET_WINDOW должен быть cycle или open")
 ONSET_SLOTS = 24 if TARGET_WINDOW == "cycle" else len(OPEN_HOURS)
+FORECAST_END = os.getenv("FORECAST_END", "2025-06-20").strip()  # дата начала последнего прогнозируемого цикла
+
+def forecast_hours() -> list[int]:
+    return CYCLE_HOURS if TARGET_WINDOW == "cycle" else OPEN_HOURS
 
 # ── Обучение ────────────────────────────────────────────────────────────────
 SEED = 42
@@ -98,7 +102,7 @@ FEATURE_NAMES = {
     "next_doy_cos": "Сезонность (cos)",
     "sales_today": "Продажи за день", "oos_today": "Часы дефицита за день",
     "onset_today": "Час начала дефицита сегодня",
-    "oos_close_today": "Пусто к закрытию",
+    "oos_close_today": "Дефицит в последний час наблюдения",
     "discount_today": "Уровень цены (1 = без скидки)",
     "activity_today": "Акция", "holiday_today": "Праздник",
     "temp_today": "Температура", "rain_today": "Осадки",
@@ -611,7 +615,7 @@ RECOVERY_LOOKBACK = 28
 def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOOKBACK) -> dict:
     """Почасовые переходы 1→0 в исторических статусах прогнозируемой когорты.
 
-    Считаем соседние часы торговли, включая 05→06, и переход 23→00
+    Считаем соседние часы наблюдений, включая 05→06, и переход 23→00
     между строго соседними календарными днями одной пары.
     Пропущенные дни и статусы не заполняются. Вероятность условна на
     дефицит в предыдущий час; объём — наблюдавшиеся восстановления в сутки,
@@ -620,7 +624,7 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     import polars as pl
     origin = date.fromisoformat(report["holdout"]["origin"])
     start = origin - timedelta(days=lookback - 1)
-    hours = [*range(OPEN_HOUR, CLOSE_HOUR), 0]
+    hours = CYCLE_HOURS if report.get("target_window") == "cycle" else [*range(OPEN_HOUR, CLOSE_HOUR), 0]
     # Отдельный профиль первого ночного дефицита для графика:
     # среди пар без единого дефицита с 06:00 до предыдущего часа.
     # Не смешиваем его со статистикой восстановлений 1→0.

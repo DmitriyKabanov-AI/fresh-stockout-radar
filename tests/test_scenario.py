@@ -17,6 +17,21 @@ def test_calendar_plan(monkeypatch):
     assert model.plan_blocks(first, last)["test"][1] == last - timedelta(days=1)
 
 
+def test_configured_month_24_hours(monkeypatch):
+    monkeypatch.setattr(storage, "TARGET_WINDOW", "cycle")
+    monkeypatch.setattr(storage, "FORECAST_END", "2025-06-20")
+    meta = {"source": "real", "date_max": "2025-07-20"}
+    end = model.evaluation_date(meta)
+    assert end == date(2025, 6, 21)
+    blocks = model.plan_blocks(date(2023, 6, 5), end)
+    assert blocks["selection"][1] == date(2025, 5, 21)
+    assert blocks["test"] == (date(2025, 5, 22), date(2025, 6, 20))
+    assert storage.forecast_hours() == [*range(6, 24), *range(6)]
+    assert model.evaluation_date(meta, "2025-07-01") == date(2025, 7, 1)
+    with pytest.raises(ValueError):
+        model.evaluation_date(meta, "2025-07-21")
+
+
 def test_saved_month_and_unknown_fact(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "ART", tmp_path)
     folder = tmp_path / "test"

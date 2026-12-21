@@ -68,6 +68,17 @@ def test_quality_counts(raw, report):
     assert sum(h["pairs"] for h in q["series"]["histogram"]) == q["series"]["pairs"] == 36
 
 
+def test_eda_daily_all_hours(clean, report):
+    eda = storage.read_json(cfg.ART / "eda.json")
+    by_month = {}
+    for (_, _, dt), row in clean.items():
+        by_month.setdefault(dt.strftime("%Y-%m"), []).append(sum(row.hours_stock_status))
+    for row in eda["monthly"]:
+        expected = by_month[row["month"]]
+        assert row["oos_hours"] == pytest.approx(np.mean(expected), abs=1e-4)
+        assert row["oos_rate"] == pytest.approx(np.mean(np.asarray(expected) > 0), abs=1e-4)
+
+
 def test_labels_match_bruteforce(clean, features):
     """Метка совпадает с прямым чтением часов 6…23 дня t+1 и 0…5 дня t+2."""
     assert len(features) == len(clean)
@@ -82,7 +93,9 @@ def test_labels_match_bruteforce(clean, features):
         cycle = [*d1.hours_stock_status[6:], *d2.hours_stock_status[:6]]
         assert r.target_any == int(any(cycle))
         assert (pd.isna(r.target_onset) if 1 not in cycle else r.target_onset == cycle.index(1))
-        assert r.target_hours == sum(d1.hours_stock_status[6:22])
+        assert r.target_hours == sum(cycle)
+        assert list(r.target_status) == cycle
+        assert list(r.target_hour_sales) == pytest.approx([*d1.hours_sale[6:], *d2.hours_sale[:6]])
     assert unknown == 36 * 2 + 2    # два последних дня ряда и две строки перед пропуском
 
 
@@ -92,14 +105,15 @@ def test_features_use_only_past(clean, features):
         def past(n):
             rows = [clean.get((r.store_id, r.product_id, r.dt - timedelta(days=i))) for i in range(n)]
             return [x for x in rows if x is not None]
-        sales = [sum(x.hours_sale[6:22]) for x in past(28)]
-        oos = [sum(x.hours_stock_status[6:22]) for x in past(28)]
+        sales = [sum(x.hours_sale) for x in past(28)]
+        oos = [sum(x.hours_stock_status) for x in past(28)]
         assert r.sales_mean28 == pytest.approx(np.mean(sales), rel=1e-4)
         assert r.oos_rate28 == pytest.approx(np.mean([o > 0 for o in oos]), abs=1e-5)
         assert r.history_days == len(sales)
+        assert len(r.profile) == 24
         lag = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=1 - 7)))
         assert pd.isna(r.sales_lag7) if lag is None else \
-            r.sales_lag7 == pytest.approx(sum(lag.hours_sale[6:22]), rel=1e-4)
+            r.sales_lag7 == pytest.approx(sum(lag.hours_sale), rel=1e-4)
 
 
 def test_blocks_do_not_leak(report):
@@ -305,7 +319,11 @@ def test_dated_analytics(report, clean):
         for row in page["rows"]:
             assert row["target_date"] == snap["target_date"]
             fact = clean.get((row["store_id"], row["product_id"], date.fromisoformat(row["target_date"])))
-            assert row["oos_today"] == (sum(fact.hours_stock_status[6:22]) if fact is not None else None)
+            tomorrow = clean.get((row["store_id"], row["product_id"], date.fromisoformat(row["target_date"]) + timedelta(days=1)))
+            assert row["oos_today"] == (sum(fact.hours_stock_status[6:])+sum(tomorrow.hours_stock_status[:6]) if fact is not None and tomorrow is not None else None)
+            assert len(snap["day_curve"]) == 24
+            assert 0 <= row["expected_hours"] <= 24
+
         assert sum(row["lost_demand"] for row in page["rows"]) == pytest.approx(snap["summary"]["lost_demand"])
         for path in ("/stores", "/products"):
             groups = http.get(path, params=params).json()
