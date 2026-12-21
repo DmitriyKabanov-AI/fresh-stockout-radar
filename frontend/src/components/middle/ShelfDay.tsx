@@ -14,7 +14,6 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
   const modelSlots=report.day_curve.length;
   const last=CYCLE_SLOTS-1;
   const curve=Array.from({length:CYCLE_SLOTS},(_,slot)=>({slot,label:slotTime(slot)}));
-  const hasNightExtension=modelSlots>0&&modelSlots<CYCLE_SLOTS;
   const peak = Math.max(4, ...baseline);
   const step = Math.pow(10, Math.floor(Math.log10(peak / 4)));
   const top = Math.ceil(peak / (4 * step)) * 4 * step;
@@ -58,7 +57,6 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
         onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);pick(e);}}
         onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))pick(e);}}>
         {[0,1,2,3,4].map(t=><div key={t} className="gridline" style={{top:t*25+'%'}}><span>{number(top*(4-t)/4)}</span></div>)}
-        {hasNightExtension&&<div className="aw-night-zone" style={{left:x(modelSlots-1)+'%'}} title="После последнего часа ML — условное продолжение без новых дефицитов"/>}
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
           <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop stopColor="var(--hour-ok)" stopOpacity=".33"/><stop offset="1" stopColor="var(--hour-ok)" stopOpacity=".025"/></linearGradient></defs>
           <path d={line(scenario)+' L100 100 H0 Z'} fill={'url(#'+id+')'}/>
@@ -86,7 +84,6 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
         <div><small>След. пополнение</small><strong className="aw-hour-next">{next?slotTime(next.slot)+(next.slot>=18?' (+1)':'')+' · +'+number(next.qty):'—'}</strong></div>
       </div>
       <p className="aw-hour-reserve num">К {slotTime(slot)}{slot>=18?' (+1 день)':''}: пополнение <b>{number(capacity)}</b> · резерв на следующие часы <b>{number(reserve)}</b> поз.</p>
-      {hasNightExtension&&<p className="aw-night-note"><i aria-hidden="true"/>После {slotTime(modelSlots-1)} — сценарное продолжение до 05:00: без новых прогнозов дефицита, с учётом пополнения в 00:00.</p>}
     </Panel>
   );
 }
