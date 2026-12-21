@@ -1,4 +1,5 @@
-import { Layers3, X } from 'lucide-react';
+import { Layers3, Search, X, ChevronDown } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, AvailabilityCounts, Report } from '../../api/types';
 import { Panel } from '../../components/ui';
 import { categoryName, formatFull, number, percent, slotTime } from '../../lib/format';
@@ -27,23 +28,30 @@ function Donut({counts,forecast}:{counts:AvailabilityCounts;forecast:boolean}) {
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,slot,onSlot,mode,onMode}:{
+export function AvailabilityCard({report,categories,category,onCategory,slot,onSlot,mode,onMode,forecastView}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
   slot:number;onSlot:(n:number)=>void;mode:'fact'|'forecast';onMode:(m:'fact'|'forecast')=>void;
+  forecastView:ReactNode;
 }) {
   const forecast=mode==='forecast';
+  const [expanded,setExpanded]=useState(false);
+  const [search,setSearch]=useState('');
   const values=(c:AvailabilityCategory)=>forecast?(c.forecast[slot]??[0,0,0,0]):c.fact;
   const filtered=category==null?categories:categories.filter(c=>c.category_id===category);
   const counts=sum(filtered.map(values)),n=total(counts);
   const name=category==null?'Вся сеть':categoryName(category,report.labels.categories);
   const endSlot=Math.min(15,report.day_curve.length-1);
   const shownLabels=forecast?['Без предупреждения и дефицита','Остаточный риск','Ожидаемый дефицит','Факт неизвестен']:labels;
-  return <Panel className="av-card" title="Наличие на полках"
+  const ranked=[...categories].sort((a,b)=>values(b)[2]-values(a)[2] || a.category_id-b.category_id);
+  const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
+  const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
+  return <Panel className="av-card aw-availability" title="Наличие на полках"
     note={forecast?'Математическое ожидание к '+slotTime(slot)+(slot>=18?' (+1 день)':'')+' · '+formatFull(report.target_date):'Факт за часы торговли · '+formatFull(report.target_date)}
     action={<div className="av-pills" role="group" aria-label="Режим наличия">
       <button type="button" aria-pressed={!forecast} onClick={()=>onMode('fact')}>Факт</button>
-      <button type="button" aria-pressed={forecast} onClick={()=>{onSlot(endSlot);onMode('forecast');}}>К {slotTime(forecast?slot:endSlot)}</button>
+      <button type="button" aria-pressed={forecast} onClick={()=>{if(!forecast)onSlot(endSlot);onMode('forecast');}}>К {slotTime(forecast?slot:endSlot)}</button>
     </div>}>
+    <div className="aw-visual-grid"><div className="aw-distribution">
     <div className="av-scope"><span>{name}</span>{category!==null&&<button type="button" onClick={()=>onCategory(null)} aria-label="Сбросить категорию"><X size={14}/></button>}</div>
     <div className="av-top">
       <Donut counts={counts} forecast={forecast}/>
@@ -52,9 +60,13 @@ export function AvailabilityCard({report,categories,category,onCategory,slot,onS
       </div>)}</div>
     </div>
     <p className="av-definition">{forecast?'Прогноз: ожидаемый дефицит по распределению часа начала; остаточный риск — ожидаемые позиции с предупреждением до конца цикла.':'Дефицит — хотя бы один час без товара. Риск — предупреждение модели среди позиций без фактического дефицита.'}</p>
-    <div className="av-cat-head"><strong>Доступность по категориям</strong><small>Выбрать категорию</small></div>
-    <div className="av-categories">
-      {[...categories].sort((a,b)=>a.category_id-b.category_id).map(c=>{
+    </div>{forecastView}</div>
+    <div className="aw-category-header">
+      <div><h3>Доступность по категориям</h3><span>По числу позиций с дефицитом · выберите категорию для детализации</span></div>
+      <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
+    </div>
+    <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>
+      {visible.map(c=>{
         const v=values(c),sum=total(v);
         return <button type="button" className="av-cat" key={c.category_id} aria-pressed={category===c.category_id} onClick={()=>onCategory(category===c.category_id?null:c.category_id)}>
           <div className="av-cat-name"><span className="av-cat-icon"><Layers3 size={15}/></span><b>{categoryName(c.category_id,report.labels.categories)}</b><strong>{sum?percent(ratio(v[0],sum),1):'—'}</strong></div>
@@ -63,5 +75,9 @@ export function AvailabilityCard({report,categories,category,onCategory,slot,onS
         </button>;
       })}
     </div>
+    {!visible.length && <p className="text-sm text-muted py-3">Категории не найдены.</p>}
+    {!search && categories.length>6 && <button className="aw-expand" type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+      {expanded?'Свернуть категории':'Все категории · '+number(categories.length)} <ChevronDown size={16} className={expanded?'rotate-180':''}/>
+    </button>}
   </Panel>;
 }

@@ -1,12 +1,11 @@
-import { BellRing, ListChecks, PackageCheck, TrendingDown } from 'lucide-react';
 import { usePredictions } from '../api/client';
 import type { PredictionQuery, SortKey } from '../api/types';
 import { useReportData } from '../app/ReportContext';
-import { Button, Message, PageTitle, Panel, Skeleton, Stats } from '../components/ui';
+import { Button, Message, PageTitle, Panel, Skeleton } from '../components/ui';
 import { PairDrawer } from '../features/risks/PairDrawer';
 import { RiskFilters } from '../features/risks/RiskFilters';
 import { RiskTable } from '../features/risks/RiskTable';
-import { formatDay, number, percent, plural } from '../lib/format';
+import { formatDay, number, percent } from '../lib/format';
 import { useQueryState } from '../lib/useQueryState';
 
 const SIZE = 25;
@@ -48,7 +47,7 @@ export default function Risks() {
         Поставка {formatDay(report.target_date)} · Откройте позицию, чтобы увидеть причины риска и историю
         продаж.
       </PageTitle>
-      <div className="space-y-5">
+      <div className="space-y-3">
         <Panel>
           <RiskFilters
             report={report}
@@ -56,50 +55,13 @@ export default function Risks() {
             onReset={reset}
             onChange={(patch) => set({ ...patch, page: undefined })}
           />
+          {data && !error && <dl className={'aw-inline-metrics aw-queue-metrics num '+(isPlaceholderData?'opacity-60':'')} aria-live="polite" aria-busy={isPlaceholderData}>
+            <div><dt>В выборке</dt><dd>{number(data.total)}</dd><small>из {number(report.summary.pairs)} позиций</small></div>
+            <div><dt>Предупреждения</dt><dd>{number(data.alerts)}</dd><small>от {percent(report.cost.threshold,1)}</small></div>
+            <div><dt>Факт дефицита</dt><dd>{number(data.observed_stockouts)}</dd><small>За {formatDay(report.asof)}</small></div>
+            <div><dt>Потери спроса</dt><dd>{number(data.lost_demand,2)}</dd><small>Норм. ед.</small></div>
+          </dl>}
         </Panel>
-        {data && !error && (
-          <div
-            aria-live="polite"
-            aria-busy={isPlaceholderData}
-            className={isPlaceholderData ? 'opacity-60' : ''}
-          >
-            <Stats
-              items={[
-                [
-                  'В выборке',
-                  number(data.total),
-                  'Всего · ' +
-                    number(report.summary.pairs) +
-                    ' ' +
-                    plural(report.summary.pairs, 'позиция', 'позиции', 'позиций'),
-                  ListChecks,
-                  'sky',
-                ],
-                [
-                  'Предупреждения',
-                  number(data.alerts),
-                  'Риск от ' + percent(report.cost.threshold, 1),
-                  BellRing,
-                  'amber',
-                ],
-                [
-                  'Факт дефицита',
-                  number(data.observed_stockouts),
-                  'За ' + formatDay(report.asof),
-                  PackageCheck,
-                  'mint',
-                ],
-                [
-                  'Потери спроса',
-                  number(data.lost_demand, 2),
-                  'В нормализованных единицах',
-                  TrendingDown,
-                  'rose',
-                ],
-              ]}
-            />
-          </div>
-        )}
         <Panel
           title="Позиции к проверке"
           action={

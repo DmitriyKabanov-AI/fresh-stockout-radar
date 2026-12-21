@@ -1,35 +1,8 @@
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useId, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { formatFull, number, plural, slotTime } from '../../lib/format';
-import { Button, PageTitle, Panel } from '../ui';
-
-export function ForecastTitle({ report, slot }: { report: Report; slot: number }) {
-  const count = report.day_curve[slot].pairs;
-  return (
-    <PageTitle level={2}
-      title={
-        <>
-          К {slotTime(slot)}
-          {slot >= 18 && ' следующего дня'}{' '}
-          {plural(count, 'может закончиться', 'могут закончиться', 'могут закончиться')}{' '}
-          <span className="text-leaf num">{number(count)}</span>{' '}
-          {plural(count, 'позиция', 'позиции', 'позиций')}
-        </>
-      }
-      action={
-        <span className="date-label">
-          <CalendarDays size={16} aria-hidden />
-          {formatFull(report.target_date)}
-        </span>
-      }
-    >
-      Прогноз от поставки в 06:00 · {number(report.summary.stores)}{' '}
-      {plural(report.summary.stores, 'магазин', 'магазина', 'магазинов')} · {number(report.summary.products)}{' '}
-      {plural(report.summary.products, 'товар', 'товара', 'товаров')}
-    </PageTitle>
-  );
-}
+import { number, slotTime } from '../../lib/format';
+import { Button, Panel } from '../ui';
 
 /** Накопленное математическое ожидание из day_curve, до выбранного часа включительно. */
 export function ShelfDay({
@@ -58,7 +31,7 @@ export function ShelfDay({
     <Panel
       className="shelf"
       title="Дефицит по часам"
-      note="Сколько позиций может закончиться с момента поставки"
+      note="Накопленный прогноз от 06:00, в позициях"
       action={
         <div className="time-nav num">
           <Button icon disabled={!slot} aria-label="На час раньше" onClick={() => onChange(slot - 1)}>

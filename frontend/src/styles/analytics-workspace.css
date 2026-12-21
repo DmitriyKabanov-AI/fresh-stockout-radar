@@ -1,0 +1,58 @@
+/* Стили только рабочей области аналитики, KPI и другие страницы не меняются. */
+.analytics-workspace{min-width:0;scroll-margin-top:100px}
+.aw-nav{display:flex;flex-wrap:wrap;gap:4px;padding:5px;border:1px solid var(--line);border-radius:14px;background:var(--surface);margin-bottom:16px}
+.aw-nav>a{flex:1 1 130px;display:flex;min-width:0;align-items:center;justify-content:center;gap:8px;padding:11px 9px;border-radius:9px;color:var(--muted);font-size:13px;font-weight:600;white-space:nowrap;transition:background .15s,color .15s}
+.aw-nav>a:hover{background:var(--sunken);color:var(--ink)}
+.aw-nav>a[aria-current=location]{background:var(--leaf-soft);color:var(--leaf)}
+.aw-nav svg{flex:none}
+.aw-content,.aw-content>section,.aw-network{min-width:0}
+.aw-network{display:grid;gap:16px}
+.aw-availability{min-width:0}
+.aw-visual-grid{display:grid;grid-template-columns:minmax(0, .85fr) minmax(0,1.15fr);align-items:stretch;gap:24px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.aw-distribution{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:0 12px 0 0}
+.aw-distribution .av-top{grid-template-columns:minmax(130px,.85fr) minmax(0,1.15fr);gap:18px}
+.aw-distribution .av-donut{width:min(100%,190px)}
+.aw-distribution .av-legend{gap:12px}
+.aw-distribution .av-definition{border:0;padding:12px 0 0;margin:0;font-size:12px}
+.aw-distribution .av-scope{font-weight:550;margin-bottom:8px}
+.aw-forecast{min-width:0;display:flex;flex-direction:column;justify-content:space-between;border-left:1px solid var(--line);padding-left:24px}
+.aw-forecast .shelf.panel{border:none;background:none;box-shadow:none;padding:0;border-radius:0;min-width:0}
+.aw-forecast .shelf .panel-title{font-size:17px}
+.aw-forecast .shelf .plot{height:156px;min-height:0;margin-top:24px;margin-bottom:32px}
+.aw-forecast .shelf-range{margin-bottom:4px}
+.aw-forecast-footer{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.aw-forecast-footer>div{display:flex;min-width:0;flex-direction:column;gap:2px}
+.aw-forecast-footer strong{font-size:25px;line-height:1;font-weight:700;letter-spacing:-.03em;color:var(--leaf)}
+.aw-forecast-footer span{font-size:11px;line-height:1.35;color:var(--muted)}
+.aw-forecast-footer a{flex:none;padding-inline:12px;font-size:12px}
+.aw-category-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:16px 0 12px}
+.aw-category-header h3{font-family:inherit;font-size:15px;line-height:1.3;font-weight:650}
+.aw-category-header>div>span{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.aw-cat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.aw-cat-grid .av-cat{min-width:0;padding:11px 12px}
+.aw-cat-grid .av-cat-meta{font-size:11px}
+.aw-cat-grid .av-cat-name{font-size:13px}
+.aw-cat-expanded{max-height:350px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:2px}
+.aw-expand{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:10px;border:1px solid var(--line);border-radius:9px;min-height:35px;font-size:12px;font-weight:600;color:var(--leaf);background:var(--surface)}
+.aw-expand:hover{background:var(--sunken)}
+.aw-inline-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border:1px solid var(--line);border-radius:12px;background:var(--sunken);padding:12px 0}
+.aw-inline-metrics>div{display:grid;gap:3px;padding:0 16px;min-width:0;border-right:1px solid var(--line)}
+.aw-inline-metrics>div:last-child{border:0}
+.aw-inline-metrics dt,.aw-inline-metrics small{font-size:12px;color:var(--muted);overflow-wrap:anywhere;line-height:1.35}
+.aw-inline-metrics dd{font-size:22px;font-weight:650;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}
+.aw-queue-metrics{margin-top:18px}
+.aw-content>#positions>.page-title{margin-bottom:14px}
+.aw-content #positions .page-title h2{font-size:23px}
+.aw-segment{display:flex;flex-wrap:wrap;gap:4px;padding:4px;border:1px solid var(--line);border-radius:10px;background:var(--sunken)}
+.aw-segment button{flex:1 1 120px;padding:9px;border-radius:7px;font-size:13px;font-weight:600;color:var(--muted)}
+.aw-segment button:hover{color:var(--ink);background:var(--surface)}
+.aw-segment button[aria-pressed=true]{color:var(--leaf);background:var(--surface);box-shadow:0 1px 4px #0000000c}
+.aw-history-note{font-size:12px;color:var(--muted);padding:13px 0}
+.aw-history-plot{min-width:0}
+.aw-history-plot .category-list{max-height:520px;overflow:auto;scrollbar-width:thin;padding:3px}
+.aw-history-plot .heat-scroll{max-height:600px;overflow:auto}
+@media(min-width:1200px){.aw-visual-grid{gap:30px}.aw-forecast{padding-left:30px}}
+@media(max-width:1050px){.aw-visual-grid{grid-template-columns:1fr;gap:18px}.aw-distribution{padding:0}.aw-distribution .av-top{max-width:680px;margin:0 auto;width:100%}.aw-forecast{border-left:0;border-top:1px solid var(--line);padding:18px 0 0}.aw-forecast .shelf .plot{height:170px}.aw-cat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.analytics-workspace{scroll-margin-top:136px}.aw-nav{gap:3px;margin-bottom:12px}.aw-nav>a{flex:1 1 90px;padding:9px 5px;flex-direction:column;gap:5px;font-size:11px}.aw-nav svg{width:16px;height:16px}.aw-network{gap:12px}.aw-category-header .store-search{width:100%;flex:auto}.aw-category-header .store-search input{width:100%}.aw-cat-grid{grid-template-columns:1fr}.aw-cat-expanded{max-height:330px}.aw-inline-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 0;padding:10px 0}.aw-inline-metrics>div{padding:0 10px}.aw-inline-metrics>div:nth-child(2){border:0}.aw-inline-metrics>div:nth-child(n+3){border-top:1px solid var(--line);padding-top:10px}.aw-inline-metrics dd{font-size:20px}.aw-forecast-footer{flex-wrap:wrap}.aw-forecast-footer a{width:100%}}
+@media(max-width:420px){.aw-distribution .av-top{grid-template-columns:1fr;gap:8px}.aw-distribution .av-donut{width:142px}.aw-distribution .av-legend-row{grid-template-columns:8px minmax(0,1fr) auto auto}.aw-distribution .av-legend-row small{grid-column:auto}.aw-forecast .shelf .plot{height:148px;margin-left:43px}.aw-nav>a{flex-basis:82px}.aw-history-plot .heat-scroll{overflow-x:auto}.aw-history-plot .heat-scroll>div{min-width:540px}}
+@media(prefers-reduced-motion:reduce){.aw-nav>a{transition:none}}

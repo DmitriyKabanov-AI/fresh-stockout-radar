@@ -1,69 +1,38 @@
 import { ArrowUpRight } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { usePredictions } from '../api/client';
-import type { AvailabilityCategory, PredictionRow } from '../api/types';
+import type { AvailabilityCategory } from '../api/types';
 import { useReportData } from '../app/ReportContext';
-import { ForecastTitle, ShelfDay } from '../components/middle/ShelfDay';
+import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
-import { Message, Panel, Skeleton, buttonClass } from '../components/ui';
-import { PairDrawer } from '../features/risks/PairDrawer';
-import { RiskTable } from '../features/risks/RiskTable';
-import { slotTime } from '../lib/format';
+import { buttonClass } from '../components/ui';
+import { categoryName, number, slotTime } from '../lib/format';
 
-export default function Today({categories,category,onCategory,topTable}:{categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;topTable:ReactNode}) {
+export default function Today({ categories, category, onCategory, topTable }: {
+  categories: AvailabilityCategory[]; category: number | null;
+  onCategory: (id: number | null) => void; topTable: ReactNode;
+}) {
   const report = useReportData();
-  const { summary: s, day_curve: curve } = report;
-  const [slot, setSlot] = useState(() =>
-    Math.max(
-      0,
-      curve.findIndex((p) => p.pairs >= s.expected_stockouts / 2),
-    ),
-  );
-  const [mode,setMode]=useState<'fact'|'forecast'>('fact');
-  const [open, setOpen] = useState<PredictionRow>();
-  const list = usePredictions(report.run_id, {
-    alerts_only: true,
-    before_slot: slot,
-    sort: 'lost_demand',
-    limit: 8,
-  });
-
-  return (
-    <>
-      <ForecastTitle report={report} slot={slot} />
-      <div className="space-y-5">
-        <div className="analysis-grid analytics-hour-grid">
-          <ShelfDay report={report} slot={slot} onChange={n=>{setSlot(n);setMode('forecast');}} />
-          <AvailabilityCard report={report} categories={categories} category={category} onCategory={onCategory} slot={slot} onSlot={setSlot} mode={mode} onMode={setMode}/>
+  const [slot, setSlot] = useState(() => Math.min(15, report.day_curve.length - 1));
+  const [mode, setMode] = useState<'fact' | 'forecast'>('fact');
+  const selected = categories.find(c => c.category_id === category);
+  const curve = selected ? report.day_curve.map((p, i) => ({ ...p, pairs: selected.forecast[i]?.[2] ?? 0 })) : report.day_curve;
+  const query = new URLSearchParams({ alerts: '1', before_slot: String(slot), sort: 'lost_demand' });
+  if (category !== null) query.set('category', String(category));
+  const scope = selected ? categoryName(selected.category_id, report.labels.categories) : 'Вся сеть';
+  return <div className="aw-network">
+    <AvailabilityCard report={report} categories={categories} category={category} onCategory={onCategory}
+      slot={slot} onSlot={setSlot} mode={mode} onMode={setMode}
+      forecastView={<div className="aw-forecast">
+        <ShelfDay report={{ ...report, day_curve: curve }} slot={slot}
+          onChange={n => { setSlot(n); setMode('forecast'); }}/>
+        <div className="aw-forecast-footer">
+          <div className="num"><strong>{number(curve[slot]?.pairs)}</strong><span>ожидаемо к {slotTime(slot)}{slot >= 18 ? ' (+1 день)' : ''} · {scope}</span></div>
+          <Link to={'/analytics?' + query.toString() + '#positions'} className={buttonClass('quiet')}>
+            Предупреждения к {slotTime(slot)} <ArrowUpRight size={15}/>
+          </Link>
         </div>
-        {topTable}
-        <Panel
-          title={'В первую очередь к ' + slotTime(slot) + (slot >= 18 ? ' (+1 день)' : '')}
-          note="До восьми предупреждений с наибольшими потерями спроса"
-          action={
-            <Link to={'/analytics?alerts=1&before_slot=' + slot + '#positions'} className={buttonClass('primary')}>
-              Все предупреждения <ArrowUpRight size={17} />
-            </Link>
-          }
-        >
-          {list.error ? (
-            <Message title="Список не загрузился">{list.error.message}</Message>
-          ) : !list.data ? (
-            <Skeleton className="h-80" />
-          ) : list.data.rows.length ? (
-            <RiskTable rows={list.data.rows} report={report} onOpen={setOpen} dim={list.isPlaceholderData} />
-          ) : (
-            <Message title="К этому часу предупреждений нет">Выберите более поздний час на графике.</Message>
-          )}
-        </Panel>
-      </div>
-      <PairDrawer
-        report={report}
-        store={open?.store_id}
-        product={open?.product_id}
-        onClose={() => setOpen(undefined)}
-      />
-    </>
-  );
+      </div>}/>
+    {topTable}
+  </div>;
 }

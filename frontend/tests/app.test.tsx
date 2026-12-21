@@ -38,12 +38,15 @@ beforeEach(() => {
   );
 });
 
-it('ползунок времени меняет заголовок и список', async () => {
+it('ползунок времени связывает график и фильтр предупреждений', async () => {
+  const user = userEvent.setup();
   open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
-  fireEvent.change(slider, { target: { value: '15' } });
-  expect(await screen.findByRole('heading', { level: 2, name: /К 21:00/ })).toBeInTheDocument();
-  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=15'))).toBe(true));
+  fireEvent.change(slider, { target: { value: '14' } });
+  expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('20:00'));
+  await user.click(screen.getByRole('link',{name:'Предупреждения к 20:00'}));
+  expect(await screen.findByLabelText('Начало дефицита')).toHaveValue('14');
+  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=14'))).toBe(true));
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
@@ -161,9 +164,11 @@ it('очередь принимает нулевой час из обзора и
 
 it('меняет фильтр по категории с графика и открывает товар из рейтинга', async () => {
   const user = userEvent.setup();
-  open('/products');
+  open('/analytics#history');
+  await user.click(await screen.findByRole('button',{name:'По категориям'}));
   const bars = within(await screen.findByRole('group', { name: 'Дефицит по категориям' }));
   await user.click(bars.getByRole('button', { name: /Категория 0/ }));
+  await screen.findByRole('heading',{name:'Товары'});
   const products = within(document.getElementById('product-analytics')!);
   expect(products.getByLabelText('Категория')).toHaveValue('0');
   const rank = within(await screen.findByRole('table', { name: 'Рейтинг · Товар' }));
@@ -197,6 +202,7 @@ it('фактический дефицит фильтруется отдельн�
   const user = userEvent.setup();
   open('/analytics');
   await screen.findByRole('heading', {name:'Аналитика', level:1});
+  await user.click(await screen.findByRole('link',{name:'Все позиции'}));
   const filter = await screen.findByLabelText('Только фактический дефицит');
   await user.click(filter);
   expect(filter).toBeChecked();
@@ -337,6 +343,7 @@ it('KPI, таблицы и подписи используют фактичес�
       number(actual.summary.alerts), percent(actual.summary.lost_demand / actual.summary.demand, 1)
     ]);
     await screen.findByRole('table',{name:'Топ-10 магазинов по длительности дефицита'});
+    await user.click(screen.getByRole('link',{name:'Товары'}));
     await waitFor(()=>expect(requests.some(r=>r.includes('/products?') && r.includes('horizon='+horizon))).toBe(true));
     return values;
   };
@@ -405,4 +412,25 @@ it('наличие, фильтр категорий и поиск магазин
   expect(within(top).getByRole('button',{name:'CSV'})).toBeDisabled();
   await user.click(within(top).getByRole('button',{name:'Очистить поиск'}));
   expect(within(top).getByRole('table')).toBeVisible();
+});
+
+it('аналитика показывает только выбранный рабочий раздел и один исторический график', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const nav=within(await screen.findByRole('navigation',{name:'Разделы аналитики'}));
+  expect(nav.getByRole('link',{name:'Состояние сети'})).toHaveAttribute('aria-current','location');
+  expect(screen.queryByRole('heading',{name:'Прогноз по магазинам'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:'Исторические закономерности'})).not.toBeInTheDocument();
+  await user.click(nav.getByRole('link',{name:'История'}));
+  expect(await screen.findByRole('img',{name:'Доля дней с дефицитом по месяцам'})).toBeInTheDocument();
+  expect(screen.queryByRole('region',{name:'Наличие на полках'})).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'По часам'}));
+  expect(screen.getByRole('img',{name:'Доля пустых полок по часам от поставки'})).toBeInTheDocument();
+  expect(screen.queryByRole('img',{name:'Доля дней с дефицитом по месяцам'})).not.toBeInTheDocument();
+  await user.click(nav.getByRole('link',{name:'Магазины'}));
+  expect(await screen.findByRole('table',{name:'Рейтинг · Магазин'})).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Город'),'1');
+  expect(nav.getByRole('link',{name:'Магазины'})).toHaveAttribute('aria-current','location');
+  expect(screen.getByLabelText('Город')).toHaveValue('1');
+  expect(document.querySelectorAll('.analytics-kpis .ak-card')).toHaveLength(5);
 });

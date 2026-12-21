@@ -1,14 +1,11 @@
-import { BellRing, Boxes, ChartNoAxesCombined, Search, Store, TrendingDown } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import type { UseQueryResult } from '@tanstack/react-query';
-import type { Eda, GroupRow } from '../../api/types';
+import type { GroupRow } from '../../api/types';
 import { useReportData } from '../../app/ReportContext';
 import { CsvButton } from '../../features/monitoring/ReportTools';
-import { CategoryBars } from '../../features/products/CategoryBars';
-import { CityHeatmap } from '../../features/stores/CityHeatmap';
 import { categoryName, cityName, formatDay, number, percent, slotTime } from '../../lib/format';
-import { Button, Field, Message, PageTitle, Panel, Skeleton, Stats } from '../ui';
+import { Button, Field, Message, Panel, Skeleton } from '../ui';
 import { RankList } from './RankList';
 
 const sorts = [
@@ -23,13 +20,11 @@ type Order = (typeof sorts)[number][0];
 export function Explorer({
   kind,
   groups,
-  eda,
   filter,
   onSelect,
 }: {
   kind: 'stores' | 'products';
   groups: UseQueryResult<GroupRow[]>;
-  eda: UseQueryResult<Eda>;
   filter?: number;
   onSelect: (id?: number) => void;
 }) {
@@ -39,7 +34,6 @@ export function Explorer({
   const label = stores ? 'Город' : 'Категория';
   const name = stores ? 'Магазин' : 'Товар';
   const idKey = stores ? 'store_id' : 'product_id';
-  const param = stores ? 'store' : 'product';
   const labels = stores ? report.labels.cities : report.labels.categories;
   const options = stores ? report.cities : report.categories;
   const describe = (id: number) => (stores ? cityName(id, labels) : categoryName(id, labels));
@@ -55,7 +49,6 @@ export function Explorer({
   const loss = sum('lost_demand');
   const demand = sum('demand');
   const risk = items.reduce((n, r) => n + r.mean_risk * r.pairs, 0);
-  const top = [...items].sort((a, b) => b.mean_risk - a.mean_risk).slice(0, 5);
   const rows = items
     .filter((r) => String(r[idKey]).includes(search))
     .sort((a, b) =>
@@ -100,124 +93,27 @@ export function Explorer({
 
   return (
     <>
-      <PageTitle level={2}
-        title={title}
-        action={
-          <Field label={label} className="explorer-select">
-            <select
-              className="field"
-              value={filter ?? ''}
-              onChange={(e) => change(e.target.value === '' ? undefined : Number(e.target.value))}
-            >
-              <option value="">{stores ? 'Все города' : 'Все категории'}</option>
-              {[...new Set([...options, ...(filter === undefined ? [] : [filter])])].map((id) => (
-                <option key={id} value={id}>
-                  {describe(id)}
-                </option>
-              ))}
-            </select>
-          </Field>
-        }
-      >
-        Прогноз на {formatDay(report.target_date)} ·{' '}
-        {filter === undefined ? (stores ? 'Все города' : 'Все категории') : describe(filter)}
-      </PageTitle>
-      <div className="space-y-5" aria-busy={groups.isFetching}>
-        {groups.error ? (
-          <Message title="Прогноз не загрузился">{groups.error.message}</Message>
-        ) : !groups.data || groups.isPlaceholderData ? (
-          <Skeleton className="h-32" />
-        ) : (
-          <Stats
-            items={[
-              [
-                stores ? 'Магазинов' : 'Товаров',
-                number(items.length),
-                'Позиций в прогнозе · ' + number(pairs),
-                stores ? Store : Boxes,
-                'mint',
-              ],
-              [
-                'Предупреждения',
-                number(alerts),
-                'Риск от ' + percent(report.cost.threshold, 1),
-                BellRing,
-                'amber',
-              ],
-              [
-                'Средний риск',
-                pairs ? percent(risk / pairs, 1) : '—',
-                'По всем позициям',
-                ChartNoAxesCombined,
-                'sky',
-              ],
-              [
-                'Потери спроса',
-                number(loss, 2),
-                demand ? percent(loss / demand, 1) + ' прогноза спроса' : 'Нет прогноза спроса',
-                TrendingDown,
-                'rose',
-              ],
-            ]}
-          />
-        )}
-        <div className="analysis-grid">
-          <Panel
-            title={stores ? 'Пустые полки по городам и часам' : 'Дни с дефицитом по категориям'}
-            note={
-              stores
-                ? 'Доля пустых полок по часам от поставки в 06:00. Нажмите на ячейку, чтобы выбрать город.'
-                : 'Вся история с 06:00 до 22:00. Нажмите на полосу, чтобы выбрать категорию.'
-            }
-            action={<span className="pill purple">История</span>}
-          >
-            {eda.error ? (
-              <Message title="История не загрузилась">{eda.error.message}</Message>
-            ) : !eda.data ? (
-              <Skeleton className="h-64" />
-            ) : stores ? (
-              <div className="heat-scroll">
-                <CityHeatmap eda={eda.data} labels={labels} selected={filter} onSelect={change} />
-              </div>
-            ) : (
-              <CategoryBars eda={eda.data} labels={labels} selected={filter} onSelect={change} />
-            )}
-          </Panel>
-          <Panel
-            title="Топ-5 по риску"
-            note={stores ? 'Средний риск по товарам' : 'Средний риск по магазинам'}
-            action={<span className="pill mint">Прогноз</span>}
-          >
-            {groups.error ? (
-              <p>Прогноз недоступен</p>
-            ) : !groups.data || groups.isPlaceholderData ? (
-              <Skeleton className="h-64" />
-            ) : top.length === 0 ? (
-              <p>Нет позиций в выборке</p>
-            ) : (
-              <ol className="leaders num">
-                {top.map((r, i) => (
-                  <li key={r[idKey]}>
-                    <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (stores ? 'city' : 'category') + '=' + filter) + '#positions'}>
-                      <span>{i + 1}</span>
-                      <div>
-                        <b>
-                          {name} {r[idKey]}
-                        </b>
-                        <small>{detail(r)}</small>
-                      </div>
-                      <strong>{percent(r.mean_risk, 1)}</strong>
-                    </Link>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </Panel>
-        </div>
+      <Panel title={title} note={'Факт и прогноз на ' + formatDay(report.target_date)}
+        action={<Field label={label} className="explorer-select">
+          <select className="field" value={filter ?? ''} onChange={e=>change(e.target.value===''?undefined:Number(e.target.value))}>
+            <option value="">{stores?'Все города':'Все категории'}</option>
+            {[...new Set([...options,...(filter===undefined?[]:[filter])])].map(id=><option key={id} value={id}>{describe(id)}</option>)}
+          </select>
+        </Field>}>
+        {groups.error ? <Message title="Прогноз не загрузился">{groups.error.message}</Message>
+          : !groups.data || groups.isPlaceholderData ? <Skeleton className="h-24"/>
+          : <dl className="aw-inline-metrics num">
+            <div><dt>{stores?'Магазинов':'Товаров'}</dt><dd>{number(items.length)}</dd><small>{number(pairs)} позиций</small></div>
+            <div><dt>Предупреждения</dt><dd>{number(alerts)}</dd><small>от {percent(report.cost.threshold,1)}</small></div>
+            <div><dt>Средний риск</dt><dd>{pairs?percent(risk/pairs,1):'—'}</dd><small>По всем позициям</small></div>
+            <div><dt>Ожидаемые потери</dt><dd>{number(loss,2)}</dd><small>{demand?percent(loss/demand,1)+' спроса':'Нет прогноза спроса'}</small></div>
+          </dl>}
+      </Panel>
+      <div className="space-y-3" aria-busy={groups.isFetching}>
         {groups.data && !groups.error && (
           <Panel
             title={stores ? 'Прогноз по магазинам' : 'Прогноз по товарам'}
-            note={'Факт и прогноз за ' + formatDay(report.target_date) + '. Нажмите на название для детализации.'}
+            note={'Сортируйте по нужной метрике. Нажмите на название для детализации.'}
             action={
               <div className="rank-tools">
                 <label>

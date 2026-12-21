@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowUpRight, CalendarDays } from 'lucide-react';
-import { AnalyticsQueryContext, useAnalytics, useEda } from '../api/client';
+import { ArrowUpRight, CalendarDays, LayoutDashboard, ListChecks, Store, Boxes, ChartNoAxesCombined } from 'lucide-react';
+import { AnalyticsQueryContext, useAnalytics } from '../api/client';
 import { ReportContext, useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
-import { Button, Message, PageTitle, Panel, Skeleton, buttonClass } from '../components/ui';
-import { HourCurve, MonthlyChart } from '../features/monitoring/DatasetCharts';
+import { Button, Message, PageTitle, Skeleton, buttonClass } from '../components/ui';
+import { AnalyticsHistory } from '../features/analytics/AnalyticsHistory';
+import '../styles/analytics-workspace.css';
 import { formatFull, number } from '../lib/format';
 import { StoreDrawer, type StoreSelection } from '../features/stores/StoreDrawer';
 import { AnalyticsKpis } from '../features/analytics/AnalyticsKpis';
@@ -42,40 +43,51 @@ export default function Analytics() {
   </>;
 }
 
+const sections = [
+  ['next-cycle', 'Состояние сети', LayoutDashboard],
+  ['positions', 'Все позиции', ListChecks],
+  ['store-analytics', 'Магазины', Store],
+  ['product-analytics', 'Товары', Boxes],
+  ['history', 'История', ChartNoAxesCombined],
+] as const;
+
 function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
-  // Локальный отчёт датирован выбранным днём. Исходный отчёт обучения не меняется.
   const report = useReportData();
-  const eda = useEda(report.run_id);
-  const [category,setCategory]=useState<number|null>(null);
+  const [category, setCategory] = useState<number | null>(null);
   const [selectedStore, setSelectedStore] = useState<StoreSelection>();
   const { hash, search } = useLocation();
+  const active = sections.find(([id]) => '#' + id === hash)?.[0] ?? 'next-cycle';
+  // Ссылки из карточек, старые маршруты и история браузера открывают нужный раздел.
   useEffect(() => {
-    if (!hash) return;
-    const id = requestAnimationFrame(()=>document.getElementById(hash.slice(1))?.scrollIntoView?.({block:'start'}));
-    return ()=>cancelAnimationFrame(id);
-  }, [hash, search]);
+    if (!hash || active === 'next-cycle') return;
+    const id = requestAnimationFrame(() => document.getElementById('analytics-workspace')?.scrollIntoView?.({ block: 'start' }));
+    return () => cancelAnimationFrame(id);
+  }, [active, hash]);
   const s = data.summary;
-  return <>
-      <div className="section-links" role="group" aria-label="Разделы аналитики">
-        {[['next-cycle','Состояние сети'],['positions','Все позиции'],['store-analytics','Магазины'],['product-analytics','Товары'],['history','История']].map(([id, label])=><a href={'#'+id} key={id}>{label}</a>)}
+  return <section id="next-cycle" className="space-y-4">
+    <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
+    <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
+    {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
+    <div id="analytics-workspace" className="analytics-workspace">
+      <nav className="aw-nav" aria-label="Разделы аналитики">
+        {sections.map(([id, label, Icon]) => {
+          const params = new URLSearchParams(search);
+          if (id !== 'positions') params.delete('pair');
+          return <Link key={id} to={{ pathname: '/analytics', search: params.toString(), hash: '#' + id }}
+            aria-current={active === id ? 'location' : undefined}>
+            <Icon size={17} aria-hidden/><span>{label}</span>
+          </Link>;
+        })}
+      </nav>
+      <div className="aw-content" key={active}>
+        {active === 'next-cycle' && <Today categories={data.dashboard.categories} category={category}
+          onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>}
+        {active === 'positions' && <section id="positions"><Risks/></section>}
+        {active === 'store-analytics' && <section id="store-analytics"><Stores/></section>}
+        {active === 'product-analytics' && <section id="product-analytics"><Products/></section>}
+        {active === 'history' && <section id="history"><AnalyticsHistory/></section>}
       </div>
-      <section id="next-cycle" className="space-y-4">
-        <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
-        <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
-        {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
-        <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
-        <Today categories={data.dashboard.categories} category={category} onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>
-      </section>
-      <section id="positions" className="space-y-3"><Risks/></section>
-      <section id="store-analytics" className="space-y-3"><Stores/></section>
-      <section id="product-analytics" className="space-y-3"><Products/></section>
-      <section id="history" className="space-y-3">
-        <div className="analysis-heading"><h2>Исторические закономерности</h2><span className="pill purple">История</span></div>
-        {eda.error ? <Message title="История недоступна">{eda.error.message}</Message> : !eda.data ? <Skeleton className="h-60"/> :
-          <div className="grid gap-5 lg:grid-cols-2">
-            <Panel title="Наличие в течение суток" note="Доля пустых полок по часам от поставки в 06:00."><HourCurve eda={eda.data}/></Panel>
-            <Panel title="Дефицит по месяцам" note="Доля дней с дефицитом в часы торговли."><MonthlyChart eda={eda.data}/></Panel>
-          </div>}
-      </section>
-  </>;
+    </div>
+    <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
+  </section>;
 }
