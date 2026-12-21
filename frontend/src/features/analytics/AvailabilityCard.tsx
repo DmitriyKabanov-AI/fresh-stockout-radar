@@ -76,8 +76,8 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
       </div>
     </div>
     <p className="av-definition">{scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.</p>
-    </div>{forecastView}</div>
     {supplyView}
+    </div>{forecastView}</div>
     <div className="aw-category-header">
       <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)} · сначала проблемные категории</span></div>
       <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>

@@ -563,6 +563,7 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
         if writer is not None:
             writer.close()
         temporary.unlink(missing_ok=True)
+    cfg.materialize_recovery(report)
     return output
 
 

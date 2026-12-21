@@ -146,3 +146,16 @@
 @media(max-width:850px){.aw-supply-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.aw-forecast .aw-hourly-supply.panel{padding:10px}.aw-forecast .aw-hourly-supply .plot{height:165px;margin-left:35px;margin-right:7px}.aw-hour-flag>span{padding:2px 3px;font-size:9px}.aw-hour-flag svg{display:none}.aw-hour-stats>div{padding:8px}.aw-hour-stats strong{font-size:16px}.aw-supplies{padding:10px}.aw-supply-row{padding:7px}.aw-supply-info small{overflow-wrap:anywhere}}
 @media(prefers-reduced-motion:reduce){.aw-supply-switch::after{transition:none}}
+
+/* Исторический профиль непосредственно под кольцевой диаграммой. */
+.aw-distribution{justify-content:flex-start}
+.aw-distribution .aw-supplies{margin-top:14px;padding:12px}
+.aw-distribution .aw-supply-list{grid-template-columns:repeat(2,minmax(0,1fr))}
+.aw-recovery-summary{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11px;color:#a3b5ad}
+.aw-recovery-summary>span{padding:5px 7px;border:1px solid #34443d;background:#1b2723;border-radius:6px}
+.aw-recovery-summary b{color:#edf5f1}
+.aw-recovery-fact{grid-column:1/-1;min-width:0;display:grid;gap:2px;color:#a3b5ad;font-size:11px}
+.aw-recovery-fact b{color:#83acf9;font-weight:650;font-size:13px}
+.aw-forecast{justify-content:flex-start}
+@media(min-width:1051px){.aw-forecast .aw-hourly-supply .plot{height:240px}}
+@media(max-width:420px){.aw-distribution .aw-supplies{padding:9px}.aw-recovery-fact span{overflow-wrap:anywhere}}

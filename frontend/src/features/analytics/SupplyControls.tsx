@@ -1,30 +1,43 @@
-import { Truck } from 'lucide-react';
+import type { RecoveryHour, RecoveryProfile, RecoveryScope } from '../../api/types';
 import type { Supply } from './supplyScenario';
-import { number, slotTime } from '../../lib/format';
+import { formatShort, number, percent, slotTime } from '../../lib/format';
 
-export function SupplyControls({supplies, slot, maxPairs, onChange}:{
-  supplies:Supply[];slot:number;maxPairs:number;onChange:(rows:Supply[])=>void;
+export function SupplyControls({supplies, typical, profile, recovery, scope, slot, maxPairs, onChange}:{
+  supplies:Supply[]; typical:RecoveryHour[]; profile?:RecoveryScope; recovery:RecoveryProfile|null;
+  scope:string;slot:number;maxPairs:number;onChange:(rows:Supply[])=>void;
 }) {
   const count=supplies.filter(s=>s.enabled).length;
   const arrived=supplies.filter(s=>s.enabled&&s.slot<=slot).length;
   const update=(i:number,patch:Partial<Supply>)=>onChange(supplies.map((s,j)=>i===j?{...s,...patch}:s));
   return <section className="aw-supplies" aria-label="Сценарные поставки">
     <div className="aw-supply-head">
-      <div><h3><Truck size={17} aria-hidden/> Дополнительные поставки</h3>
-        <p>Сценарий для всей сети · объём в позициях, которые можно восстановить</p></div>
-      <button type="button" className="aw-supply-all" onClick={()=>onChange(supplies.map(s=>({...s,enabled:count!==supplies.length})))}>
+      <div><h3>Восстановление наличия</h3>
+        <p>{scope}{recovery?' · '+formatShort(recovery.start)+'–'+formatShort(recovery.end):''}{recovery&&recovery.source!=='real'?' · демо':''}</p></div>
+      {supplies.length>0&&<button type="button" className="aw-supply-all" onClick={()=>onChange(supplies.map(s=>({...s,enabled:count!==supplies.length})))}>
         {count===supplies.length?'Отключить все':'Включить все'}
-      </button>
+      </button>}
     </div>
-    <div className="aw-supply-list">
-      {supplies.map((s,i)=><div key={s.slot} className="aw-supply-row" data-enabled={s.enabled}>
-        <button type="button" role="switch" aria-checked={s.enabled} aria-label={'Учитывать поставку в '+slotTime(s.slot)} className="aw-supply-switch"
-          onClick={()=>update(i,{enabled:!s.enabled})}/>
-        <div className="aw-supply-info"><b className="num">{slotTime(s.slot)}</b><small>{!s.enabled?'Отключена':s.slot<=slot?'Учтена в сценарии':'Запланирована'}</small></div>
-        <label className="aw-supply-qty"><span>Позиций</span><input type="number" step={1} min={0} max={maxPairs} value={s.qty} aria-label={'Объём поставки в '+slotTime(s.slot)}
-          onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
-      </div>)}
-    </div>
-    <p className="aw-supply-note"><span className="num">Учтено к {slotTime(slot)}: {arrived} из {count} включённых · {number(supplies.filter(s=>s.enabled&&s.slot<=slot).reduce((n,s)=>n+s.qty,0))} поз.</span> Реального расписания нет. Начальный объём каждой поставки — 10% прогноза дефицита на конец торгового дня. Объёмы можно изменить; они распределяются пропорционально ожидаемому дефициту категорий. Базовый прогноз и факт не меняются.</p>
+    {!recovery ? <p className="aw-supply-note">Профиль ещё не рассчитан. Выполните в engine: <code>python -m scripts.engine recovery</code>.</p>
+      : !profile || !supplies.length ? <p className="aw-supply-note">В выбранной группе не наблюдалось восстановления в часы торговли за этот период.</p> : <>
+      <div className="aw-recovery-summary num">
+        <span><b>{number(profile.days)}</b> дн. истории</span>
+        <span><b>{number(profile.pair_days)}</b> наблюдений</span>
+        {profile.mean_wait_hours!==null&&<span title={'Завершённых эпизодов с известным началом: '+number(profile.complete_episodes)}><b>{number(profile.mean_wait_hours,1)} ч</b> среднее ожидание</span>}
+      </div>
+      <div className="aw-supply-list">
+        {supplies.map((s,i)=>{const h=typical[i];return <div key={s.slot} className="aw-supply-row" data-enabled={s.enabled}>
+          <button type="button" role="switch" aria-checked={s.enabled} aria-label={'Учитывать поставку в '+slotTime(s.slot)} className="aw-supply-switch"
+            onClick={()=>update(i,{enabled:!s.enabled})}/>
+          <div className="aw-supply-info"><b className="num">{slotTime(s.slot)}</b><small>{!s.enabled?'Отключена':s.slot<=slot?'Учтена в сценарии':'Ожидается'}</small></div>
+          <div className="aw-recovery-fact num" title={number(h.restored)+' переходов 1→0 из '+number(h.previous_deficit)+' случаев предыдущего дефицита'}>
+            <b>{number(h.mean_restored,1)} поз./день</b><span>{h.probability===null?'—':percent(h.probability,1)} восстановлений*</span>
+          </div>
+          <label className="aw-supply-qty"><span>Сценарий</span><input type="number" step={1} min={0} max={maxPairs} value={s.qty} aria-label={'Объём поставки в '+slotTime(s.slot)}
+            onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
+        </div>})}
+      </div>
+      <p className="aw-supply-note"><span className="num">Учтено к {slotTime(slot)}: {arrived} из {count} включённых · до {number(supplies.filter(s=>s.enabled&&s.slot<=slot).reduce((n,s)=>n+s.qty,0))} поз.</span>
+        * Доля восстановлений среди позиций с дефицитом в предыдущий час. Объём по умолчанию — среднее число переходов 1→0 за наблюдавшийся день. Это не подтверждённые поставки; переключатели моделируют дополнительное восстановление сверх базового ML-прогноза. Неиспользованный объём не переносится на следующие часы.</p>
+    </>}
   </section>;
 }

@@ -602,3 +602,97 @@ OLD_FRONTEND = (
 
 if __name__ == "__main__":
     migrate_project()
+
+
+# ── Историческое восстановление наличия ─────────────────────────────────────
+RECOVERY_LOOKBACK = 28
+
+
+def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOOKBACK) -> dict:
+    """Почасовые переходы 1→0 в исторических статусах прогнозируемой когорты.
+
+    Считаем только соседние часы одного календарного дня, включая 05→06.
+    Пропущенные дни и статусы не заполняются. Вероятность условна на
+    дефицит в предыдущий час; объём — наблюдавшиеся восстановления в сутки,
+    а не количество единиц поставки. Не читаем закрытый месяц.
+    """
+    import polars as pl
+    origin = date.fromisoformat(report["holdout"]["origin"])
+    start = origin - timedelta(days=lookback - 1)
+    hours = list(range(OPEN_HOUR, CLOSE_HOUR))
+    cohort = cohort.select("store_id", "product_id", "first_category_id").unique()
+    if cohort.select("store_id", "product_id").unique().height != cohort.height:
+        raise ValueError("Неоднозначная категория в когорте прогноза")
+    status = lambda h: pl.col("observed_status").list.get(h, null_on_oob=True)
+    expressions = []
+    cols = []
+    for h in hours:
+        prev, cur = status(h-1), status(h)
+        valid = prev.is_in([0, 1]) & cur.is_in([0, 1])
+        prior = valid & (prev == 1)
+        recovered = prior & (cur == 0)
+        # Только завершённые эпизоды, начало которых явно наблюдалось
+        # внутри этих суток. Дефицит, начавшийся до 00:00, цензурирован.
+        last_break = pl.max_horizontal([pl.when((status(j)!=1).fill_null(True)).then(j) for j in range(h)])
+        before_onset = pl.col("observed_status").list.get(last_break, null_on_oob=True)
+        wait = pl.when(recovered & (before_onset==0)).then(h-last_break-1)
+        for prefix, exp in (("valid", valid), ("prior", prior), ("rec", recovered)):
+            col = f"{prefix}_{h}"
+            expressions.append(exp.fill_null(False).cast(pl.Int64).sum().alias(col))
+            cols.append(col)
+        for prefix, exp in (("wait", wait.sum()), ("episodes", wait.count().cast(pl.Int64))):
+            col = f"{prefix}_{h}"
+            expressions.append(exp.alias(col))
+            cols.append(col)
+    daily = (history.filter(pl.col("dt").is_between(start, origin))
+             .select("dt", "store_id", "product_id", "observed_status")
+             .join(cohort.lazy(), on=["store_id", "product_id"], how="inner")
+             .group_by("dt", "store_id", "first_category_id")
+             .agg(pl.len().cast(pl.Int64).alias("pair_days"), *expressions)
+             .collect(engine="streaming"))
+
+    def summarize(key=None):
+        grouped = daily.group_by(key).agg(pl.col("dt").n_unique().alias("days"),
+                    pl.col("pair_days").sum(), *[pl.col(c).sum() for c in cols]) if key else daily.select(
+                    pl.col("dt").n_unique().alias("days"), pl.col("pair_days").sum(),
+                    *[pl.col(c).sum() for c in cols])
+        for r in grouped.to_dicts():
+            n = r["days"]
+            events = []
+            for h in hours:
+                rec, prior = r[f"rec_{h}"], r[f"prior_{h}"]
+                events.append({"slot": h-OPEN_HOUR, "hour": h, "restored": rec,
+                               "previous_deficit": prior, "observed": r[f"valid_{h}"],
+                               "mean_restored": rec/n if n else 0,
+                               "probability": rec/prior if prior else None})
+            episodes = sum(r[f"episodes_{h}"] for h in hours)
+            result = {"days": n, "pair_days": r["pair_days"], "hours": events,
+                      "mean_wait_hours": sum(r[f"wait_{h}"] for h in hours)/episodes if episodes else None,
+                      "complete_episodes": episodes}
+            if key:
+                result["id"] = r[key]
+            yield result
+
+    return {"version": 1, "run_id": report["run_id"], "start": str(start), "end": str(origin),
+            "source": report.get("source", "real"), "lookback": lookback,
+            "network": next(summarize()), "categories": sorted(summarize("first_category_id"), key=lambda r:r["id"]),
+            "stores": sorted(summarize("store_id"), key=lambda r:r["id"])}
+
+
+def materialize_recovery(report: dict) -> Path:
+    import polars as pl
+    folder = ART / report["run_id"]
+    origin = date.fromisoformat(report["holdout"]["origin"])
+    start = origin - timedelta(days=RECOVERY_LOOKBACK - 1)
+    cohort = (pl.scan_parquet(folder / "analytics_month.parquet")
+              .filter(pl.col("horizon") == 1).select("store_id", "product_id", "first_category_id").collect())
+    if cohort.height != report["summary"]["pairs"]:
+        raise ValueError("Когорта восстановления не совпадает с прогнозом")
+    history = pl.scan_parquet(PROCESSED / "features" / "**" / "*.parquet", hive_partitioning=True)
+    # Отсечение месячных разделов до чтения данных.
+    if "month" in history.collect_schema():
+        history = history.filter(pl.col("month").is_between(start.year*100+start.month, origin.year*100+origin.month))
+    result = recovery_profile(report, history, cohort)
+    path = folder / "recovery_profile.json"
+    atomic_json(path, result)
+    return path

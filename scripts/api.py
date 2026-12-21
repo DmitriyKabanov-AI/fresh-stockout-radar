@@ -92,6 +92,18 @@ def observed(rows: list[dict]) -> dict:
             "observed_hours": sum(known) if known or not rows else None}
 
 
+def load_recovery(report: dict) -> dict | None:
+    path = cfg.ART / report["run_id"] / "recovery_profile.json"
+    if not path.is_file():
+        return None
+    data = storage.read_json(path)
+    if (data.get("version") != 1 or data.get("run_id") != report["run_id"]
+            or data.get("end") != report["holdout"]["origin"]):
+        return None
+    # Магазинные сводки остаются в артефакте, чтобы не раздувать каждый HTTP-ответ.
+    return {k:v for k,v in data.items() if k != "stores"}
+
+
 def analytics_dashboard(report: dict, horizon: int, threshold: float | None, rows: list[dict]) -> dict:
     """Сводки по выбранному срезу. Факт — часы торговли, не live-остатки."""
     import polars as pl
@@ -149,7 +161,8 @@ def analytics_dashboard(report: dict, horizon: int, threshold: float | None, row
     known = [r for r in rows if r["oos_today"] is not None]
     return {"trend": trend, "categories": list(cats.values()), "stores": list(stores.values()),
             "observed_stores": len({r["store_id"] for r in known}),
-            "observed_categories": len({r["first_category_id"] for r in known})}
+            "observed_categories": len({r["first_category_id"] for r in known}),
+            "recovery": load_recovery(report)}
 
 
 

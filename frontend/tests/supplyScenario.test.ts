@@ -16,3 +16,9 @@ it('сценарий ограничивает покрытие дефицито�
   }
   expect(applySupplyScenario(categories,[{slot:0,qty:20,enabled:false}])).toEqual(categories);
 });
+
+it('не переносит неиспользованный объём восстановления на будущий дефицит',()=>{
+  const rows:AvailabilityCategory[]=[{category_id:1,fact:[5,0,5,0],forecast:[[10,0,0,0],[5,0,5,0],[2,0,8,0]]}];
+  expect(scenarioCurve(applySupplyScenario(rows,[{slot:0,qty:10,enabled:true}]),3)).toEqual([0,5,8]);
+  expect(scenarioCurve(applySupplyScenario(rows,[{slot:1,qty:10,enabled:true}]),3)).toEqual([0,0,3]);
+});

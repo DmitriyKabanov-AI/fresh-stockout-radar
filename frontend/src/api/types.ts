@@ -192,9 +192,21 @@ export interface AnalyticsTrend {
   date: string; observed_pairs: number; observed_stockouts: number | null;
   observed_hours: number | null; alerts: number; loss_rate: number | null;
 }
+export interface RecoveryHour {
+  slot: number; hour: number; restored: number; previous_deficit: number; observed: number;
+  mean_restored: number; probability: number | null;
+}
+export interface RecoveryScope {
+  id?: number; days: number; pair_days: number; hours: RecoveryHour[];
+  mean_wait_hours: number | null; complete_episodes: number;
+}
+export interface RecoveryProfile {
+  version: number; run_id: string; start: string; end: string; source: string; lookback: number;
+  network: RecoveryScope; categories: RecoveryScope[];
+}
 export interface AnalyticsDashboard {
   trend: AnalyticsTrend[]; categories: AvailabilityCategory[]; stores: AnalyticsStore[];
-  observed_stores: number; observed_categories: number;
+  observed_stores: number; observed_categories: number; recovery?: RecoveryProfile | null;
 }
 export interface AnalyticsSnapshot {
   run_id: string; target_date: string; summary: Report['summary']; day_curve: Report['day_curve'];

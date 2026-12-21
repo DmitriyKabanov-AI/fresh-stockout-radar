@@ -92,7 +92,7 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
       </nav>
       {active !== 'next-cycle' && <AnalyticsHorizon displayedDate={report.target_date}/>}
       <div className="aw-content" key={active === 'next-cycle' ? active : active + report.target_date}>
-        {active === 'next-cycle' && <Today categories={data.dashboard.categories} category={category}
+        {active === 'next-cycle' && <Today categories={data.dashboard.categories} recovery={data.dashboard.recovery} category={category}
           onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>}
         {active === 'positions' && <section id="positions"><Risks/></section>}
         {active === 'store-analytics' && <section id="store-analytics"><Stores/></section>}

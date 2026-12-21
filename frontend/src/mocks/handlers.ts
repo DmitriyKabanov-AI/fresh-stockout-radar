@@ -1,6 +1,6 @@
 /** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
 import { scenarioDate } from "../lib/reportDates";
-import type { AnalyticsSnapshot, AnalyticsDashboard, AnalyticsStore, AvailabilityCategory, AvailabilityCounts, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report } from '../api/types';
+import type { AnalyticsSnapshot, AnalyticsDashboard, AnalyticsStore, AvailabilityCategory, AvailabilityCounts, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report, RecoveryProfile } from '../api/types';
 import { simulate } from './scenario';
 import { ApiError } from '../api/client';
 
@@ -9,6 +9,7 @@ type HistoryRow = [string, number, number, number];
 const load = {
   report: async () => (await import('./fixtures/report.json')).default,
   eda: async () => (await import('./fixtures/eda.json')).default,
+  recovery: async () => (await import('./fixtures/recovery.json')).default as RecoveryProfile,
   predictions: async () => (await import('./fixtures/predictions.json')).default as PredictionFull[],
   history: async () =>
     (await import('./fixtures/history.json')).default as unknown as Record<string, HistoryRow[]>,
@@ -76,7 +77,7 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
   }
   const known=all.filter(r=>r.oos_today!==null);
   return { trend, categories:[...cats.values()], stores:[...stores.values()],
-    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size };
+    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await load.recovery() };
 }
 async function snapshot(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsSnapshot> {
   const sum = (fn: (r: PredictionFull) => number) => all.reduce((n,r) => n + fn(r), 0);

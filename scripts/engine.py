@@ -130,7 +130,7 @@ def cli_main() -> None:
     logging.getLogger("py4j").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="scripts.engine", description=__doc__)
     parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
-                                            "verify", "all", "demo", "analytics"])
+                                            "verify", "all", "demo", "analytics", "recovery"])
     parser.add_argument("--asof", help="последняя известная дата ГГГГ-ММ-ДД, по умолчанию максимум датасета")
     parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
                         help="добавить XGBRF к четырём основным моделям")
@@ -154,6 +154,10 @@ def cli_main() -> None:
         with storage.pipeline_lock():
             path = materialize_analytics(storage.read_json(cfg.ART / "report.json"))
             log.info("Срезы аналитики готовы: %s", path)
+    elif args.command == "recovery":
+        with storage.pipeline_lock():
+            path = storage.materialize_recovery(storage.read_json(cfg.ART / "report.json"))
+            log.info("Исторический профиль восстановления готов: %s", path)
     elif args.command == "submit":
         submit(args.asof, random_forest=args.random_forest)
     elif args.command == "demo":

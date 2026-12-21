@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Truck } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useId, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
 import type { Supply } from '../../features/analytics/supplyScenario';
@@ -38,7 +38,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
       <div className="aw-hour-legend">
         <span><i className="aw-hour-base"/>Базовый ML</span>
         <span><i className="aw-hour-adjusted"/>С доп. поставками</span>
-        <span><i className="aw-hour-delivery"/>Поставка</span>
+        <span><i className="aw-hour-delivery"/>Восстановление</span>
       </div>
       <div className="plot num aw-supply-plot" onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);pick(e);}}
         onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))pick(e);}}>
@@ -50,7 +50,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
           <path d={line(scenario)} fill="none" stroke="var(--hour-ok)" strokeWidth="3" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
         </svg>
         {supplies.filter(s=>s.enabled&&s.qty>0).map(s=><div className="aw-hour-flag" key={s.slot} data-arrived={s.slot<=slot} style={{left:x(s.slot)+'%'}}>
-          <span title={'Дополнительная поставка в '+slotTime(s.slot)+' · '+number(s.qty)+' поз. на сеть'}><Truck size={12}/><b>+{number(s.qty)}</b></span><i/>
+          <span title={'Сценарное восстановление в '+slotTime(s.slot)+' · '+number(s.qty)+' поз.'}><b>+{number(s.qty)}</b></span><i/>
         </div>)}
         <div className="plot-marker aw-dual-marker" style={{left:x(slot)+'%'}}>
           {different&&<><i className="aw-dot-base" style={{top:y(base)+'%'}}/><b className={'aw-label-base '+(slot>last/2?'on-left':'')} style={{top:y(base)+'%'}}>{number(base)}</b></>}
@@ -66,7 +66,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
         <div><small>Базовый прогноз</small><strong className="aw-hour-bad-val">{number(base)}</strong></div>
         <div><small>С поставками</small><strong className="aw-hour-ok-val">{number(adjusted)}</strong></div>
         <div><small>Закрыто дефицита</small><strong className="aw-hour-supply-val">{number(covered)}</strong></div>
-        <div><small>След. поставка (сеть)</small><strong className="aw-hour-next">{next?slotTime(next.slot)+' · +'+number(next.qty):'—'}</strong></div>
+        <div><small>След. восстановление</small><strong className="aw-hour-next">{next?slotTime(next.slot)+' · +'+number(next.qty):'—'}</strong></div>
       </div>
     </Panel>
   );
