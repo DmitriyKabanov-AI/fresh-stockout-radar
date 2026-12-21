@@ -268,6 +268,22 @@ def test_dated_analytics(report, clean):
         assert snap["summary"]["alerts"] == scenario["summary"]["alerts"]
         assert snap["summary"]["expected_stockouts"] == pytest.approx(scenario["summary"]["expected"])
         page = http.get("/predictions", params={**params, "limit": 200}).json()
+        dashboard = snap["dashboard"]
+        assert dashboard["trend"][-1]["date"] == snap["target_date"]
+        assert dashboard["trend"][-1]["observed_hours"] == snap["observed_hours"]
+        assert dashboard["trend"][-1]["alerts"] == snap["summary"]["alerts"]
+        assert dashboard["trend"][-1]["loss_rate"] == pytest.approx(snap["summary"]["lost_demand"]/snap["summary"]["demand"])
+        assert len(dashboard["trend"]) == min(h, 12)
+        cats = dashboard["categories"]
+        assert sum(sum(c["fact"]) for c in cats) == snap["summary"]["pairs"]
+        assert sum(c["fact"][2] for c in cats) == snap["observed_stockouts"]
+        for i, point in enumerate(snap["day_curve"]):
+            assert sum(sum(c["forecast"][i]) for c in cats) == pytest.approx(snap["summary"]["pairs"])
+            assert sum(c["forecast"][i][2] for c in cats) == pytest.approx(point["pairs"])
+        stores = [s for s in dashboard["stores"] if s["category_id"] is None]
+        assert sum(s["observed_hours"] for s in stores) == snap["observed_hours"]
+        assert sum(s["observed_stockouts"] for s in stores) == snap["observed_stockouts"]
+        assert sum(s["lost_demand"] for s in stores) == pytest.approx(snap["summary"]["lost_demand"])
         assert page["observed_pairs"] == snap["observed_pairs"]
         assert page["observed_stockouts"] == snap["observed_stockouts"]
         assert page["observed_hours"] == snap["observed_hours"]

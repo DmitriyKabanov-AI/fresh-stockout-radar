@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowUpRight, BellRing, CalendarDays, Clock3, PackageCheck, TrendingDown } from 'lucide-react';
-import { AnalyticsQueryContext, useAnalytics, useEda, usePredictions } from '../api/client';
+import { ArrowUpRight, CalendarDays } from 'lucide-react';
+import { AnalyticsQueryContext, useAnalytics, useEda } from '../api/client';
 import { ReportContext, useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
-import { Button, Message, PageTitle, Panel, Skeleton, Stats, buttonClass } from '../components/ui';
+import { Button, Message, PageTitle, Panel, Skeleton, buttonClass } from '../components/ui';
 import { HourCurve, MonthlyChart } from '../features/monitoring/DatasetCharts';
-import { formatFull, number, percent } from '../lib/format';
+import { formatFull, number } from '../lib/format';
 import { StoreDrawer, type StoreSelection } from '../features/stores/StoreDrawer';
+import { AnalyticsKpis } from '../features/analytics/AnalyticsKpis';
 import { ObservedTable } from '../features/stores/ObservedTable';
 import type { AnalyticsSnapshot } from '../api/types';
 import Today from './Today';
@@ -30,6 +31,7 @@ export default function Analytics() {
       </div>
       {result.error ? <Message title="Аналитика выбранной даты недоступна" action={<Button onClick={() => result.refetch()}>Повторить</Button>}>{result.error.message}</Message>
         : !data ? <Skeleton className="h-64"/>
+        : !data.dashboard ? <Message title="Требуется обновить API">Пересоберите сервис api вместе с фронтендом.</Message>
         : <AnalyticsQueryContext.Provider value={scope}>
           <ReportContext.Provider value={{ ...report, asof: targetDate, target_date: targetDate, summary: data.summary,
             day_curve: data.day_curve, cost: { ...report.cost, threshold: scope.threshold } }}>
@@ -44,9 +46,8 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
   // Локальный отчёт датирован выбранным днём. Исходный отчёт обучения не меняется.
   const report = useReportData();
   const eda = useEda(report.run_id);
-  const snapshot = usePredictions(report.run_id,{limit:10, sort:'oos_today', descending:true, observed_only:true});
+  const [category,setCategory]=useState<number|null>(null);
   const [selectedStore, setSelectedStore] = useState<StoreSelection>();
-  const shot = !snapshot.isPlaceholderData && snapshot.data?.run_id === report.run_id ? snapshot.data : undefined;
   const { hash, search } = useLocation();
   useEffect(() => {
     if (!hash) return;
@@ -60,21 +61,10 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
       </div>
       <section id="next-cycle" className="space-y-4">
         <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
-        <Stats items={[
-          ['Факт дефицита',number(data.observed_stockouts),'Позиций из '+number(data.observed_pairs)+' · '+formatFull(report.asof),PackageCheck,'rose'],
-          ['Часы без товара',number(data.observed_hours),'В часы торговли · '+formatFull(report.asof),Clock3,'sky'],
-          ['Предупреждения',number(s.alerts),'Риск от '+percent(report.cost.threshold,1)+' · '+formatFull(report.target_date),BellRing,'amber'],
-          ['Ожидаемые потери спроса',s.demand ? percent(s.lost_demand/s.demand,1):'—',formatFull(report.target_date)+' · '+number(s.lost_demand,2)+' норм. ед.',TrendingDown,'rose'],
-        ]}/>
+        <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
         {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
-        <Panel title="Топ-10 · где дольше всего не было товара" note={'В часы торговли за ' + formatFull(report.asof)}>
-          {snapshot.error ? <Message title="Фактическая сводка недоступна">{snapshot.error.message}</Message>
-            : !shot ? <Skeleton className="h-64"/>
-            : !data.observed_pairs ? <p className="text-sm text-muted">Фактические наблюдения за выбранную дату отсутствуют.</p>
-            : <ObservedTable rows={shot.rows} report={report} onOpen={setSelectedStore}/>}
-        </Panel>
         <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
-        <Today/>
+        <Today categories={data.dashboard.categories} category={category} onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>
       </section>
       <section id="positions" className="space-y-3"><Risks/></section>
       <section id="store-analytics" className="space-y-3"><Stores/></section>

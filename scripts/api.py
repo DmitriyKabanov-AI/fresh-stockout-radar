@@ -92,6 +92,65 @@ def observed(rows: list[dict]) -> dict:
             "observed_hours": sum(known) if known or not rows else None}
 
 
+def analytics_dashboard(report: dict, horizon: int, threshold: float | None, rows: list[dict]) -> dict:
+    """Сводки по выбранному срезу. Факт — часы торговли, не live-остатки."""
+    import polars as pl
+    t = report["cost"]["threshold"] if threshold is None else threshold
+    path = cfg.ART / report["run_id"] / "analytics_month.parquet"
+    trend = (pl.scan_parquet(path)
+             .filter(pl.col("horizon").is_between(max(1, horizon - 11), horizon))
+             .group_by("horizon").agg(
+                 pl.col("oos_today").count().alias("observed_pairs"),
+                 (pl.col("oos_today") > 0).sum().alias("observed_stockouts"),
+                 pl.col("oos_today").sum().alias("observed_hours"),
+                 (pl.col("probability") >= t).sum().alias("alerts"),
+                 pl.col("lost_demand").sum().alias("lost_demand"),
+                 pl.col("demand_forecast").sum().alias("demand"))
+             .sort("horizon").collect().to_dicts())
+    for item in trend:
+        item["date"] = analytics_date(report, item.pop("horizon"))
+        if not item["observed_pairs"]:
+            item["observed_stockouts"] = item["observed_hours"] = None
+        item["loss_rate"] = item.pop("lost_demand") / item["demand"] if item["demand"] else None
+        del item["demand"]
+
+    slots = len(report["day_curve"])
+    cats = {}
+    stores = {}
+    for row in rows:
+        category = row["first_category_id"]
+        cat = cats.setdefault(category, {"category_id": category, "fact": [0, 0, 0, 0],
+                                         "forecast": [[0.0, 0.0, 0.0, 0.0] for _ in range(slots)]})
+        value = row["oos_today"]
+        # Взаимоисключающие группы: дефицит за день, предупреждение без
+        # зафиксированного дефицита, без обоих событий, неизвестный факт.
+        fact_ix = 3 if value is None else 2 if value > 0 else 1 if row["alert"] else 0
+        cat["fact"][fact_ix] += 1
+        cumul = 0.0
+        for i, v in enumerate(row["onset_dist"]):
+            cumul += v
+            out = row["probability"] * min(1.0, max(0.0, cumul))
+            cat["forecast"][i][2] += out
+            cat["forecast"][i][1 if row["alert"] else 0] += 1 - out
+        for cat_id in (None, category):
+            key = row["store_id"], cat_id
+            store = stores.setdefault(key, {"store_id": row["store_id"], "city_id": row["city_id"],
+                "category_id": cat_id, "pairs": 0, "observed_pairs": 0, "observed_stockouts": 0,
+                "observed_hours": 0, "lost_demand": 0.0, "demand": 0.0})
+            store["pairs"] += 1
+            if value is not None:
+                store["observed_pairs"] += 1
+                store["observed_stockouts"] += int(value > 0)
+                store["observed_hours"] += value
+            store["lost_demand"] += row["lost_demand"]
+            store["demand"] += row["demand_forecast"]
+    known = [r for r in rows if r["oos_today"] is not None]
+    return {"trend": trend, "categories": list(cats.values()), "stores": list(stores.values()),
+            "observed_stores": len({r["store_id"] for r in known}),
+            "observed_categories": len({r["first_category_id"] for r in known})}
+
+
+
 def analytics_summary(report: dict, horizon: int, threshold: float | None) -> dict:
     rows = dated_predictions(report, horizon, threshold)
     totals = {"pairs": len(rows), **{name: len({r[key] for r in rows})
@@ -108,7 +167,8 @@ def analytics_summary(report: dict, horizon: int, threshold: float | None) -> di
             cumul += v
             curve[i] += row["probability"] * min(1.0, cumul)
     return {"run_id": report["run_id"], "target_date": analytics_date(report, horizon),
-            "summary": totals, **observed(rows), "day_curve": [
+            "summary": totals, **observed(rows),
+            "dashboard": analytics_dashboard(report, horizon, threshold, rows), "day_curve": [
                 {"slot": i, "label": point["label"], "pairs": v}
                 for i, (point, v) in enumerate(zip(report["day_curve"], curve))]}
 

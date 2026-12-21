@@ -288,13 +288,13 @@ it('дата отсечения и выбранная дата прогноза 
 it('топ-10 фактических дефицитов отсортирован и открывает карточку всего магазина', async () => {
   const user = userEvent.setup();
   open('/analytics');
-  const top = await screen.findByRole('table', {name:'Топ-10 позиций по длительности дефицита'});
+  const top = await screen.findByRole('table', {name:'Топ-10 магазинов по длительности дефицита'});
   const rows = within(top).getAllByRole('row').slice(1);
   expect(rows).toHaveLength(10);
   const hours = rows.map(r => Number(r.querySelector('.observed-hours strong')!.textContent!.replace(/[^0-9]/g,'')));
   expect(hours).toEqual([...hours].sort((a,b)=>b-a));
   expect(hours.every(h=>h>0)).toBe(true);
-  await waitFor(()=>expect(requests.some(r=>r.includes('limit=10') && r.includes('sort=oos_today') && r.includes('observed_only=true'))).toBe(true));
+  await waitFor(()=>expect(requests.some(r=>r.includes('/analytics?') && r.includes('horizon=7'))).toBe(true));
   expect(screen.queryByRole('link', {name:'Показать позиции с фактическим дефицитом'})).not.toBeInTheDocument();
   expect(screen.getByRole('heading',{name:'Аналитика',level:1}).closest('.page-title')!.querySelector('.page-subtitle')).toBeNull();
 
@@ -324,19 +324,19 @@ it('KPI, таблицы и подписи используют фактичес�
     await screen.findByRole('heading', { name: 'Факт и прогноз на ' + date });
     const network = document.getElementById('next-cycle')!;
     const stats = within(network.querySelector('.stats') as HTMLElement);
-    expect(stats.getByText(new RegExp('Позиций из .* · ' + date))).toBeVisible();
-    expect(stats.getByText('В часы торговли · ' + date)).toBeVisible();
+    expect(stats.getByText(new RegExp('ассортимента · ' + date))).toBeVisible();
+    expect(stats.getByText(new RegExp('ч на позицию с дефицитом · ' + date))).toBeVisible();
     expect(stats.getByText(new RegExp('Риск от .* · ' + date))).toBeVisible();
-    expect(stats.getByText(new RegExp(date + ' · .* норм. ед.'))).toBeVisible();
+    expect(stats.getByText(new RegExp('норм. ед. · ' + date))).toBeVisible();
     expect(within(network).queryByText(/Срез перед закрытым месяцем/)).not.toBeInTheDocument();
     const actual = await handle('/analytics', { horizon }) as import('../src/api/types').AnalyticsSnapshot;
     const { number, percent } = await import('../src/lib/format');
     const values = [...network.querySelectorAll('.stats .stat dd:first-of-type')].map(e=>e.textContent);
     expect(values).toEqual([
-      number(actual.observed_stockouts), number(actual.observed_hours),
+      number(actual.observed_pairs), number(actual.observed_stockouts), number(actual.observed_hours),
       number(actual.summary.alerts), percent(actual.summary.lost_demand / actual.summary.demand, 1)
     ]);
-    await screen.findByRole('table',{name:'Топ-10 позиций по длительности дефицита'});
+    await screen.findByRole('table',{name:'Топ-10 магазинов по длительности дефицита'});
     await waitFor(()=>expect(requests.some(r=>r.includes('/products?') && r.includes('horizon='+horizon))).toBe(true));
     return values;
   };
@@ -380,4 +380,29 @@ it('реальные границы из отчёта: 20 июня в шапке
   const header = within(document.querySelector('.asof') as HTMLElement);
   expect(header.getByText('Обучение до 20 июня')).toBeVisible();
   expect(header.getByText('Прогноз на 27 июня')).toHaveAttribute('title', expect.stringContaining('максимум 20 июля 2025'));
+});
+
+it('наличие, фильтр категорий и поиск магазинов используют одну выбранную дату', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const avail = await screen.findByRole('region',{name:'Наличие на полках'});
+  const top = await screen.findByRole('region',{name:'Топ-10 · где дольше всего не было товара'});
+  expect(within(avail).getByRole('button',{name:'Факт'})).toHaveAttribute('aria-pressed','true');
+  await user.click(within(avail).getByRole('button',{name:'К 21:00'}));
+  expect(within(avail).getByRole('button',{name:'К 21:00'})).toHaveAttribute('aria-pressed','true');
+  expect(within(avail).getByText('Ожидаемый дефицит',{exact:true})).toBeVisible();
+  const cat=avail.querySelector<HTMLButtonElement>('.av-cat')!;
+  await user.click(cat);
+  expect(cat).toHaveAttribute('aria-pressed','true');
+  expect(within(top).getByText(/Категория .* магазинов/)).toBeVisible();
+  await user.click(within(avail).getByRole('button',{name:'Сбросить категорию'}));
+  expect(cat).toHaveAttribute('aria-pressed','false');
+  const table=within(top).getByRole('table');
+  await user.click(within(table).getByRole('button',{name:'Часы без товара'}));
+  expect(within(table).getByRole('columnheader',{name:'Часы без товара'})).toHaveAttribute('aria-sort','ascending');
+  await user.type(within(top).getByRole('textbox',{name:'Поиск по таблице'}),'999999');
+  expect(within(top).getByText('По запросу ничего не найдено.')).toBeVisible();
+  expect(within(top).getByRole('button',{name:'CSV'})).toBeDisabled();
+  await user.click(within(top).getByRole('button',{name:'Очистить поиск'}));
+  expect(within(top).getByRole('table')).toBeVisible();
 });

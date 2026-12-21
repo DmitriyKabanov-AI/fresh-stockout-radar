@@ -179,9 +179,27 @@ export interface GroupRow {
 export interface Status { downloaded: boolean; prepared: boolean; reported: boolean; job: string | null }
 
 export interface AnalyticsParams { horizon?: number; threshold?: number }
+export type AvailabilityCounts = [number, number, number, number];
+export interface AvailabilityCategory {
+  category_id: number; fact: AvailabilityCounts; forecast: AvailabilityCounts[];
+}
+export interface AnalyticsStore {
+  store_id: number; city_id: number; category_id: number | null; pairs: number;
+  observed_pairs: number; observed_stockouts: number; observed_hours: number;
+  lost_demand: number; demand: number;
+}
+export interface AnalyticsTrend {
+  date: string; observed_pairs: number; observed_stockouts: number | null;
+  observed_hours: number | null; alerts: number; loss_rate: number | null;
+}
+export interface AnalyticsDashboard {
+  trend: AnalyticsTrend[]; categories: AvailabilityCategory[]; stores: AnalyticsStore[];
+  observed_stores: number; observed_categories: number;
+}
 export interface AnalyticsSnapshot {
   run_id: string; target_date: string; summary: Report['summary']; day_curve: Report['day_curve'];
   observed_pairs: number; observed_stockouts: number | null; observed_hours: number | null;
+  dashboard: AnalyticsDashboard;
 }
 
 export type SortKey = 'lost_demand' | 'probability' | 'expected_hours' | 'demand_forecast' | 'onset_slot' | 'oos_today';

@@ -1,6 +1,6 @@
 /** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
 import { scenarioDate } from "../lib/reportDates";
-import type { AnalyticsSnapshot, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report } from '../api/types';
+import type { AnalyticsSnapshot, AnalyticsDashboard, AnalyticsStore, AvailabilityCategory, AvailabilityCounts, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report } from '../api/types';
 import { simulate } from './scenario';
 import { ApiError } from '../api/client';
 
@@ -36,12 +36,53 @@ async function datedRows(all: PredictionFull[], report: Report, params: Predicti
   });
 }
 
-function snapshot(all: PredictionFull[], report: Report): AnalyticsSnapshot {
+async function dashboard(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsDashboard> {
+  const cats = new Map<number, AvailabilityCategory>();
+  const stores = new Map<string, AnalyticsStore>();
+  const zero = (): AvailabilityCounts => [0,0,0,0];
+  for (const r of all) {
+    const cat = cats.get(r.first_category_id) ?? { category_id: r.first_category_id, fact: zero(), forecast: report.day_curve.map(zero) };
+    cats.set(r.first_category_id, cat);
+    cat.fact[r.oos_today === null ? 3 : r.oos_today > 0 ? 2 : r.alert ? 1 : 0]++;
+    let cum = 0;
+    for (let i=0; i<r.onset_dist.length; i++) {
+      cum += r.onset_dist[i];
+      const out = r.probability * Math.min(1, Math.max(0,cum));
+      cat.forecast[i][2] += out;
+      cat.forecast[i][r.alert ? 1 : 0] += 1-out;
+    }
+    for (const category_id of [null,r.first_category_id]) {
+      const key = r.store_id + ':' + category_id;
+      const store = stores.get(key) ?? { store_id:r.store_id, city_id:r.city_id, category_id, pairs:0, observed_pairs:0, observed_stockouts:0, observed_hours:0, lost_demand:0,demand:0 };
+      store.pairs++;
+      if (r.oos_today !== null) {
+        store.observed_pairs++;
+        store.observed_stockouts += Number(r.oos_today>0);
+        store.observed_hours += r.oos_today;
+      }
+      store.lost_demand += r.lost_demand; store.demand += r.demand_forecast;
+      stores.set(key,store);
+    }
+  }
+  const trend = [];
+  const h = params.horizon ?? 1;
+  const raw = await load.predictions();
+  for(let i=Math.max(1,h-11);i<=h;i++) {
+    const rows = i===h ? all : await datedRows(raw,report,{...params,horizon:i});
+    const demand=rows.reduce((s,r)=>s+r.demand_forecast,0);
+    trend.push({date:rows[0].target_date,...observed(rows),alerts:rows.reduce((s,r)=>s+r.alert,0),
+      loss_rate:demand ? rows.reduce((s,r)=>s+r.lost_demand,0)/demand : null});
+  }
+  const known=all.filter(r=>r.oos_today!==null);
+  return { trend, categories:[...cats.values()], stores:[...stores.values()],
+    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size };
+}
+async function snapshot(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsSnapshot> {
   const sum = (fn: (r: PredictionFull) => number) => all.reduce((n,r) => n + fn(r), 0);
   const curve = report.day_curve.map(p => ({...p, pairs: sum(r => r.probability *
     Math.min(1, r.onset_dist.slice(0,p.slot+1).reduce((a,b)=>a+b,0)))}));
   return { run_id: report.run_id, target_date: all[0].target_date, ...observed(all),
-    day_curve: curve, summary: { ...report.summary, pairs: all.length,
+    dashboard: await dashboard(all,report,params), day_curve: curve, summary: { ...report.summary, pairs: all.length,
       alerts: sum(r=>r.alert), expected_stockouts: sum(r=>r.probability), expected_hours: sum(r=>r.expected_hours),
       lost_demand: sum(r=>r.lost_demand), demand: sum(r=>r.demand_forecast) }};
 }
@@ -73,7 +114,7 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
   if (path === '/scenario') {
     return simulate(await load.report() as unknown as Report, all, (await import('./fixtures/month.json')).default as unknown as Record<string, [number, number | null][] >, params as ScenarioQuery);
   }
-  if (path === '/analytics') return snapshot(all, report);
+  if (path === '/analytics') return snapshot(all, report, params);
   if (path === '/stores') return group(all.filter((r) => params.city === undefined || r.city_id === params.city), 'store_id');
   if (path === '/products') {
     return group(all.filter((r) => params.category === undefined || r.first_category_id === params.category), 'product_id');

@@ -1,7 +1,7 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useId, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { formatFull, number, percent, plural, slotTime } from '../../lib/format';
+import { formatFull, number, plural, slotTime } from '../../lib/format';
 import { Button, PageTitle, Panel } from '../ui';
 
 export function ForecastTitle({ report, slot }: { report: Report; slot: number }) {
@@ -136,41 +136,6 @@ export function ShelfDay({
         className="shelf-range"
         style={{ backgroundSize: x(slot) + '% 5px, 100% 5px' }}
       />
-    </Panel>
-  );
-}
-
-export function SupplyRing({ report, slot }: { report: Report; slot: number }) {
-  const total = report.summary.pairs;
-  const empty = Math.round(report.day_curve[slot].pairs);
-  const fraction = total ? report.day_curve[slot].pairs / total : 0;
-  return (
-    <Panel
-      className="supply"
-      title="Наличие на полках"
-      note={'Ожидаемое распределение к ' + slotTime(slot) + (slot >= 18 ? ' (+1 день)' : '')}
-    >
-      <div className="supply-body num">
-        <div
-          className="stock-ring"
-          style={{ background: 'conic-gradient(var(--s1) ' + (1 - fraction) * 100 + '%, var(--tag) 0)' }}
-        >
-          <div>
-            <b>{percent(1 - fraction, 1)}</b>
-            <span>в наличии</span>
-          </div>
-        </div>
-        <dl>
-          <div>
-            <dt>В наличии</dt>
-            <dd>{number(total - empty)}</dd>
-          </div>
-          <div>
-            <dt>Дефицит</dt>
-            <dd>{number(empty)}</dd>
-          </div>
-        </dl>
-      </div>
     </Panel>
   );
 }
