@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { AvailabilityCategory } from '../src/api/types';
-import { applySupplyScenario, scenarioCurve, extendForecastCycle } from '../src/features/analytics/supplyScenario';
+import type { AvailabilityCategory, RecoveryProfile } from '../src/api/types';
+import { applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
 
 it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
   const categories:AvailabilityCategory[]=[
@@ -39,4 +39,25 @@ it('ночное продолжение сохраняет последний ML
   expect(row.forecast).toHaveLength(16);
   const curve=scenarioCurve(applySupplyScenario(rows,[{slot:18,qty:3,enabled:true}]),24);
   expect(curve.slice(15)).toEqual([8,8,8,5,5,5,5,5,5]);
+});
+
+
+it('ночной профиль добавляет только первые дефициты из оставшихся позиций и учитывает пополнение',()=>{
+  const row:AvailabilityCategory={category_id:7,fact:[8,0,2,0],
+    forecast:Array.from({length:16},()=>[40,10,40,10])};
+  const hours=Array.from({length:8},(_,i)=>({slot:16+i,hour:(22+i)%24,
+    at_risk:100,onsets:i===0||i===2?20:0,probability:i===0||i===2?.2:0}));
+  const scope={days:28,pair_days:100,hours:[],mean_wait_hours:null,complete_episodes:0,night_onset:hours};
+  const profile:RecoveryProfile={version:1,run_id:'test',start:'2025-05-24',end:'2025-06-20',source:'demo',lookback:28,
+    network:scope,categories:[]};
+  const all=extendForecastCycle([row],profile);
+  expect(nightCoverage([row],profile)).toBe('full');
+  expect(nightCoverage([row])).toBe('missing');
+  const base=scenarioCurve(all,24);
+  expect(base.slice(15,20)).toEqual([40,50,50,58,58]);
+  expect(all[0].forecast.slice(0,16)).toEqual(row.forecast);
+  expect(all[0].fact).toEqual(row.fact);
+  for(const counts of all[0].forecast)expect(counts.reduce((sum,n)=>sum+n,0)).toBeCloseTo(100);
+  expect(scenarioCurve(applySupplyScenario(all,[{slot:18,qty:10,enabled:true}]),24).slice(15,20)).toEqual([40,50,50,48,48]);
+  expect(extendForecastCycle(all,profile)).toEqual(all);
 });

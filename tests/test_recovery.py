@@ -56,3 +56,30 @@ def test_midnight_uses_previous_calendar_day_without_gap_or_test_leak():
     assert midnight["observed"]==2
     assert midnight["previous_deficit"]==2
     assert midnight["restored"]==1
+
+
+def test_night_onsets_are_first_in_cycle_and_never_look_into_holdout():
+    report = {"run_id": "test", "holdout": {"origin": "2025-06-20"}}
+    def row(day, product, states):
+        hours = [0]*24
+        for h, value in states.items():
+            hours[h] = value
+        return {"dt": date.fromisoformat(day), "store_id": 1, "product_id": product,
+                "observed_status": hours}
+    history = pl.DataFrame([
+        row("2025-06-19", 1, {22: 1}), row("2025-06-20", 1, {0: 1}),
+        row("2025-06-19", 2, {}), row("2025-06-20", 2, {0: 1, 1: 1}),
+        row("2025-06-19", 3, {12: 1}), row("2025-06-20", 3, {0: 1}),
+        row("2025-06-19", 4, {17: None}), row("2025-06-20", 4, {0: 1}),
+        row("2025-06-20", 5, {}), row("2025-06-21", 5, {0: 1}),
+        row("2025-06-18", 6, {}), row("2025-06-20", 6, {0: 1}),
+        row("2025-06-19", 7, {}), row("2025-06-20", 7, {1: 1}),
+    ]).lazy()
+    cohort = pl.DataFrame({"store_id": [1]*7, "product_id": list(range(1,8)), "first_category_id": [1]*7})
+    profile = recovery_profile(report, history, cohort, lookback=3)
+    night = {h["hour"]: h for h in profile["network"]["night_onset"]}
+    assert len(night) == 8
+    assert night[22]["onsets"] == 1
+    assert night[0]["at_risk"] == 2 and night[0]["onsets"] == 1
+    assert night[1]["at_risk"] == 1 and night[1]["onsets"] == 1
+    assert night[2]["at_risk"] == 0 and night[2]["probability"] is None

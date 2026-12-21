@@ -4,7 +4,7 @@ import { useReportData } from '../app/ReportContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyScenario, scenarioCurve, extendForecastCycle, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
 import { categoryName } from '../lib/format';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
@@ -24,7 +24,9 @@ export default function Today({ categories, recovery, category, onCategory, topT
   // Четыре фиксированных сценарных окна; историческая статистика
   // берётся именно для соответствующего часа, а не для соседних часов.
   const typical=SUPPLY_SLOTS.map(slot=>profile?.hours.find(h=>h.slot===slot));
-  const all=extendForecastCycle(categories);
+  const selected=category==null?categories:categories.filter(c=>c.category_id===category);
+  const night=nightCoverage(selected,validProfile);
+  const all=extendForecastCycle(categories,validProfile);
   const scoped=category==null?all:all.filter(c=>c.category_id===category);
   const maxPairs=Math.round(scoped.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
   const supplies=SUPPLY_SLOTS.map((slot,i)=>{
@@ -37,11 +39,11 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
   const baseline=scenarioCurve(scoped,length), scenario=scenarioCurve(changed,length);
   return <div className="aw-network">
-    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
+    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
       scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
         scope={scope} slot={slot} maxPairs={maxPairs} covered={Math.max(0,Math.round(baseline[slot]??0)-Math.round(scenario[slot]??0))} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} supplies={supplies} scope={scope}/>
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} supplies={supplies} scope={scope} night={night}/>
       </div>}/>
     {topTable}
   </div>;

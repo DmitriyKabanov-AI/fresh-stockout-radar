@@ -2,6 +2,7 @@ import { Layers3, Search, X, ChevronDown } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, AvailabilityCounts, Report } from '../../api/types';
 import { Panel } from '../../components/ui';
+import type { NightCoverage } from './supplyScenario';
 import { AnalyticsHorizon } from './AnalyticsHorizon';
 import { categoryName, formatFull, number, percent, slotTime } from '../../lib/format';
 
@@ -39,9 +40,9 @@ function Donut({counts,active,slot,onHover,onSelect}:{counts:AvailabilityCounts;
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive,modelSlots}:{
+export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive,modelSlots,night}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
-  forecastView:ReactNode;slot:number;modelSlots:number;supplyView:ReactNode;scenarioActive:boolean;
+  forecastView:ReactNode;slot:number;modelSlots:number;night:NightCoverage;supplyView:ReactNode;scenarioActive:boolean;
 }) {
   const [expanded,setExpanded]=useState(false);
   const [search,setSearch]=useState('');
@@ -75,7 +76,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
         </button>)}
       </div>
     </div>
-    <p className="av-definition">{slot>=modelSlots?'Ночной сценарий':scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}{slot>=18?' (+1 день)':''}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&' Ночью базовый срез за последний ML-час сохраняется; новый дефицит не прогнозируется.'}</p>
+    <p className="av-definition">{slot>=modelSlots?(night==='missing'?'Ночной профиль недоступен':'Ночная историческая оценка'):scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}{slot>=18?' (+1 день)':''}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&(night==='missing'?' Для расчёта ночного профиля выполните в engine: python -m scripts.engine recovery.':night==='partial'?' Для часов без наблюдений прирост не оценивается.':' Прирост рассчитан по истории до закрытого месяца, не отдельной ML-моделью.')}</p>
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">

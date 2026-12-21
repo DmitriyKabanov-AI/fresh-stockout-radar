@@ -621,6 +621,10 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     origin = date.fromisoformat(report["holdout"]["origin"])
     start = origin - timedelta(days=lookback - 1)
     hours = [*range(OPEN_HOUR, CLOSE_HOUR), 0]
+    # Отдельный профиль первого ночного дефицита для графика:
+    # среди пар без единого дефицита с 06:00 до предыдущего часа.
+    # Не смешиваем его со статистикой восстановлений 1→0.
+    night_hours = [*range(CLOSE_HOUR, 24), *range(OPEN_HOUR)]
     cohort = cohort.select("store_id", "product_id", "first_category_id").unique()
     if cohort.select("store_id", "product_id").unique().height != cohort.height:
         raise ValueError("Неоднозначная категория в когорте прогноза")
@@ -650,12 +654,29 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             col = f"{prefix}_{h}"
             expressions.append(exp.alias(col))
             cols.append(col)
+    # Для 00:00–05:00 необходима полная история предшествующего дня.
+    # Отсутствие хотя бы одного статуса исключает пару из знаменателя.
+    day_clear = pl.all_horizontal([(status(h) == 0).fill_null(False) for h in range(OPEN_HOUR, 24)])
+    for h in night_hours:
+        if h >= CLOSE_HOUR:
+            clear = pl.all_horizontal([(status(j) == 0).fill_null(False) for j in range(OPEN_HOUR, h)])
+        else:
+            clear = pl.col("_previous_clear").fill_null(False)
+            for j in range(h):
+                clear = clear & (status(j) == 0).fill_null(False)
+            # Начало ночного цикла должно попадать в сам период истории.
+            clear = clear & (pl.col("dt") > start)
+        eligible = clear & status(h).is_in([0, 1])
+        for prefix, exp in (("night_at_risk", eligible), ("night_onset", eligible & (status(h) == 1))):
+            col = f"{prefix}_{h}"
+            expressions.append(exp.fill_null(False).cast(pl.Int64).sum().alias(col))
+            cols.append(col)
     rows = (history.filter(pl.col("dt").is_between(start - timedelta(days=1), origin))
             .select("dt", "store_id", "product_id", "observed_status")
             .join(cohort.lazy(), on=["store_id", "product_id"], how="inner"))
     previous = rows.select(
         (pl.col("dt") + pl.duration(days=1)).alias("dt"), "store_id", "product_id",
-        status(23).alias("_previous_23"))
+        status(23).alias("_previous_23"), day_clear.alias("_previous_clear"))
     daily = (rows.filter(pl.col("dt").is_between(start, origin))
              .join(previous, on=["dt", "store_id", "product_id"], how="left")
              .group_by("dt", "store_id", "first_category_id")
@@ -676,10 +697,14 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
                                "previous_deficit": prior, "observed": r[f"valid_{h}"],
                                "mean_restored": rec/n if n else 0,
                                "probability": rec/prior if prior else None})
+            night = [{"slot": (h-OPEN_HOUR) % 24, "hour": h,
+                      "at_risk": r[f"night_at_risk_{h}"], "onsets": r[f"night_onset_{h}"],
+                      "probability": r[f"night_onset_{h}"]/r[f"night_at_risk_{h}"] if r[f"night_at_risk_{h}"] else None}
+                     for h in night_hours]
             episodes = sum(r[f"episodes_{h}"] for h in hours)
             result = {"days": n, "pair_days": r["pair_days"], "hours": events,
                       "mean_wait_hours": sum(r[f"wait_{h}"] for h in hours)/episodes if episodes else None,
-                      "complete_episodes": episodes}
+                      "complete_episodes": episodes, "night_onset": night}
             if key:
                 result["id"] = r[key]
             yield result

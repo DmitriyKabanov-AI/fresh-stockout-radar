@@ -1,14 +1,14 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useId, type CSSProperties, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { CYCLE_SLOTS, type Supply } from '../../features/analytics/supplyScenario';
+import { CYCLE_SLOTS, type Supply, type NightCoverage } from '../../features/analytics/supplyScenario';
 import { number, slotTime } from '../../lib/format';
 import { Button, Panel } from '../ui';
 
 /** Сравнение базового ML-прогноза и условного сценария доп. поставок. */
-export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies, scope }: {
+export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies, scope, night }: {
   report: Report; slot: number; onChange: (slot: number) => void;
-  baseline: number[]; scenario: number[]; supplies: Supply[]; scope: string;
+  baseline: number[]; scenario: number[]; supplies: Supply[]; scope: string; night:NightCoverage;
 }) {
   const id = useId().replaceAll(':', '');
   const modelSlots=report.day_curve.length;
@@ -42,7 +42,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
   }
   return (
     <Panel className="shelf aw-hourly-supply" title="Дефицит по часам"
-      note={'Цикл 06:00–05:00 (+1 день), в позициях · '+scope}
+      note={'Цикл 06:00–05:00 (+1 день), в позициях · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':'')}
       action={<div className="time-nav num">
         <Button icon disabled={!slot} aria-label="На час раньше" onClick={()=>onChange(slot-1)}><ChevronLeft size={16}/></Button>
         <b>{slotTime(slot)}{slot>=18&&<sup> +1</sup>}</b>
@@ -75,7 +75,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
         {curve.map((p,i)=>((i%3===0&&last-i>2)||i===last)&&<span key={i} className={'tick '+(i%6&&i!==last?'hidden sm:inline':'')} style={{left:x(i)+'%'}}>{p.label}{i===18&&<sup>+1</sup>}</span>)}
       </div>
       <input type="range" min={0} max={Math.max(0,last)} value={slot} onChange={e=>onChange(Number(e.target.value))}
-        aria-label="Время" aria-valuetext={slotTime(slot)+(slot>=18?' (+1 день)':'')+(slot>=modelSlots?', ночной сценарий':', прогноз')+' дефицита по '+number(adjusted)+' позициям'} className="shelf-range"
+        aria-label="Время" aria-valuetext={slotTime(slot)+(slot>=18?' (+1 день)':'')+(slot>=modelSlots?(night==='missing'?', ночной профиль недоступен':', ночная историческая оценка'):', прогноз')+' дефицита по '+number(adjusted)+' позициям'} className="shelf-range"
         style={{backgroundSize:x(slot)+'% 5px, 100% 5px'}}/>
       <div className="aw-hour-stats num" aria-live="polite">
         <div><small>Без поставок</small><strong className="aw-hour-bad-val">{number(base)}</strong></div>

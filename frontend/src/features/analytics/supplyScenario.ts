@@ -1,15 +1,48 @@
-import type { AvailabilityCategory, AvailabilityCounts } from '../../api/types';
+import type { AvailabilityCategory, AvailabilityCounts, RecoveryProfile } from '../../api/types';
 
 export const CYCLE_SLOTS = 24;
 export const SUPPLY_SLOTS = [0,6,12,18] as const;
 
-/** Продолжение до 05:00: после последнего ML-часа сохраняем базовый срез.
- * Ночные новые дефициты не прогнозируем, только применяем условные пополнения. */
-export function extendForecastCycle(categories: AvailabilityCategory[]): AvailabilityCategory[] {
+/** Историческая условная вероятность первого дефицита в ночной час.
+ * При нулевом/отсутствующем знаменателе категории используем общий профиль.
+ * При отсутствии обоих профилей вероятность неизвестна, не подменяем её оценкой. */
+export function nightRate(profile: RecoveryProfile | null | undefined, categoryId: number, slot: number): number | null {
+  const local=profile?.categories.find(c=>c.id===categoryId)?.night_onset?.find(h=>h.slot===slot);
+  const pooled=profile?.network.night_onset?.find(h=>h.slot===slot);
+  for(const h of [local,pooled]){
+    if(h && h.at_risk>0 && h.onsets>=0 && h.onsets<=h.at_risk){
+      const p=h.onsets/h.at_risk;
+      if(Number.isFinite(p))return p;
+    }
+  }
+  return null;
+}
+
+export type NightCoverage = 'full' | 'partial' | 'missing' | 'model';
+export function nightCoverage(categories:AvailabilityCategory[], profile?:RecoveryProfile|null):NightCoverage{
+  const slots=categories.flatMap(c=>Array.from({length:Math.max(0,CYCLE_SLOTS-c.forecast.length)},(_,i)=>nightRate(profile,c.category_id,c.forecast.length+i)));
+  if(!slots.length)return 'model';
+  if(slots.every(p=>p===null))return 'missing';
+  return slots.some(p=>p===null)?'partial':'full';
+}
+
+/** Вечерний ML-срез сохраняется, далее на ещё не дефицитные позиции
+ * последовательно применяется историческая вероятность первого дефицита.
+ * Не меняет дневной ML-прогноз, число позиций или скрытый факт.
+ * При неизвестной вероятности переносим состояние без нового прироста. */
+export function extendForecastCycle(categories: AvailabilityCategory[], profile?:RecoveryProfile|null): AvailabilityCategory[] {
   return categories.map(c=>{
     const last=c.forecast[c.forecast.length-1];
     if(!last || c.forecast.length>=CYCLE_SLOTS)return c;
-    return {...c,forecast:[...c.forecast,...Array.from({length:CYCLE_SLOTS-c.forecast.length},()=>[...last] as AvailabilityCounts)]};
+    let [ok,risk,out,unknown]=last;
+    const forecast=[...c.forecast];
+    for(let i=forecast.length;i<CYCLE_SLOTS;i++){
+      const p=nightRate(profile,c.category_id,i)??0;
+      const newOut=(ok+risk)*p;
+      ok*=1-p; risk*=1-p; out+=newOut;
+      forecast.push([ok,risk,out,unknown]);
+    }
+    return {...c,forecast};
   });
 }
 

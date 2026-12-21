@@ -196,9 +196,13 @@ export interface RecoveryHour {
   slot: number; hour: number; restored: number; previous_deficit: number; observed: number;
   mean_restored: number; probability: number | null;
 }
+export interface NightOnsetHour {
+  slot: number; hour: number; at_risk: number; onsets: number; probability: number | null;
+}
 export interface RecoveryScope {
   id?: number; days: number; pair_days: number; hours: RecoveryHour[];
   mean_wait_hours: number | null; complete_episodes: number;
+  night_onset?: NightOnsetHour[];
 }
 export interface RecoveryProfile {
   version: number; run_id: string; start: string; end: string; source: string; lookback: number;
