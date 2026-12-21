@@ -44,7 +44,7 @@ export function ObservedTable({ rows, report, category, onOpen }: {
   function csv(){
     downloadCsv('top-stores-'+report.target_date,[
       ['Место по часам','Магазин','Город','Дата','Часы без товара','Позиций с дефицитом','Позиций с фактом','Ожидаемые потери спроса, %','Следующий расчётный цикл','Статус'],
-      ...shown.map(r=>[r.rank,r.store_id,cityName(r.city_id,report.labels.cities),report.target_date,r.observed_hours,r.observed_stockouts,r.observed_pairs,loss(r)===null?null:loss(r)!*100,nextDay(report.target_date)+' 06:00',status(r)[0]])
+      ...shown.map(r=>[r.rank,r.store_id,cityName(r.city_id,report.labels.cities),report.target_date,r.observed_hours,r.observed_stockouts,r.observed_pairs,loss(r)===null?null:loss(r)!*100,nextDay(report.target_date)+' 00:00',status(r)[0]])
     ]);
   }
   return <Panel className="store-top-card" title="Топ-10 · где дольше всего не было товара"
@@ -61,7 +61,7 @@ export function ObservedTable({ rows, report, category, onOpen }: {
         <td><div className="store-top-hours observed-hours"><strong>{number(r.observed_hours)}</strong><span><i style={{width:r.observed_hours/max*100+'%'}}/></span></div></td>
         <td><b className="text-beet">{number(r.observed_stockouts)}</b> <small>из {number(r.observed_pairs)}</small></td>
         <td><span className="store-loss">{percent(loss(r),1)}</span></td>
-        <td>{formatShort(nextDay(report.target_date))} · 06:00</td>
+        <td>{formatShort(nextDay(report.target_date))} · 00:00</td>
         <td><span className={'store-status '+status(r)[1]} title="Доля фактических дефицитов: критично от 50%, высокий от 25%">{status(r)[0]}</span></td>
       </tr>)}</tbody>
     </table></div>:<p className="text-muted text-sm py-5">{search?'По запросу ничего не найдено.':'Нет магазинов с наблюдаемым дефицитом в этом срезе.'}</p>}

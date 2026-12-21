@@ -63,7 +63,7 @@ def train(asof: str | None = None, publish: bool = True, random_forest: bool | N
     if not path.is_file():
         raise RuntimeError("Нет признаков Spark. Сначала выполните prepare.")
     meta = storage.read_json(path)
-    if "quality" not in meta or meta.get("feature_window_version") != 2:
+    if "quality" not in meta or meta.get("feature_window_version") != cfg.FEATURE_WINDOW_VERSION:
         raise RuntimeError("Признаки посчитаны прежней версией проекта. Повторите prepare.")
     if meta["target_window"] != cfg.TARGET_WINDOW:
         raise RuntimeError(f"Признаки посчитаны для TARGET_WINDOW={meta['target_window']}, "
@@ -131,7 +131,7 @@ def cli_main() -> None:
     parser = argparse.ArgumentParser(prog="scripts.engine", description=__doc__)
     parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
                                             "verify", "all", "demo", "analytics", "recovery"])
-    parser.add_argument("--asof", help="последняя известная дата ГГГГ-ММ-ДД, по умолчанию максимум датасета")
+    parser.add_argument("--asof", help="последняя дата теста ГГГГ-ММ-ДД; по умолчанию FORECAST_END для реальных данных")
     parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
                         help="добавить XGBRF к четырём основным моделям")
     args = parser.parse_args()

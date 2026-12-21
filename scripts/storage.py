@@ -39,19 +39,20 @@ MAX_INVALID_SHARE = float(os.getenv("MAX_INVALID_SHARE", "0.01"))
 # ── Отчёт ───────────────────────────────────────────────────────────────────
 # Версия 1 — отчёты по FreshRetailNet-50K; новый интерфейс их не читает.
 SCHEMA_VERSION = 3
+FEATURE_WINDOW_VERSION = 3
 
 # ── Сутки и цикл пополнения ─────────────────────────────────────────────────
 OPEN_HOUR, CLOSE_HOUR = 6, 22          # исторический контрольный интервал датасета [6, 22)
-REPLENISH_HOUR = 6                     # граница аналитического цикла, не факт поставки
+REPLENISH_HOUR = 0                     # граница аналитического цикла, не факт поставки
 OPEN_HOURS = list(range(OPEN_HOUR, CLOSE_HOUR))
-CYCLE_HOURS = [(REPLENISH_HOUR + i) % 24 for i in range(24)]  # 6…23, 0…5
-# cycle: полный 24-часовой расчётный цикл 06:00–05:59.
+CYCLE_HOURS = list(range(24))  # 00…23
+# cycle: полный 24-часовой расчётный цикл 00:00–23:59.
 # open:  прежний контрольный интервал 06:00–21:59.
 TARGET_WINDOW = os.getenv("TARGET_WINDOW", "cycle").strip().lower()
 if TARGET_WINDOW not in ("cycle", "open"):
     raise ValueError("TARGET_WINDOW должен быть cycle или open")
 ONSET_SLOTS = 24 if TARGET_WINDOW == "cycle" else len(OPEN_HOURS)
-FORECAST_END = os.getenv("FORECAST_END", "2025-06-20").strip()  # дата начала последнего прогнозируемого цикла
+FORECAST_END = os.getenv("FORECAST_END", "2025-06-20").strip()  # последняя прогнозируемая календарная дата
 
 def forecast_hours() -> list[int]:
     return CYCLE_HOURS if TARGET_WINDOW == "cycle" else OPEN_HOURS
@@ -130,8 +131,8 @@ FEATURE_NAMES = {
 
 
 def cycle_label(slot: int) -> str:
-    """Слот цикла 0…23 → час на часах: 0 = 06:00, 18 = 00:00."""
-    return f"{(REPLENISH_HOUR + int(slot)) % 24:02d}:00"
+    """Слот цикла 0…23 → час на часах: 0 = 00:00, 23 = 23:00."""
+    return f"{((0 if TARGET_WINDOW == "cycle" else OPEN_HOUR) + int(slot)) % 24:02d}:00"
 
 
 cfg = sys.modules[__name__]
@@ -624,9 +625,11 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     import polars as pl
     origin = date.fromisoformat(report["holdout"]["origin"])
     start = origin - timedelta(days=lookback - 1)
-    hours = CYCLE_HOURS if report.get("target_window") == "cycle" else [*range(OPEN_HOUR, CLOSE_HOUR), 0]
+    calendar_day = report.get("target_window", TARGET_WINDOW) == "cycle"
+    hours = CYCLE_HOURS if calendar_day else [*range(OPEN_HOUR, CLOSE_HOUR), 0]
+    slot_for = lambda h: h if calendar_day else (h - OPEN_HOUR) % 24
     # Отдельный профиль первого ночного дефицита для графика:
-    # среди пар без единого дефицита с 06:00 до предыдущего часа.
+    # среди пар без единого дефицита с начала целевого окна до предыдущего часа.
     # Не смешиваем его со статистикой восстановлений 1→0.
     night_hours = [*range(CLOSE_HOUR, 24), *range(OPEN_HOUR)]
     cohort = cohort.select("store_id", "product_id", "first_category_id").unique()
@@ -658,11 +661,13 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             col = f"{prefix}_{h}"
             expressions.append(exp.alias(col))
             cols.append(col)
-    # Для 00:00–05:00 необходима полная история предшествующего дня.
+    # Для старого режима open ночной профиль 00:00–05:00 требует истории предшествующего дня.
     # Отсутствие хотя бы одного статуса исключает пару из знаменателя.
     day_clear = pl.all_horizontal([(status(h) == 0).fill_null(False) for h in range(OPEN_HOUR, 24)])
     for h in night_hours:
-        if h >= CLOSE_HOUR:
+        if calendar_day:
+            clear = pl.all_horizontal([(status(j) == 0).fill_null(False) for j in range(h)]) if h else pl.lit(True)
+        elif h >= CLOSE_HOUR:
             clear = pl.all_horizontal([(status(j) == 0).fill_null(False) for j in range(OPEN_HOUR, h)])
         else:
             clear = pl.col("_previous_clear").fill_null(False)
@@ -702,11 +707,11 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             events = []
             for h in hours:
                 rec, prior = r[f"rec_{h}"], r[f"prior_{h}"]
-                events.append({"slot": (h-OPEN_HOUR) % 24, "hour": h, "restored": rec,
+                events.append({"slot": slot_for(h), "hour": h, "restored": rec,
                                "previous_deficit": prior, "observed": r[f"valid_{h}"],
                                "mean_restored": rec/n if n else 0,
                                "probability": rec/prior if prior else None})
-            night = [{"slot": (h-OPEN_HOUR) % 24, "hour": h,
+            night = [{"slot": slot_for(h), "hour": h,
                       "at_risk": r[f"night_at_risk_{h}"], "onsets": r[f"night_onset_{h}"],
                       "probability": r[f"night_onset_{h}"]/r[f"night_at_risk_{h}"] if r[f"night_at_risk_{h}"] else None}
                      for h in night_hours]

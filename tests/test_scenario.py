@@ -14,7 +14,7 @@ def test_calendar_plan(monkeypatch):
     cal = (p["selection"][1] - p["calibration"][0]).days + 1
     assert abs(train - 8*cal) <= 5
     monkeypatch.setattr(storage, "TARGET_WINDOW", "cycle")
-    assert model.plan_blocks(first, last)["test"][1] == last - timedelta(days=1)
+    assert model.plan_blocks(first, last)["test"][1] == last
 
 
 def test_configured_month_24_hours(monkeypatch):
@@ -22,11 +22,11 @@ def test_configured_month_24_hours(monkeypatch):
     monkeypatch.setattr(storage, "FORECAST_END", "2025-06-20")
     meta = {"source": "real", "date_max": "2025-07-20"}
     end = model.evaluation_date(meta)
-    assert end == date(2025, 6, 21)
+    assert end == date(2025, 6, 20)
     blocks = model.plan_blocks(date(2023, 6, 5), end)
     assert blocks["selection"][1] == date(2025, 5, 21)
     assert blocks["test"] == (date(2025, 5, 22), date(2025, 6, 20))
-    assert storage.forecast_hours() == [*range(6, 24), *range(6)]
+    assert storage.forecast_hours() == list(range(24))
     assert model.evaluation_date(meta, "2025-07-01") == date(2025, 7, 1)
     with pytest.raises(ValueError):
         model.evaluation_date(meta, "2025-07-21")
@@ -56,3 +56,19 @@ def test_saved_month_and_unknown_fact(tmp_path, monkeypatch):
     assert unknown["summary"]["alerts"] == 1
     empty = storage.forecast(report, [], 7, .1, "product")
     assert empty["groups"] == [] and len(empty["daily"]) == 7
+
+
+def test_calendar_dashboard_rejects_old_cycle_report(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from scripts.api import load_report
+    monkeypatch.setattr(storage, "ART", tmp_path)
+    monkeypatch.setattr(storage, "TARGET_WINDOW", "cycle")
+    report = {"schema_version": storage.SCHEMA_VERSION, "target_window": "cycle",
+              "feature_window_version": 2}
+    storage.atomic_json(tmp_path / "report.json", report)
+    with pytest.raises(HTTPException) as exc:
+        load_report()
+    assert exc.value.status_code == 503
+    report["feature_window_version"] = storage.FEATURE_WINDOW_VERSION
+    storage.atomic_json(tmp_path / "report.json", report)
+    assert load_report() == report

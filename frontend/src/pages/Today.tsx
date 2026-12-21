@@ -12,7 +12,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   onCategory: (id: number | null) => void; topTable: ReactNode;
 }) {
   const report = useReportData();
-  const [chosenSlot, setSlot] = useState(() => Math.min(15, report.day_curve.length - 1));
+  const [chosenSlot, setSlot] = useState(() => Math.min(21, report.day_curve.length - 1));
   const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
   const length=CYCLE_SLOTS;
   const modelSlots=report.day_curve.length;

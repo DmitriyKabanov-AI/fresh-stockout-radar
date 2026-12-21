@@ -135,7 +135,7 @@ def prepare(mode: str = "real") -> dict:
         features = spark.read.parquet(path)
         stages.add("Признаки и метки",
                    "окна rangeBetween(−27, 0) по магазину и товару; метка = exists(цикл, x = 1)",
-                   "дни ≤ t для признаков, t+1 и t+2 для метки", "processed/features",
+                   "дни ≤ t для признаков, t+1 для метки", "processed/features",
                    features.count())
 
         eda = _eda(spark, daily, features, F)
@@ -146,7 +146,7 @@ def prepare(mode: str = "real") -> dict:
             "source": mode, "dataset": cfg.DATASET_REPO if mode == "real" else "synthetic",
             "revision": manifest["revision"] if manifest else None,
             "download_seconds": manifest["seconds"] if manifest else None,
-            "target_window": cfg.TARGET_WINDOW, "feature_window_version": 2, "hourly_rows": hourly_rows,
+            "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "hourly_rows": hourly_rows,
             "cluster": describe(spark), "quality": quality, "stages": stages.rows,
             **eda.pop("scope"),
         }
@@ -279,7 +279,7 @@ def _features(d, F):
     open_sales = f"slice(hours_sale, {open_from}, {n_open})"
     cycle_mode = cfg.TARGET_WINDOW == "cycle"
     # X на дату t не должен использовать утро t+1: исторические признаки
-    # берём за законченные календарные сутки t, а профиль поворачиваем 06…05.
+    # берём за законченные календарные сутки t, профиль сохраняем в порядке 00…23.
     past_status = "hours_stock_status" if cycle_mode else open_status
     past_sales = "hours_sale" if cycle_mode else open_sales
     n_hours = len(cfg.forecast_hours())
@@ -351,20 +351,15 @@ def _features(d, F):
          .withColumn("next_month", F.month("target_date"))
          .withColumn("next_doy_sin", F.sin(angle)).withColumn("next_doy_cos", F.cos(angle)))
 
-    # Метка: 06:00–23:59 дня t+1 и 00:00–05:59 дня t+2. Если хотя бы один
-    # день отсутствует, метки нет — иначе остались бы только видимые дефициты.
+    # Метка календарного дня t+1. При пропуске этой даты метка неизвестна.
     d = (d.withColumn("_s1", F.first("hours_stock_status").over(at(1)))
-         .withColumn("_s2", F.first("hours_stock_status").over(at(2)))
-         .withColumn("_sale1", F.first("hours_sale").over(at(1)))
-         .withColumn("_sale2", F.first("hours_sale").over(at(2))))
-    d = (d.withColumn("_cycle", F.expr(
-            f"concat(slice(_s1, {open_from}, {24 - cfg.OPEN_HOUR}), slice(_s2, 1, {cfg.REPLENISH_HOUR}))"))
+         .withColumn("_sale1", F.first("hours_sale").over(at(1))))
+    d = (d.withColumn("_cycle", F.col("_s1"))
          .withColumn("_open_target", F.expr(f"slice(_s1, {open_from}, {n_open})"))
          .withColumn("target_cycle_any", F.expr("int(exists(_cycle, x -> x = 1))"))
          .withColumn("target_open_any", F.expr("int(exists(_open_target, x -> x = 1))")))
     window = "_cycle" if cycle_mode else "_open_target"
-    target_sales = (f"concat(slice(_sale1, {open_from}, {24 - cfg.OPEN_HOUR}), slice(_sale2, 1, {cfg.REPLENISH_HOUR}))"
-                    if cycle_mode else f"slice(_sale1, {open_from}, {n_open})")
+    target_sales = "_sale1" if cycle_mode else f"slice(_sale1, {open_from}, {n_open})"
     d = (d.withColumn("target_status", F.col(window))
          .withColumn("target_hour_sales", F.expr(target_sales))
          .withColumn("target_hours", F.expr("aggregate(target_status, 0, (a, x) -> a + int(x))"))
@@ -372,7 +367,7 @@ def _features(d, F):
          .withColumn("target_onset", F.expr(
              f"nullif(array_position(transform({window}, x -> int(x)), 1), 0) - 1")))
     # Последний день, данные которого нужны для метки.
-    d = d.withColumn("label_end", F.date_add("dt", 2 if cfg.TARGET_WINDOW == "cycle" else 1))
+    d = d.withColumn("label_end", F.date_add("dt", 1))
 
     numeric = [F.col(c).cast("float").alias(c) for c in cfg.NUMERIC]
     ids = [F.col(c).cast("int").alias(c) for c in cfg.IDS]

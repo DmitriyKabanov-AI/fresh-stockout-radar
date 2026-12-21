@@ -26,7 +26,7 @@ export function HourCurve({ eda }: { eda: Eda }) {
           smooth: 0.25,
           name: 'Пустых полок',
           symbol: 'none',
-          data: Array.from({ length: 24 }, (_, i) => rows[(i + 6) % 24]?.rate),
+          data: Array.from({ length: 24 }, (_, i) => rows[i]?.rate),
           lineStyle: { width: 3, color: c.series[0] },
           itemStyle: { color: c.series[0] },
           areaStyle: { color: c.series[0], opacity: 0.14 },
@@ -35,7 +35,7 @@ export function HourCurve({ eda }: { eda: Eda }) {
     }),
     [rows],
   );
-  return <Chart option={option} label="Доля пустых полок по часам от 06:00" />;
+  return <Chart option={option} label="Доля пустых полок по часам от 00:00" />;
 }
 
 export function MonthlyChart({ eda }: { eda: Eda }) {

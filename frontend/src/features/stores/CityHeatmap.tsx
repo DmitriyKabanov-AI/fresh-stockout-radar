@@ -4,7 +4,7 @@ import { Chart, axis } from '../../components/middle/Chart';
 import { cityName, percent, slotTime } from '../../lib/format';
 import type { ChartColors } from '../../lib/theme';
 
-/** Доля пустых полок: город × час, начиная с 06:00. */
+/** Доля пустых полок: город × час, начиная с 00:00. */
 export function CityHeatmap({
   eda,
   labels,
@@ -20,7 +20,7 @@ export function CityHeatmap({
   const option = useCallback(
     (c: ChartColors) => {
       const cells = cities.flatMap((city, y) =>
-        Array.from({ length: 24 }, (_, slot) => [slot, y, city.rates[(slot + 6) % 24]]),
+        Array.from({ length: 24 }, (_, slot) => [slot, y, city.rates[slot]]),
       );
       const max = Math.max(0.05, ...cells.map((x) => x[2]));
       return {

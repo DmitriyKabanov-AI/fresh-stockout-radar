@@ -31,7 +31,7 @@ it('больший ранний объём изменяет последующи
   expect(run(20)).toEqual([1,0,0,0]);
 });
 
-it('ночное продолжение сохраняет последний ML-срез, пополнение в полночь действует только с 00:00',()=>{
+it('ночное продолжение сохраняет последний ML-срез, пополнение действует только с заданного часа',()=>{
   const row:AvailabilityCategory={category_id:1,fact:[8,0,2,0],forecast:Array.from({length:16},()=>[2,0,8,0])};
   const rows=extendForecastCycle([row]);
   expect(rows[0].forecast).toHaveLength(24);
@@ -45,7 +45,7 @@ it('ночное продолжение сохраняет последний ML
 it('ночной профиль добавляет только первые дефициты из оставшихся позиций и учитывает пополнение',()=>{
   const row:AvailabilityCategory={category_id:7,fact:[8,0,2,0],
     forecast:Array.from({length:16},()=>[40,10,40,10])};
-  const hours=Array.from({length:8},(_,i)=>({slot:16+i,hour:(22+i)%24,
+  const hours=Array.from({length:8},(_,i)=>({slot:16+i,hour:16+i,
     at_risk:100,onsets:i===0||i===2?20:0,probability:i===0||i===2?.2:0}));
   const scope={days:28,pair_days:100,hours:[],mean_wait_hours:null,complete_episodes:0,night_onset:hours};
   const profile:RecoveryProfile={version:1,run_id:'test',start:'2025-05-24',end:'2025-06-20',source:'demo',lookback:28,

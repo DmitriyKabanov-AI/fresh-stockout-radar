@@ -34,7 +34,7 @@ function Donut({counts,active,slot,onHover,onSelect}:{counts:AvailabilityCounts;
     </svg>
     <div className="av-center" aria-live="polite">
       <b>{n?percent(ratio(counts[active],n),1):'—'}</b>
-      <span>{centerLabels[active]}<br/>к {slotTime(slot)}{slot>=18&&<sup> +1</sup>}</span>
+      <span>{centerLabels[active]}<br/>к {slotTime(slot)}</span>
       <small>{number(counts[active])} поз.</small>
     </div>
   </div>;
@@ -60,7 +60,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
   const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
   const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
   return <Panel className="av-card aw-availability" title="Наличие на полках"
-    note={(modelSlots===24?'Прогноз на полный цикл 06:00–05:59 (+1 день)':'Прогноз · контрольный интервал 06:00–22:00')+' · '+formatFull(report.target_date)}>
+    note={(modelSlots===24?'Прогноз на полный цикл 00:00–23:59':'Прогноз · контрольный интервал 06:00–22:00')+' · '+formatFull(report.target_date)}>
     <AnalyticsHorizon displayedDate={report.target_date}/>
     <div className="aw-visual-grid"><div className="aw-distribution">
     <div className="av-scope"><span>{name}</span>{category!==null&&<button type="button" onClick={()=>onCategory(null)} aria-label="Сбросить категорию"><X size={14}/></button>}</div>
@@ -76,11 +76,11 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
         </button>)}
       </div>
     </div>
-    <p className="av-definition">{slot>=modelSlots?(night==='missing'?'Ночной профиль недоступен':'Ночная историческая оценка'):scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}{slot>=18?' (+1 день)':''}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&(night==='missing'?' Для расчёта ночного профиля выполните в engine: python -m scripts.engine recovery.':night==='partial'?' Для часов без наблюдений прирост не оценивается.':' Прирост рассчитан по истории до закрытого месяца, не отдельной ML-моделью.')}</p>
+    <p className="av-definition">{slot>=modelSlots?(night==='missing'?'Ночной профиль недоступен':'Ночная историческая оценка'):scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&(night==='missing'?' Для расчёта ночного профиля выполните в engine: python -m scripts.engine recovery.':night==='partial'?' Для часов без наблюдений прирост не оценивается.':' Прирост рассчитан по истории до закрытого месяца, не отдельной ML-моделью.')}</p>
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">
-      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)}{slot>=18?' +1':''} · сначала проблемные категории</span></div>
+      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)} · сначала проблемные категории</span></div>
       <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
     </div>
     <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>

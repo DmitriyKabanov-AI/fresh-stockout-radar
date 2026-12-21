@@ -52,7 +52,7 @@ export function RankList({
               {percent(r.mean_risk, 1)}
             </td>
             <td role="cell" data-label="Начало дефицита">
-              {r.median_onset === null ? '—' : slotTime(r.median_onset) + (r.median_onset >= 18 ? ' +1' : '')}
+              {r.median_onset === null ? '—' : slotTime(r.median_onset)}
             </td>
             <td role="cell" data-label="Часов без товара">
               {number(r.expected_hours, 1)}

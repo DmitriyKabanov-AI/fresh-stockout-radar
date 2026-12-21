@@ -9,8 +9,8 @@ import type { Report } from '../src/api/types';
 const data = report as unknown as Report;
 
 describe('форматирование', () => {
-  it('слот 0 — поставка в 06:00, слот 18 — полночь', () => {
-    expect([slotTime(0), slotTime(17), slotTime(18), slotTime(23)]).toEqual(['06:00', '23:00', '00:00', '05:00']);
+  it('слоты совпадают с календарными часами', () => {
+    expect([slotTime(0), slotTime(17), slotTime(18), slotTime(23)]).toEqual(['00:00', '17:00', '18:00', '23:00']);
   });
   it('пустые значения не превращаются в ноль', () => {
     expect(number(null)).toBe('—');
@@ -61,7 +61,7 @@ it('для полного периода 05.06.2023–20.07.2025 отсечен�
   const instance: Report = {
     ...data, asof: '2025-05-21', target_date: '2025-05-22',
     splits: { ...data.splits, train: { ...data.splits.train, start: '2023-06-05', end: '2025-03-31' } },
-    holdout: { ...data.holdout!, origin: '2025-05-21', first: '2025-05-22', last: '2025-06-20', days: 30, latest_observed: '2025-07-20', evaluation_through: '2025-06-21' },
+    holdout: { ...data.holdout!, origin: '2025-05-21', first: '2025-05-22', last: '2025-06-20', days: 30, latest_observed: '2025-07-20', evaluation_through: '2025-06-20' },
   };
   const dates = reportDates(instance);
   expect(dates).toEqual({ trainingStart: '2023-06-05', cutoff: '2025-05-21', forecastStart: '2025-05-22', forecastEnd: '2025-06-20', maxDays: 30 });

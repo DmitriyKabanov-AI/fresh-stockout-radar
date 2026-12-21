@@ -80,23 +80,23 @@ def test_eda_daily_all_hours(clean, report):
 
 
 def test_labels_match_bruteforce(clean, features):
-    """Метка совпадает с прямым чтением часов 6…23 дня t+1 и 0…5 дня t+2."""
+    """Метка совпадает с часами 0…23 календарного дня t+1."""
     assert len(features) == len(clean)
     unknown = 0
     for r in features.itertuples(index=False):
         d1 = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=1)))
-        d2 = clean.get((r.store_id, r.product_id, r.dt + timedelta(days=2)))
-        if d1 is None or d2 is None:
+        if d1 is None:
             assert pd.isna(r.target_any) and pd.isna(r.target_onset)
             unknown += 1
             continue
-        cycle = [*d1.hours_stock_status[6:], *d2.hours_stock_status[:6]]
+        cycle = list(d1.hours_stock_status)
         assert r.target_any == int(any(cycle))
         assert (pd.isna(r.target_onset) if 1 not in cycle else r.target_onset == cycle.index(1))
         assert r.target_hours == sum(cycle)
+        assert r.label_end == r.dt + timedelta(days=1)
         assert list(r.target_status) == cycle
-        assert list(r.target_hour_sales) == pytest.approx([*d1.hours_sale[6:], *d2.hours_sale[:6]])
-    assert unknown == 36 * 2 + 2    # два последних дня ряда и две строки перед пропуском
+        assert list(r.target_hour_sales) == pytest.approx(list(d1.hours_sale))
+    assert unknown == 36 + 1    # последний день ряда и строка перед пропуском
 
 
 def test_features_use_only_past(clean, features):
@@ -305,6 +305,7 @@ def test_dated_analytics(report, clean):
         high = http.get("/analytics", params={"horizon": h, "threshold": 1}).json()
         assert low["summary"]["alerts"] == low["summary"]["pairs"]
         assert low["dashboard"]["categories"] == high["dashboard"]["categories"] == cats
+        assert [p["label"] for p in snap["day_curve"]] == [f"{h:02d}:00" for h in range(24)]
         for i, point in enumerate(snap["day_curve"]):
             assert sum(sum(c["forecast"][i]) for c in cats) == pytest.approx(snap["summary"]["pairs"])
             assert sum(c["forecast"][i][2] for c in cats) == pytest.approx(point["pairs"])
@@ -319,8 +320,7 @@ def test_dated_analytics(report, clean):
         for row in page["rows"]:
             assert row["target_date"] == snap["target_date"]
             fact = clean.get((row["store_id"], row["product_id"], date.fromisoformat(row["target_date"])))
-            tomorrow = clean.get((row["store_id"], row["product_id"], date.fromisoformat(row["target_date"]) + timedelta(days=1)))
-            assert row["oos_today"] == (sum(fact.hours_stock_status[6:])+sum(tomorrow.hours_stock_status[:6]) if fact is not None and tomorrow is not None else None)
+            assert row["oos_today"] == (sum(fact.hours_stock_status) if fact is not None else None)
             assert len(snap["day_curve"]) == 24
             assert 0 <= row["expected_hours"] <= 24
 

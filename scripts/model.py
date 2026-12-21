@@ -72,8 +72,8 @@ def _sample(frame: pl.LazyFrame, cap: int, columns: list[str]) -> tuple[pd.DataF
 
 
 def complete_lag() -> int:
-    # Для цикла 06:00→06:00 нужны первые часы следующей даты.
-    return int(cfg.TARGET_WINDOW == "cycle")
+    # Целевая метка полностью наблюдается в выбранную календарную дату.
+    return 0
 
 
 def plan_blocks(first: date, latest: date) -> dict[str, tuple[date, date]]:
@@ -121,23 +121,12 @@ def labels(data: pl.LazyFrame, end: date, start: date | None = None) -> pl.LazyF
         today = today.filter(pl.col("dt") >= start)
     today = today.select("store_id", "product_id", pl.col("dt").alias("target_date"),
                          pl.col("observed_status").alias("_status"), pl.col("observed_sales").alias("_sales"))
-    open_start, open_n = cfg.OPEN_HOUR, len(cfg.OPEN_HOURS)
+    start_hour = 0 if cfg.TARGET_WINDOW == "cycle" else cfg.OPEN_HOUR
+    n_hours = len(cfg.forecast_hours())
     today = today.with_columns(
-        pl.col("_status").list.slice(open_start, open_n).alias("target_status"),
-        pl.col("_sales").list.slice(open_start, open_n).alias("target_hour_sales"))
-    if lag:
-        tomorrow = days.select("store_id", "product_id",
-                               (pl.col("dt") - pl.duration(days=1)).alias("target_date"),
-                               pl.col("observed_status").list.slice(0, cfg.REPLENISH_HOUR).alias("_next"),
-                               pl.col("observed_sales").list.slice(0, cfg.REPLENISH_HOUR).alias("_next_sales"))
-        today = today.join(tomorrow, on=["store_id", "product_id", "target_date"], how="inner")
-        status = pl.concat_list(pl.col("_status").list.slice(open_start), "_next")
-        today = today.with_columns(
-            status.alias("target_status"),
-            pl.concat_list(pl.col("_sales").list.slice(open_start), "_next_sales").alias("target_hour_sales"))
-
-    else:
-        status = pl.col("target_status")
+        pl.col("_status").list.slice(start_hour, n_hours).alias("target_status"),
+        pl.col("_sales").list.slice(start_hour, n_hours).alias("target_hour_sales"))
+    status = pl.col("target_status")
     return today.with_columns(status.alias("_window")).with_columns(
         (pl.col("target_date") + pl.duration(days=lag)).alias("label_end"),
         (pl.col("_window").list.sum() > 0).cast(pl.Int32).alias("target_any"),
@@ -195,7 +184,7 @@ def describe_split(frame, start, end, available):
 
 def evaluation_date(meta: dict, asof: str | None = None) -> date:
     # --asof означает последний доступный календарный день для проверки.
-    # FORECAST_END задаёт дату начала последнего цикла (не дату его окончания).
+    # FORECAST_END задаёт последнюю календарную дату теста.
     if asof is None and meta.get("source") == "real" and cfg.FORECAST_END:
         latest = date.fromisoformat(cfg.FORECAST_END) + timedelta(days=complete_lag())
     else:
@@ -501,7 +490,7 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
     folder = cfg.ART / report["run_id"]
     meta = cfg.read_json(folder / "model.json")
     if (meta["features"] != FEATURES or meta["target_window"] != cfg.TARGET_WINDOW
-            or (cfg.TARGET_WINDOW == "cycle" and meta.get("feature_window_version") != 2)):
+            or meta.get("feature_window_version") != cfg.FEATURE_WINDOW_VERSION):
         raise ValueError("Конфигурация признаков или TARGET_WINDOW не совпадает с сохранённой моделью")
     origin = date.fromisoformat(report["holdout"]["origin"])
     days = int(report["holdout"]["days"])
@@ -525,8 +514,8 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
     grid = grid.join(probabilities.collect(), on=["plan_index", "store_id", "product_id", "target_date"], how="left")
     if grid["p"].null_count() or grid.height != report["holdout"]["planned"]:
         raise ValueError("Матрица прогнозов не совпадает с исходным снимком")
-    # Факт относится к тому же окну 06:00–05:59, что и прогноз.
-    # Оба календарных дня обязательны; неизвестный факт не превращается в 0.
+    # Факт относится к тем же календарным суткам, что и прогноз.
+    # Неизвестный факт не превращается в 0.
     end = date.fromisoformat(report["holdout"].get("evaluation_through", str(origin + timedelta(days=days + complete_lag()))))
     facts = (labels(_scan(), end, origin + timedelta(days=1))
              .select("store_id", "product_id", "target_date",
@@ -845,7 +834,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     atomic_json(folder / "model.json", {
         "run_id": run_id, "files": {k: FILES[k] for k in fitted},
         "champion": champion, "features": FEATURES, "threshold": threshold,
-        "target_window": cfg.TARGET_WINDOW, "feature_window_version": 2, "dataset": meta["dataset"],
+        "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "dataset": meta["dataset"],
         "revision": meta["revision"], "splits": s.info, "holdout": {"origin": str(s.asof), "days": MONTH_DAYS, "method": "direct_multi_horizon"}, "feature_names": FEATURE_NAMES,
         "calibration": {k: v.params() for k, v in calibrators.items()},
         "vocabulary": {k: v.tolist() for k, v in encode.vocab.items()}})
@@ -856,7 +845,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "dataset": meta["dataset"], "revision": meta["revision"],
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "asof": str(s.asof), "target_date": rows[0]["target_date"],
-        "target_window": cfg.TARGET_WINDOW, "feature_window_version": 2, "warehouse": publish,
+        "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "warehouse": publish,
         "cost": {"fp": cfg.COST_FP, "fn": cfg.COST_FN, "threshold": threshold},
         "summary": {
             "pairs": len(rows), "stores": int(cur.store_id.nunique()),
@@ -870,7 +859,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "threshold_sweep": mt.sweep(y["test"], p),
         "onset": {"model": onset_score(guess),
                   "baseline": {**onset_score(np.full(len(actual), typical)),
-                               "label": cfg.cycle_label(typical) + (" +1" if typical >= 18 else "")}},
+                               "label": cfg.cycle_label(typical)}},
         "duration": {"model": mt.regression(s.test.target_hours, hours_test),
                      "baseline": mt.regression(s.test.target_hours, s.test.oos_mean7)},
         "demand": mt.regression(observed[available], profile[available]),

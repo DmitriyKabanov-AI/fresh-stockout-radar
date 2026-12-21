@@ -82,7 +82,7 @@ export function Explorer({
         r.observed_stockouts,
         r.alerts,
         r.mean_risk,
-        r.median_onset == null ? null : slotTime(r.median_onset) + (r.median_onset >= 18 ? ' +1' : ''),
+        r.median_onset == null ? null : slotTime(r.median_onset),
         r.expected_hours,
         r.demand,
         r.lost_demand,

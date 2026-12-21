@@ -27,8 +27,12 @@ def load_report() -> dict:
     if not path.is_file():
         raise HTTPException(503, "Расчёта ещё нет. Запустите его по инструкции в README.")
     report = storage.read_json(path)
-    if report.get("schema_version") != cfg.SCHEMA_VERSION:
-        raise HTTPException(503, "Сохранён отчёт прежней версии. Запустите prepare и train для закрытого месяца (schema 3).")
+    if (report.get("schema_version") != cfg.SCHEMA_VERSION
+            or report.get("feature_window_version") != cfg.FEATURE_WINDOW_VERSION
+            or report.get("target_window") != cfg.TARGET_WINDOW):
+        raise HTTPException(503, "Сохранён отчёт прежней версии. Запустите prepare и train для календарных суток 00:00–23:59.")
+    if report.get("target_window") != "cycle":
+        raise HTTPException(503, "Для календарного дашборда нужен TARGET_WINDOW=cycle. Повторите prepare и train.")
     return report
 
 
@@ -239,7 +243,7 @@ Report = Annotated[dict, Depends(load_report)]
 
 def create_api() -> FastAPI:
     app = FastAPI(title="Fresh Stockout Radar", version=__version__,
-                  description="Прогноз дефицита скоропортящихся товаров в суточном цикле 06:00–05:59 следующего дня.")
+                  description="Прогноз дефицита скоропортящихся товаров в суточном цикле 00:00–23:59 выбранного дня.")
 
     @app.get("/health")
     def health():
@@ -255,8 +259,8 @@ def create_api() -> FastAPI:
         jobs = sorted((cfg.ART / "jobs").glob("*.json"), key=lambda p: p.stat().st_mtime)
         return {
             "downloaded": current("download.json", "repo_id", cfg.DATASET_REPO),
-            "prepared": current("spark.json", "dataset", cfg.DATASET_REPO),
-            "reported": current("report.json", "schema_version", cfg.SCHEMA_VERSION),
+            "prepared": current("spark.json", "dataset", cfg.DATASET_REPO) and current("spark.json", "feature_window_version", cfg.FEATURE_WINDOW_VERSION),
+            "reported": current("report.json", "schema_version", cfg.SCHEMA_VERSION) and current("report.json", "feature_window_version", cfg.FEATURE_WINDOW_VERSION) and current("report.json", "target_window", "cycle"),
             "job": storage.read_json(jobs[-1])["state"] if jobs else None,
         }
 
@@ -315,7 +319,7 @@ def create_api() -> FastAPI:
         writer.writerow(columns.values())
         for x in ordered(f.apply(dated_predictions(r, horizon, threshold)), sort, descending):
             writer.writerow([
-                (cfg.cycle_label(x[k]) + (" +1" if x[k] >= 18 else "")) if k == "onset_slot"
+                cfg.cycle_label(x[k]) if k == "onset_slot"
                 else f"{x[k]:.4f}".replace(".", ",") if isinstance(x[k], float) else x[k]
                 for k in columns])
         target = r["target_date"] if horizon is None else analytics_date(r, horizon)

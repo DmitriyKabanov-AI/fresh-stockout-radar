@@ -6,7 +6,7 @@ import { Button, Drawer, Facts, Message, RiskTag, Skeleton } from '../../compone
 import { categoryName, cityName, formatFull, formatShort, number, percent, slotTime } from '../../lib/format';
 import type { ChartColors } from '../../lib/theme';
 
-const cycleTime = (i: number) => slotTime(i) + (i >= 18 ? ' +1' : '');
+const cycleTime = (i: number) => slotTime(i);
 
 function OnsetChart({ pair }: { pair: Pair }) {
   const { onset_dist, probability } = pair.prediction;

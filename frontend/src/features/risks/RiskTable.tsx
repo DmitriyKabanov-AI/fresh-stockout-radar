@@ -87,7 +87,7 @@ export function RiskTable({
               </td>
               <td role="cell" data-label="Начало">
                 {slotTime(r.onset_slot)}
-                {r.onset_slot >= 18 && <sup> +1</sup>}
+                
               </td>
               <td role="cell" data-label="Часов без товара">
                 {number(r.expected_hours, 1)}
