@@ -92,6 +92,7 @@ it('поставки меняют сценарий и кольцо только 
   const covered=Math.min(data.day_curve[0].pairs,20);
   expect(out()).toBe(number(Math.max(0,data.day_curve[0].pairs-covered)));
   fireEvent.change(slider,{target:{value:'15'}});
+  expect(avail.querySelector('.aw-night-zone, .aw-night-note')).toBeNull();
   expect(base()).toBe(number(data.day_curve[15].pairs));
   expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
   expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
@@ -115,6 +116,7 @@ it('поставки меняют сценарий и кольцо только 
   expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
   fireEvent.change(slider,{target:{value:'23'}});
   expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('05:00 (+1 день)'));
+  expect(avail.querySelector('.aw-night-zone, .aw-night-note')).toBeNull();
   expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
   expect(avail.querySelector('.av-definition')).toHaveTextContent('Ночной сценарий');
   await user.click(midnight);
