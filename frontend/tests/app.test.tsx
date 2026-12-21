@@ -38,16 +38,65 @@ beforeEach(() => {
   );
 });
 
-it('ползунок меняет почасовой прогноз, но не фактическое наличие', async () => {
+it('почасовой график, кольцо и категории синхронны; сегменты интерактивны', async () => {
+  const user = userEvent.setup();
   open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
   const avail = await screen.findByRole('region',{name:'Наличие на полках'});
-  const before = avail.querySelector('.av-legend')!.textContent;
+  const data = await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const { number, percent } = await import('../src/lib/format');
+  const counts = (slot:number) => data.dashboard.categories.reduce((a,c)=>a.map((v,i)=>v+c.forecast[slot][i]),[0,0,0,0]);
+  const legend = () => [...avail.querySelectorAll('.av-legend-row b')].map(e=>e.textContent);
+  const center = () => avail.querySelector('.av-center')!;
+  expect(legend()).toEqual(counts(15).slice(0,3).map(v=>number(v)));
+  fireEvent.change(slider, { target: { value: '5' } });
+  expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('11:00'));
+  expect(legend()).toEqual(counts(5).slice(0,3).map(v=>number(v)));
+  expect(legend()[2]).toBe(number(data.day_curve[5].pairs));
+  const out=within(avail).getByRole('button',{name:/Нет в наличии/});
+  await user.hover(out);
+  expect(center().querySelector('b')).toHaveTextContent(percent(counts(5)[2]/data.summary.pairs,1));
+  expect(avail.querySelector('[data-segment="2"]')).toHaveAttribute('data-active','true');
+  await user.click(out);
+  await user.unhover(out);
+  expect(out).toHaveAttribute('aria-pressed','true');
+  fireEvent.blur(out);
+  expect(center()).toHaveTextContent('нет в наличии');
+  await user.click(within(avail).getByRole('button',{name:/В наличии/}));
+  expect(center()).toHaveTextContent('в наличии');
   fireEvent.change(slider, { target: { value: '14' } });
-  expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('20:00'));
-  expect(avail.querySelector('.av-legend')!.textContent).toBe(before);
+  expect(legend()).toEqual(counts(14).slice(0,3).map(v=>number(v)));
   expect(within(avail).queryByRole('group',{name:'Режим наличия'})).not.toBeInTheDocument();
   expect(within(avail).queryByRole('link',{name:/Предупреждения к/})).not.toBeInTheDocument();
+});
+
+it('горизонт аналитики сохраняет ползунок и обновляет все срезы и дату сценария', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const avail = await screen.findByRole('region',{name:'Наличие на полках'});
+  const slider = within(avail).getByRole('slider',{name:'Дней до прогноза'});
+  expect(slider).toHaveAttribute('max','30');
+  fireEvent.change(slider,{target:{value:'1'}});
+  fireEvent.change(slider,{target:{value:'30'}});
+  expect(slider).toHaveValue('30');
+  expect(await screen.findByRole('heading',{name:'Факт и прогноз на 11 июля 2025'})).toBeVisible();
+  expect(within(avail).getByRole('slider',{name:'Дней до прогноза'})).toBe(slider);
+  expect(requests.some(r=>r.includes('/analytics?')&&r.includes('horizon=30'))).toBe(true);
+  const monthly=await handle('/analytics',{horizon:30}) as import('../src/api/types').AnalyticsSnapshot;
+  const {number}=await import('../src/lib/format');
+  expect(avail.querySelectorAll('.av-legend-row b')[2]).toHaveTextContent(number(monthly.day_curve[15].pairs));
+  await user.click(within(avail).getByRole('button',{name:'День'}));
+  expect(await screen.findByRole('heading',{name:'Факт и прогноз на 12 июня 2025'})).toBeVisible();
+  expect(slider).toHaveValue('1');
+  await user.click(screen.getByRole('link',{name:'Товары'}));
+  await waitFor(()=>expect(requests.some(r=>r.includes('/products?')&&r.includes('horizon=1'))).toBe(true));
+  const alternate=screen.getByRole('slider',{name:'Дней до прогноза'});
+  fireEvent.change(alternate,{target:{value:'7'}});
+  await waitFor(()=>expect(requests.some(r=>r.includes('/products?')&&r.includes('horizon=7'))).toBe(true));
+  expect(await screen.findByRole('heading',{name:'Факт и прогноз на 18 июня 2025'})).toBeVisible();
+  await user.click(within(screen.getByRole('navigation',{name:'Разделы'})).getByRole('link',{name:'Прогноз'}));
+  await screen.findByRole('group',{name:'Горизонт прогноза'});
+  expect(screen.getByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
@@ -260,7 +309,7 @@ it('дата отсечения и выбранная дата прогноза 
   expect(header.getByText('Прогноз на 18 июня')).toBeInTheDocument();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
-  await user.click(await screen.findByRole('button', {name:'Месяц'}));
+  await user.click(await within(await screen.findByRole('group',{name:'Горизонт прогноза'})).findByRole('button',{name:'Месяц'}));
   expect(header.getByText('Прогноз на 11 июля')).toBeInTheDocument();
   expect(await screen.findByRole('heading', {name:'11 июля 2025'})).toBeInTheDocument();
 
@@ -282,7 +331,8 @@ it('дата отсечения и выбранная дата прогноза 
   expect(await screen.findByRole('heading', { name: 'Факт и прогноз на 23 июня 2025' })).toBeVisible();
 
   await user.click(nav.getByRole('link', {name:'Прогноз'}));
-  expect(await screen.findByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
+  await screen.findByRole('group',{name:'Горизонт прогноза'});
+  expect(screen.getByRole('slider', {name:'Дней до прогноза'})).toHaveValue('12');
   await user.click(screen.getByRole('button', {name:'Рассчитать'}));
   await waitFor(()=>expect(requests.filter(url=>url.includes('/scenario')).some(url=>url.includes('days=12'))).toBe(true));
   expect(await screen.findByRole('heading', {name:'23 июня 2025'})).toBeInTheDocument();
@@ -350,12 +400,12 @@ it('KPI, таблицы и подписи используют фактичес�
   };
   const week = await readStats('18 июня 2025', 7);
   await user.click(nav.getByRole('link',{name:'Прогноз'}));
-  await user.click(await screen.findByRole('button',{name:'Месяц'}));
+  await user.click(await within(await screen.findByRole('group',{name:'Горизонт прогноза'})).findByRole('button',{name:'Месяц'}));
   await user.click(nav.getByRole('link',{name:'Аналитика'}));
   const month = await readStats('11 июля 2025', 30);
   expect(month).not.toEqual(week);
   await user.click(nav.getByRole('link',{name:'Прогноз'}));
-  await user.click(await screen.findByRole('button',{name:'День'}));
+  await user.click(await within(await screen.findByRole('group',{name:'Горизонт прогноза'})).findByRole('button',{name:'День'}));
   await user.click(nav.getByRole('link',{name:'Аналитика'}));
   expect(await readStats('12 июня 2025', 1)).not.toEqual(month);
 });

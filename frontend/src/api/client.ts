@@ -50,6 +50,7 @@ export const useAnalytics = (runId: string, scope: AnalyticsParams) =>
       return result;
     },
     enabled: !!runId,
+    placeholderData: keepPreviousData,
   });
 
 export const exportUrl = (q: PredictionQuery) => `/api/predictions.csv${search(q)}`;

@@ -5,6 +5,7 @@ import { AnalyticsQueryContext, useAnalytics } from '../api/client';
 import { ReportContext, useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
 import { Button, Message, PageTitle, Skeleton, buttonClass } from '../components/ui';
+import { AnalyticsHorizon } from '../features/analytics/AnalyticsHorizon';
 import { AnalyticsHistory } from '../features/analytics/AnalyticsHistory';
 import '../styles/analytics-workspace.css';
 import { formatFull, number } from '../lib/format';
@@ -19,10 +20,19 @@ import Products from './Products';
 
 export default function Analytics() {
   const report = useReportData();
-  const { targetDate, cutoff, forecastEnd, draft } = useForecastSelection();
-  const scope = { horizon: draft.days, threshold: draft.threshold ?? report.cost.threshold };
+  const { targetDate, cutoff, forecastEnd, forecastStart, draft } = useForecastSelection();
+  const [requestedDays, setRequestedDays] = useState(draft.days);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRequestedDays(draft.days), 150);
+    return () => window.clearTimeout(timer);
+  }, [draft.days]);
+  const scope = { horizon: requestedDays, threshold: draft.threshold ?? report.cost.threshold };
   const result = useAnalytics(report.run_id, scope);
-  const data = result.data?.target_date === targetDate ? result.data : undefined;
+  const data = result.data?.run_id === report.run_id ? result.data : undefined;
+  // Пока новый срез загружается, оставляем предыдущий на экране с его датой.
+  // Это также сохраняет ползунок под пальцем/курсором при перетаскивании.
+  const displayedDate = data?.target_date ?? targetDate;
+  const displayedScope = { ...scope, horizon: Math.round((Date.parse(displayedDate)-Date.parse(forecastStart))/864e5)+1 };
   return <>
     <PageTitle title="Аналитика" action={<Link to="/forecast" className={buttonClass('primary')}>Построить прогноз <ArrowUpRight size={16}/></Link>}/>
     <div className="space-y-6">
@@ -30,13 +40,13 @@ export default function Analytics() {
         <span className="pill sky" title="Последняя дата, доступная обучению и калибровке"><CalendarDays size={15}/>Факт обучения · до {formatFull(cutoff)}</span>
         <span className="pill mint" title={'Выбранная дата сценария · максимум ' + formatFull(forecastEnd)}><CalendarDays size={15}/>Прогноз · {formatFull(targetDate)}</span>
       </div>
-      {result.error ? <Message title="Аналитика выбранной даты недоступна" action={<Button onClick={() => result.refetch()}>Повторить</Button>}>{result.error.message}</Message>
-        : !data ? <Skeleton className="h-64"/>
+      {result.error ? <><AnalyticsHorizon/><Message title="Аналитика выбранной даты недоступна" action={<Button onClick={() => result.refetch()}>Повторить</Button>}>{result.error.message}</Message></>
+        : !data ? <><AnalyticsHorizon/><Skeleton className="h-64"/></>
         : !data.dashboard ? <Message title="Требуется обновить API">Пересоберите сервис api вместе с фронтендом.</Message>
-        : <AnalyticsQueryContext.Provider value={scope}>
-          <ReportContext.Provider value={{ ...report, asof: targetDate, target_date: targetDate, summary: data.summary,
+        : <AnalyticsQueryContext.Provider value={displayedScope}>
+          <ReportContext.Provider value={{ ...report, asof: displayedDate, target_date: displayedDate, summary: data.summary,
             day_curve: data.day_curve, cost: { ...report.cost, threshold: scope.threshold } }}>
-            <AnalyticsContent key={report.run_id + ':' + targetDate + ':' + scope.threshold} data={data}/>
+            <AnalyticsContent key={report.run_id} data={data}/>
           </ReportContext.Provider>
         </AnalyticsQueryContext.Provider>}
     </div>
@@ -64,6 +74,7 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
     return () => cancelAnimationFrame(id);
   }, [active, hash]);
   const s = data.summary;
+  useEffect(() => { setSelectedStore(undefined); }, [report.target_date]);
   return <section id="next-cycle" className="space-y-4">
     <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
     <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
@@ -79,7 +90,8 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
           </Link>;
         })}
       </nav>
-      <div className="aw-content" key={active}>
+      {active !== 'next-cycle' && <AnalyticsHorizon displayedDate={report.target_date}/>}
+      <div className="aw-content" key={active === 'next-cycle' ? active : active + report.target_date}>
         {active === 'next-cycle' && <Today categories={data.dashboard.categories} category={category}
           onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>}
         {active === 'positions' && <section id="positions"><Risks/></section>}

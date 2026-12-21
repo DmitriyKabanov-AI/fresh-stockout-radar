@@ -62,3 +62,25 @@
 @media(max-width:700px){.analytics-workspace{scroll-margin-top:136px}.aw-nav{gap:3px;margin-bottom:12px}.aw-nav>a{flex:1 1 90px;padding:9px 5px;flex-direction:column;gap:5px;font-size:11px}.aw-nav svg{width:16px;height:16px}.aw-network{gap:12px}.aw-category-header .store-search{width:100%;flex:auto}.aw-category-header .store-search input{width:100%}.aw-cat-grid{grid-template-columns:1fr}.aw-cat-expanded{max-height:330px}.aw-inline-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 0;padding:10px 0}.aw-inline-metrics>div{padding:0 10px}.aw-inline-metrics>div:nth-child(2){border:0}.aw-inline-metrics>div:nth-child(n+3){border-top:1px solid var(--line);padding-top:10px}.aw-inline-metrics dd{font-size:20px}.aw-forecast-footer{flex-wrap:wrap}}
 @media(max-width:420px){.aw-distribution .av-top{grid-template-columns:1fr;gap:8px}.aw-distribution .av-donut{width:142px}.aw-distribution .av-legend-row{grid-template-columns:8px minmax(0,1fr) auto auto}.aw-distribution .av-legend-row small{grid-column:auto}.aw-forecast .shelf .plot{height:148px;margin-left:43px}.aw-nav>a{flex-basis:82px}.aw-history-plot .heat-scroll{overflow-x:auto}.aw-history-plot .heat-scroll>div{min-width:540px}}
 @media(prefers-reduced-motion:reduce){.aw-nav>a{transition:none}}
+
+/* Синхронный горизонт аналитики и общий интерактивный почасовой срез. */
+.aw-horizon{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,.8fr);align-items:center;gap:20px;padding:13px 15px;margin-bottom:20px;border:1px solid var(--line);border-radius:11px;background:var(--sunken)}
+.aw-horizon-caption{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted);font-weight:550;margin-bottom:6px;gap:6px}
+.aw-horizon-caption b{color:var(--leaf);font-size:15px}
+.aw-horizon-range{min-width:0}
+.aw-horizon-range input{display:block;width:100%;margin:4px 0}
+.aw-horizon-ends{display:flex;justify-content:space-between;color:var(--muted);font-size:10px}
+.aw-horizon-date{min-width:0;padding-left:14px;border-left:1px solid var(--line)}
+.aw-horizon-date strong{font-size:16px;line-height:1.25;color:var(--ink)}
+.aw-horizon-date small{display:block;font-size:11px;color:var(--muted);margin-top:4px}
+.aw-horizon .switches.horizon{width:100%;min-width:0}
+.aw-horizon .switches.horizon button{flex:1;min-width:0;white-space:nowrap;padding-inline:8px}
+.aw-distribution .av-arc{cursor:pointer;opacity:.38;transition:opacity .2s,stroke-dasharray .35s,stroke-dashoffset .35s}
+.aw-distribution .av-arc[data-active=true]{opacity:1}
+.aw-distribution .av-legend-row{width:100%;text-align:left;background:transparent;border-color:transparent;cursor:pointer;transition:background .18s,border-color .18s}
+.aw-distribution .av-legend-row[data-active=true]{background:var(--sunken);border-color:var(--line)}
+.aw-distribution .av-legend-row:focus-visible{outline:2px solid var(--leaf);outline-offset:2px}
+.aw-distribution .av-legend-row:not([data-active=true]) span{color:var(--muted)}
+@media(max-width:850px){.aw-horizon{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.aw-horizon-date{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);padding:10px 0 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 10px}.aw-horizon-date .aw-horizon-caption{margin:0}}
+@media(max-width:480px){.aw-horizon{grid-template-columns:1fr;padding:12px;gap:12px}.aw-horizon-date strong{font-size:14px}}
+@media(prefers-reduced-motion:reduce){.aw-distribution .av-arc,.aw-distribution .av-legend-row{transition:none}}
