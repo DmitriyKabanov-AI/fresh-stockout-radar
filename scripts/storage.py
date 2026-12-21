@@ -132,7 +132,8 @@ FEATURE_NAMES = {
 
 def cycle_label(slot: int) -> str:
     """Слот цикла 0…23 → час на часах: 0 = 00:00, 23 = 23:00."""
-    return f"{((0 if TARGET_WINDOW == "cycle" else OPEN_HOUR) + int(slot)) % 24:02d}:00"
+    start_hour = 0 if TARGET_WINDOW == "cycle" else OPEN_HOUR
+    return f"{(start_hour + int(slot)) % 24:02d}:00"
 
 
 cfg = sys.modules[__name__]
