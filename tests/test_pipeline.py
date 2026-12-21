@@ -277,6 +277,20 @@ def test_dated_analytics(report, clean):
         cats = dashboard["categories"]
         assert sum(sum(c["fact"]) for c in cats) == snap["summary"]["pairs"]
         assert sum(c["fact"][2] for c in cats) == snap["observed_stockouts"]
+        # Наличие не зависит от порога предупреждений. Дефицит — факт,
+        # риск — p >= 0.5 среди наблюдавшихся без дефицита.
+        assert len(page["rows"]) == snap["summary"]["pairs"]
+        for c in cats:
+            matched = [r for r in page["rows"] if r["first_category_id"] == c["category_id"]]
+            expected = [0, 0, 0, 0]
+            for r in matched:
+                v = r["oos_today"]
+                expected[3 if v is None else 2 if v > 0 else 1 if r["probability"] >= .5 else 0] += 1
+            assert c["fact"] == expected
+        low = http.get("/analytics", params={"horizon": h, "threshold": 0}).json()
+        high = http.get("/analytics", params={"horizon": h, "threshold": 1}).json()
+        assert low["summary"]["alerts"] == low["summary"]["pairs"]
+        assert low["dashboard"]["categories"] == high["dashboard"]["categories"] == cats
         for i, point in enumerate(snap["day_curve"]):
             assert sum(sum(c["forecast"][i]) for c in cats) == pytest.approx(snap["summary"]["pairs"])
             assert sum(c["forecast"][i][2] for c in cats) == pytest.approx(point["pairs"])

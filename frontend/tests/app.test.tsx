@@ -38,15 +38,16 @@ beforeEach(() => {
   );
 });
 
-it('ползунок времени связывает график и фильтр предупреждений', async () => {
-  const user = userEvent.setup();
+it('ползунок меняет почасовой прогноз, но не фактическое наличие', async () => {
   open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
+  const avail = await screen.findByRole('region',{name:'Наличие на полках'});
+  const before = avail.querySelector('.av-legend')!.textContent;
   fireEvent.change(slider, { target: { value: '14' } });
   expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('20:00'));
-  await user.click(screen.getByRole('link',{name:'Предупреждения к 20:00'}));
-  expect(await screen.findByLabelText('Начало дефицита')).toHaveValue('14');
-  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=14'))).toBe(true));
+  expect(avail.querySelector('.av-legend')!.textContent).toBe(before);
+  expect(within(avail).queryByRole('group',{name:'Режим наличия'})).not.toBeInTheDocument();
+  expect(within(avail).queryByRole('link',{name:/Предупреждения к/})).not.toBeInTheDocument();
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
@@ -394,10 +395,9 @@ it('наличие, фильтр категорий и поиск магазин
   open('/analytics');
   const avail = await screen.findByRole('region',{name:'Наличие на полках'});
   const top = await screen.findByRole('region',{name:'Топ-10 · где дольше всего не было товара'});
-  expect(within(avail).getByRole('button',{name:'Факт'})).toHaveAttribute('aria-pressed','true');
-  await user.click(within(avail).getByRole('button',{name:'К 21:00'}));
-  expect(within(avail).getByRole('button',{name:'К 21:00'})).toHaveAttribute('aria-pressed','true');
-  expect(within(avail).getByText('Ожидаемый дефицит',{exact:true})).toBeVisible();
+  expect(within(avail).getByText('В наличии',{exact:true})).toBeVisible();
+  expect(within(avail).getByText('Риск дефицита',{exact:true})).toBeVisible();
+  expect(within(avail).getByText('Нет в наличии',{exact:true})).toBeVisible();
   const cat=avail.querySelector<HTMLButtonElement>('.av-cat')!;
   await user.click(cat);
   expect(cat).toHaveAttribute('aria-pressed','true');
@@ -433,4 +433,19 @@ it('аналитика показывает только выбранный ра
   expect(nav.getByRole('link',{name:'Магазины'})).toHaveAttribute('aria-current','location');
   expect(screen.getByLabelText('Город')).toHaveValue('1');
   expect(document.querySelectorAll('.analytics-kpis .ak-card')).toHaveLength(5);
+});
+
+
+it('наличие определяется фактом и вероятностью 50%, а не порогом предупреждения', async () => {
+  type Snapshot = import('../src/api/types').AnalyticsSnapshot;
+  const allLow = await handle('/analytics',{horizon:1,threshold:0}) as Snapshot;
+  const allHigh = await handle('/analytics',{horizon:1,threshold:1}) as Snapshot;
+  expect(allLow.summary.alerts).toBe(allLow.summary.pairs);
+  expect(allHigh.summary.alerts).toBeLessThan(allLow.summary.alerts);
+  expect(allLow.dashboard.categories).toEqual(allHigh.dashboard.categories);
+  const counts = allLow.dashboard.categories.reduce((a,c)=>a.map((v,i)=>v+c.fact[i]),[0,0,0,0]);
+  expect(counts[0]).toBeGreaterThan(0);
+  expect(counts[2]).toBe(allLow.observed_stockouts);
+  expect(counts[0]+counts[1]+counts[2]).toBe(allLow.observed_pairs);
+  expect(counts.reduce((a,b)=>a+b,0)).toBe(allLow.summary.pairs);
 });

@@ -43,13 +43,14 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
   for (const r of all) {
     const cat = cats.get(r.first_category_id) ?? { category_id: r.first_category_id, fact: zero(), forecast: report.day_curve.map(zero) };
     cats.set(r.first_category_id, cat);
-    cat.fact[r.oos_today === null ? 3 : r.oos_today > 0 ? 2 : r.alert ? 1 : 0]++;
+    const highRisk = r.probability >= 0.5;
+    cat.fact[r.oos_today === null ? 3 : r.oos_today > 0 ? 2 : highRisk ? 1 : 0]++;
     let cum = 0;
     for (let i=0; i<r.onset_dist.length; i++) {
       cum += r.onset_dist[i];
       const out = r.probability * Math.min(1, Math.max(0,cum));
       cat.forecast[i][2] += out;
-      cat.forecast[i][r.alert ? 1 : 0] += 1-out;
+      cat.forecast[i][highRisk ? 1 : 0] += 1-out;
     }
     for (const category_id of [null,r.first_category_id]) {
       const key = r.store_id + ':' + category_id;

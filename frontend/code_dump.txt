@@ -1574,20 +1574,17 @@ export function Chart({ option, label, height = 260, onSelect }: {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\Explorer.tsx
-### SIZE: 11320 B   MODIFIED: 2026-12-21 01:59:30
+### SIZE: 7575 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { BellRing, Boxes, ChartNoAxesCombined, Search, Store, TrendingDown } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import type { UseQueryResult } from '@tanstack/react-query';
-import type { Eda, GroupRow } from '../../api/types';
+import type { GroupRow } from '../../api/types';
 import { useReportData } from '../../app/ReportContext';
 import { CsvButton } from '../../features/monitoring/ReportTools';
-import { CategoryBars } from '../../features/products/CategoryBars';
-import { CityHeatmap } from '../../features/stores/CityHeatmap';
 import { categoryName, cityName, formatDay, number, percent, slotTime } from '../../lib/format';
-import { Button, Field, Message, PageTitle, Panel, Skeleton, Stats } from '../ui';
+import { Button, Field, Message, Panel, Skeleton } from '../ui';
 import { RankList } from './RankList';
 
 const sorts = [
@@ -1602,13 +1599,11 @@ type Order = (typeof sorts)[number][0];
 export function Explorer({
   kind,
   groups,
-  eda,
   filter,
   onSelect,
 }: {
   kind: 'stores' | 'products';
   groups: UseQueryResult<GroupRow[]>;
-  eda: UseQueryResult<Eda>;
   filter?: number;
   onSelect: (id?: number) => void;
 }) {
@@ -1618,7 +1613,6 @@ export function Explorer({
   const label = stores ? 'Город' : 'Категория';
   const name = stores ? 'Магазин' : 'Товар';
   const idKey = stores ? 'store_id' : 'product_id';
-  const param = stores ? 'store' : 'product';
   const labels = stores ? report.labels.cities : report.labels.categories;
   const options = stores ? report.cities : report.categories;
   const describe = (id: number) => (stores ? cityName(id, labels) : categoryName(id, labels));
@@ -1634,7 +1628,6 @@ export function Explorer({
   const loss = sum('lost_demand');
   const demand = sum('demand');
   const risk = items.reduce((n, r) => n + r.mean_risk * r.pairs, 0);
-  const top = [...items].sort((a, b) => b.mean_risk - a.mean_risk).slice(0, 5);
   const rows = items
     .filter((r) => String(r[idKey]).includes(search))
     .sort((a, b) =>
@@ -1679,124 +1672,27 @@ export function Explorer({
 
   return (
     <>
-      <PageTitle level={2}
-        title={title}
-        action={
-          <Field label={label} className="explorer-select">
-            <select
-              className="field"
-              value={filter ?? ''}
-              onChange={(e) => change(e.target.value === '' ? undefined : Number(e.target.value))}
-            >
-              <option value="">{stores ? 'Все города' : 'Все категории'}</option>
-              {[...new Set([...options, ...(filter === undefined ? [] : [filter])])].map((id) => (
-                <option key={id} value={id}>
-                  {describe(id)}
-                </option>
-              ))}
-            </select>
-          </Field>
-        }
-      >
-        Прогноз на {formatDay(report.target_date)} ·{' '}
-        {filter === undefined ? (stores ? 'Все города' : 'Все категории') : describe(filter)}
-      </PageTitle>
-      <div className="space-y-5" aria-busy={groups.isFetching}>
-        {groups.error ? (
-          <Message title="Прогноз не загрузился">{groups.error.message}</Message>
-        ) : !groups.data || groups.isPlaceholderData ? (
-          <Skeleton className="h-32" />
-        ) : (
-          <Stats
-            items={[
-              [
-                stores ? 'Магазинов' : 'Товаров',
-                number(items.length),
-                'Позиций в прогнозе · ' + number(pairs),
-                stores ? Store : Boxes,
-                'mint',
-              ],
-              [
-                'Предупреждения',
-                number(alerts),
-                'Риск от ' + percent(report.cost.threshold, 1),
-                BellRing,
-                'amber',
-              ],
-              [
-                'Средний риск',
-                pairs ? percent(risk / pairs, 1) : '—',
-                'По всем позициям',
-                ChartNoAxesCombined,
-                'sky',
-              ],
-              [
-                'Потери спроса',
-                number(loss, 2),
-                demand ? percent(loss / demand, 1) + ' прогноза спроса' : 'Нет прогноза спроса',
-                TrendingDown,
-                'rose',
-              ],
-            ]}
-          />
-        )}
-        <div className="analysis-grid">
-          <Panel
-            title={stores ? 'Пустые полки по городам и часам' : 'Дни с дефицитом по категориям'}
-            note={
-              stores
-                ? 'Доля пустых полок по часам от поставки в 06:00. Нажмите на ячейку, чтобы выбрать город.'
-                : 'Вся история с 06:00 до 22:00. Нажмите на полосу, чтобы выбрать категорию.'
-            }
-            action={<span className="pill purple">История</span>}
-          >
-            {eda.error ? (
-              <Message title="История не загрузилась">{eda.error.message}</Message>
-            ) : !eda.data ? (
-              <Skeleton className="h-64" />
-            ) : stores ? (
-              <div className="heat-scroll">
-                <CityHeatmap eda={eda.data} labels={labels} selected={filter} onSelect={change} />
-              </div>
-            ) : (
-              <CategoryBars eda={eda.data} labels={labels} selected={filter} onSelect={change} />
-            )}
-          </Panel>
-          <Panel
-            title="Топ-5 по риску"
-            note={stores ? 'Средний риск по товарам' : 'Средний риск по магазинам'}
-            action={<span className="pill mint">Прогноз</span>}
-          >
-            {groups.error ? (
-              <p>Прогноз недоступен</p>
-            ) : !groups.data || groups.isPlaceholderData ? (
-              <Skeleton className="h-64" />
-            ) : top.length === 0 ? (
-              <p>Нет позиций в выборке</p>
-            ) : (
-              <ol className="leaders num">
-                {top.map((r, i) => (
-                  <li key={r[idKey]}>
-                    <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (stores ? 'city' : 'category') + '=' + filter) + '#positions'}>
-                      <span>{i + 1}</span>
-                      <div>
-                        <b>
-                          {name} {r[idKey]}
-                        </b>
-                        <small>{detail(r)}</small>
-                      </div>
-                      <strong>{percent(r.mean_risk, 1)}</strong>
-                    </Link>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </Panel>
-        </div>
+      <Panel title={title} note={'Факт и прогноз на ' + formatDay(report.target_date)}
+        action={<Field label={label} className="explorer-select">
+          <select className="field" value={filter ?? ''} onChange={e=>change(e.target.value===''?undefined:Number(e.target.value))}>
+            <option value="">{stores?'Все города':'Все категории'}</option>
+            {[...new Set([...options,...(filter===undefined?[]:[filter])])].map(id=><option key={id} value={id}>{describe(id)}</option>)}
+          </select>
+        </Field>}>
+        {groups.error ? <Message title="Прогноз не загрузился">{groups.error.message}</Message>
+          : !groups.data || groups.isPlaceholderData ? <Skeleton className="h-24"/>
+          : <dl className="aw-inline-metrics num">
+            <div><dt>{stores?'Магазинов':'Товаров'}</dt><dd>{number(items.length)}</dd><small>{number(pairs)} позиций</small></div>
+            <div><dt>Предупреждения</dt><dd>{number(alerts)}</dd><small>от {percent(report.cost.threshold,1)}</small></div>
+            <div><dt>Средний риск</dt><dd>{pairs?percent(risk/pairs,1):'—'}</dd><small>По всем позициям</small></div>
+            <div><dt>Ожидаемые потери</dt><dd>{number(loss,2)}</dd><small>{demand?percent(loss/demand,1)+' спроса':'Нет прогноза спроса'}</small></div>
+          </dl>}
+      </Panel>
+      <div className="space-y-3" aria-busy={groups.isFetching}>
         {groups.data && !groups.error && (
           <Panel
             title={stores ? 'Прогноз по магазинам' : 'Прогноз по товарам'}
-            note={'Факт и прогноз за ' + formatDay(report.target_date) + '. Нажмите на название для детализации.'}
+            note={'Сортируйте по нужной метрике. Нажмите на название для детализации.'}
             action={
               <div className="rank-tools">
                 <label>
@@ -1947,41 +1843,14 @@ export function RankList({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\ShelfDay.tsx
-### SIZE: 5367 B   MODIFIED: 2026-12-21 17:38:59
+### SIZE: 4178 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useId, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { formatFull, number, plural, slotTime } from '../../lib/format';
-import { Button, PageTitle, Panel } from '../ui';
-
-export function ForecastTitle({ report, slot }: { report: Report; slot: number }) {
-  const count = report.day_curve[slot].pairs;
-  return (
-    <PageTitle level={2}
-      title={
-        <>
-          К {slotTime(slot)}
-          {slot >= 18 && ' следующего дня'}{' '}
-          {plural(count, 'может закончиться', 'могут закончиться', 'могут закончиться')}{' '}
-          <span className="text-leaf num">{number(count)}</span>{' '}
-          {plural(count, 'позиция', 'позиции', 'позиций')}
-        </>
-      }
-      action={
-        <span className="date-label">
-          <CalendarDays size={16} aria-hidden />
-          {formatFull(report.target_date)}
-        </span>
-      }
-    >
-      Прогноз от поставки в 06:00 · {number(report.summary.stores)}{' '}
-      {plural(report.summary.stores, 'магазин', 'магазина', 'магазинов')} · {number(report.summary.products)}{' '}
-      {plural(report.summary.products, 'товар', 'товара', 'товаров')}
-    </PageTitle>
-  );
-}
+import { number, slotTime } from '../../lib/format';
+import { Button, Panel } from '../ui';
 
 /** Накопленное математическое ожидание из day_curve, до выбранного часа включительно. */
 export function ShelfDay({
@@ -2010,7 +1879,7 @@ export function ShelfDay({
     <Panel
       className="shelf"
       title="Дефицит по часам"
-      note="Сколько позиций может закончиться с момента поставки"
+      note="Накопленный прогноз от 06:00, в позициях"
       action={
         <div className="time-nav num">
           <Button icon disabled={!slot} aria-label="На час раньше" onClick={() => onChange(slot - 1)}>
@@ -2094,6 +1963,56 @@ export function ShelfDay({
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: src\features\analytics\AnalyticsHistory.tsx
+### SIZE: 2834 B   MODIFIED: 2026-12-21 18:16:15
+════════════════════════════════════════════════════════════════════════
+
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useEda } from '../../api/client';
+import { useReportData } from '../../app/ReportContext';
+import { Message, Panel, Skeleton, Button } from '../../components/ui';
+import { HourCurve, MonthlyChart } from '../monitoring/DatasetCharts';
+import { CityHeatmap } from '../stores/CityHeatmap';
+import { CategoryBars } from '../products/CategoryBars';
+import { formatFull } from '../../lib/format';
+
+const views = [
+  ['hours', 'По часам', 'Средняя доля пустых полок в течение суток от 06:00.'],
+  ['months', 'По месяцам', 'Доля дневных наблюдений с дефицитом в часы торговли.'],
+  ['cities', 'По городам', 'Доля пустых полок по городу и часу. Нажмите на ячейку, чтобы перейти к магазинам города.'],
+  ['categories', 'По категориям', 'Доля дней с дефицитом в часы торговли. Нажмите на категорию, чтобы перейти к её товарам.'],
+] as const;
+type View = typeof views[number][0];
+
+export function AnalyticsHistory() {
+  const report = useReportData();
+  const eda = useEda(report.run_id);
+  const [view,setView] = useState<View>('months');
+  const navigate = useNavigate();
+  const active = views.find(v=>v[0]===view)!;
+  const data = eda.data;
+  return <Panel className="aw-history" title="Исторические закономерности"
+    note={data ? 'История датасета · '+formatFull(data.spark.date_min)+' — '+formatFull(data.spark.date_max) : 'История датасета'}>
+    <div className="aw-segment" role="group" aria-label="Исторический график">
+      {views.map(([key,label])=><button type="button" key={key} aria-pressed={key===view} onClick={()=>setView(key)}>{label}</button>)}
+    </div>
+    <p className="aw-history-note">{active[2]}</p>
+    {eda.error ? <Message title="История недоступна" action={<Button onClick={()=>eda.refetch()}>Повторить</Button>}>{eda.error.message}</Message>
+      : !data ? <Skeleton className="h-64"/>
+      : <div className="aw-history-plot" key={view}>
+        {view==='hours' && <HourCurve eda={data}/>}
+        {view==='months' && <MonthlyChart eda={data}/>}
+        {view==='cities' && <div className="heat-scroll"><CityHeatmap eda={data} labels={report.labels.cities}
+          onSelect={id=>void navigate('/analytics?city='+id+'#store-analytics')}/></div>}
+        {view==='categories' && <CategoryBars eda={data} labels={report.labels.categories}
+          onSelect={id=>void navigate('/analytics?category='+id+'#product-analytics')}/>}
+      </div>}
+  </Panel>;
+}
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\AnalyticsKpis.tsx
 ### SIZE: 5230 B   MODIFIED: 2026-12-21 17:38:58
 ════════════════════════════════════════════════════════════════════════
@@ -2163,10 +2082,11 @@ export function AnalyticsKpis({data,threshold}:{data:AnalyticsSnapshot;threshold
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\AvailabilityCard.tsx
-### SIZE: 5536 B   MODIFIED: 2026-12-21 17:38:58
+### SIZE: 7111 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { Layers3, X } from 'lucide-react';
+import { Layers3, Search, X, ChevronDown } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, AvailabilityCounts, Report } from '../../api/types';
 import { Panel } from '../../components/ui';
 import { categoryName, formatFull, number, percent, slotTime } from '../../lib/format';
@@ -2195,23 +2115,30 @@ function Donut({counts,forecast}:{counts:AvailabilityCounts;forecast:boolean}) {
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,slot,onSlot,mode,onMode}:{
+export function AvailabilityCard({report,categories,category,onCategory,slot,onSlot,mode,onMode,forecastView}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
   slot:number;onSlot:(n:number)=>void;mode:'fact'|'forecast';onMode:(m:'fact'|'forecast')=>void;
+  forecastView:ReactNode;
 }) {
   const forecast=mode==='forecast';
+  const [expanded,setExpanded]=useState(false);
+  const [search,setSearch]=useState('');
   const values=(c:AvailabilityCategory)=>forecast?(c.forecast[slot]??[0,0,0,0]):c.fact;
   const filtered=category==null?categories:categories.filter(c=>c.category_id===category);
   const counts=sum(filtered.map(values)),n=total(counts);
   const name=category==null?'Вся сеть':categoryName(category,report.labels.categories);
   const endSlot=Math.min(15,report.day_curve.length-1);
   const shownLabels=forecast?['Без предупреждения и дефицита','Остаточный риск','Ожидаемый дефицит','Факт неизвестен']:labels;
-  return <Panel className="av-card" title="Наличие на полках"
+  const ranked=[...categories].sort((a,b)=>values(b)[2]-values(a)[2] || a.category_id-b.category_id);
+  const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
+  const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
+  return <Panel className="av-card aw-availability" title="Наличие на полках"
     note={forecast?'Математическое ожидание к '+slotTime(slot)+(slot>=18?' (+1 день)':'')+' · '+formatFull(report.target_date):'Факт за часы торговли · '+formatFull(report.target_date)}
     action={<div className="av-pills" role="group" aria-label="Режим наличия">
       <button type="button" aria-pressed={!forecast} onClick={()=>onMode('fact')}>Факт</button>
-      <button type="button" aria-pressed={forecast} onClick={()=>{onSlot(endSlot);onMode('forecast');}}>К {slotTime(forecast?slot:endSlot)}</button>
+      <button type="button" aria-pressed={forecast} onClick={()=>{if(!forecast)onSlot(endSlot);onMode('forecast');}}>К {slotTime(forecast?slot:endSlot)}</button>
     </div>}>
+    <div className="aw-visual-grid"><div className="aw-distribution">
     <div className="av-scope"><span>{name}</span>{category!==null&&<button type="button" onClick={()=>onCategory(null)} aria-label="Сбросить категорию"><X size={14}/></button>}</div>
     <div className="av-top">
       <Donut counts={counts} forecast={forecast}/>
@@ -2220,9 +2147,13 @@ export function AvailabilityCard({report,categories,category,onCategory,slot,onS
       </div>)}</div>
     </div>
     <p className="av-definition">{forecast?'Прогноз: ожидаемый дефицит по распределению часа начала; остаточный риск — ожидаемые позиции с предупреждением до конца цикла.':'Дефицит — хотя бы один час без товара. Риск — предупреждение модели среди позиций без фактического дефицита.'}</p>
-    <div className="av-cat-head"><strong>Доступность по категориям</strong><small>Выбрать категорию</small></div>
-    <div className="av-categories">
-      {[...categories].sort((a,b)=>a.category_id-b.category_id).map(c=>{
+    </div>{forecastView}</div>
+    <div className="aw-category-header">
+      <div><h3>Доступность по категориям</h3><span>По числу позиций с дефицитом · выберите категорию для детализации</span></div>
+      <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
+    </div>
+    <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>
+      {visible.map(c=>{
         const v=values(c),sum=total(v);
         return <button type="button" className="av-cat" key={c.category_id} aria-pressed={category===c.category_id} onClick={()=>onCategory(category===c.category_id?null:c.category_id)}>
           <div className="av-cat-name"><span className="av-cat-icon"><Layers3 size={15}/></span><b>{categoryName(c.category_id,report.labels.categories)}</b><strong>{sum?percent(ratio(v[0],sum),1):'—'}</strong></div>
@@ -2231,6 +2162,10 @@ export function AvailabilityCard({report,categories,category,onCategory,slot,onS
         </button>;
       })}
     </div>
+    {!visible.length && <p className="text-sm text-muted py-3">Категории не найдены.</p>}
+    {!search && categories.length>6 && <button className="aw-expand" type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+      {expanded?'Свернуть категории':'Все категории · '+number(categories.length)} <ChevronDown size={16} className={expanded?'rotate-180':''}/>
+    </button>}
   </Panel>;
 }
 
@@ -4601,15 +4536,17 @@ export const modelColor = (key: string, c: ChartColors) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\lib\useQueryState.ts
-### SIZE: 1072 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 1292 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
 import { useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
-/** Фильтры живут в адресе: ссылку на выборку можно отправить коллеге. */
+/** Фильтры и активный раздел аналитики живут в адресе. */
 export function useQueryState() {
-  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
   const getNumber = (key: string): number | undefined => {
     const raw = params.get(key);
     if (raw === null || raw === '') return undefined;
@@ -4617,16 +4554,14 @@ export function useQueryState() {
     return Number.isFinite(value) ? value : undefined;
   };
   const set = useCallback((patch: Record<string, string | number | boolean | undefined>) => {
-    setParams((old) => {
-      const next = new URLSearchParams(old);
-      for (const [key, value] of Object.entries(patch)) {
-        if (value === undefined || value === '' || value === false) next.delete(key);
-        else next.set(key, value === true ? '1' : String(value));
-      }
-      return next;
-    }, { replace: true });
-  }, [setParams]);
-  return { params, getNumber, set, reset: () => setParams({}, { replace: true }) };
+    const next = new URLSearchParams(location.search);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || value === '' || value === false) next.delete(key);
+      else next.set(key, value === true ? '1' : String(value));
+    }
+    void navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
+  }, [location.pathname, location.search, location.hash, navigate]);
+  return { params, getNumber, set, reset: () => void navigate({ pathname: location.pathname, search: '', hash: location.hash }, { replace: true }) };
 }
 
 
@@ -4891,17 +4826,18 @@ export function simulate(report: Report, rows: PredictionRow[], month: Month, q:
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Analytics.tsx
-### SIZE: 6023 B   MODIFIED: 2026-12-21 17:38:59
+### SIZE: 6098 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowUpRight, CalendarDays } from 'lucide-react';
-import { AnalyticsQueryContext, useAnalytics, useEda } from '../api/client';
+import { ArrowUpRight, CalendarDays, LayoutDashboard, ListChecks, Store, Boxes, ChartNoAxesCombined } from 'lucide-react';
+import { AnalyticsQueryContext, useAnalytics } from '../api/client';
 import { ReportContext, useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
-import { Button, Message, PageTitle, Panel, Skeleton, buttonClass } from '../components/ui';
-import { HourCurve, MonthlyChart } from '../features/monitoring/DatasetCharts';
+import { Button, Message, PageTitle, Skeleton, buttonClass } from '../components/ui';
+import { AnalyticsHistory } from '../features/analytics/AnalyticsHistory';
+import '../styles/analytics-workspace.css';
 import { formatFull, number } from '../lib/format';
 import { StoreDrawer, type StoreSelection } from '../features/stores/StoreDrawer';
 import { AnalyticsKpis } from '../features/analytics/AnalyticsKpis';
@@ -4938,42 +4874,53 @@ export default function Analytics() {
   </>;
 }
 
+const sections = [
+  ['next-cycle', 'Состояние сети', LayoutDashboard],
+  ['positions', 'Все позиции', ListChecks],
+  ['store-analytics', 'Магазины', Store],
+  ['product-analytics', 'Товары', Boxes],
+  ['history', 'История', ChartNoAxesCombined],
+] as const;
+
 function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
-  // Локальный отчёт датирован выбранным днём. Исходный отчёт обучения не меняется.
   const report = useReportData();
-  const eda = useEda(report.run_id);
-  const [category,setCategory]=useState<number|null>(null);
+  const [category, setCategory] = useState<number | null>(null);
   const [selectedStore, setSelectedStore] = useState<StoreSelection>();
   const { hash, search } = useLocation();
+  const active = sections.find(([id]) => '#' + id === hash)?.[0] ?? 'next-cycle';
+  // Ссылки из карточек, старые маршруты и история браузера открывают нужный раздел.
   useEffect(() => {
-    if (!hash) return;
-    const id = requestAnimationFrame(()=>document.getElementById(hash.slice(1))?.scrollIntoView?.({block:'start'}));
-    return ()=>cancelAnimationFrame(id);
-  }, [hash, search]);
+    if (!hash || active === 'next-cycle') return;
+    const id = requestAnimationFrame(() => document.getElementById('analytics-workspace')?.scrollIntoView?.({ block: 'start' }));
+    return () => cancelAnimationFrame(id);
+  }, [active, hash]);
   const s = data.summary;
-  return <>
-      <div className="section-links" role="group" aria-label="Разделы аналитики">
-        {[['next-cycle','Состояние сети'],['positions','Все позиции'],['store-analytics','Магазины'],['product-analytics','Товары'],['history','История']].map(([id, label])=><a href={'#'+id} key={id}>{label}</a>)}
+  return <section id="next-cycle" className="space-y-4">
+    <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
+    <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
+    {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
+    <div id="analytics-workspace" className="analytics-workspace">
+      <nav className="aw-nav" aria-label="Разделы аналитики">
+        {sections.map(([id, label, Icon]) => {
+          const params = new URLSearchParams(search);
+          if (id !== 'positions') params.delete('pair');
+          return <Link key={id} to={{ pathname: '/analytics', search: params.toString(), hash: '#' + id }}
+            aria-current={active === id ? 'location' : undefined}>
+            <Icon size={17} aria-hidden/><span>{label}</span>
+          </Link>;
+        })}
+      </nav>
+      <div className="aw-content" key={active}>
+        {active === 'next-cycle' && <Today categories={data.dashboard.categories} category={category}
+          onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>}
+        {active === 'positions' && <section id="positions"><Risks/></section>}
+        {active === 'store-analytics' && <section id="store-analytics"><Stores/></section>}
+        {active === 'product-analytics' && <section id="product-analytics"><Products/></section>}
+        {active === 'history' && <section id="history"><AnalyticsHistory/></section>}
       </div>
-      <section id="next-cycle" className="space-y-4">
-        <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
-        <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
-        {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
-        <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
-        <Today categories={data.dashboard.categories} category={category} onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>
-      </section>
-      <section id="positions" className="space-y-3"><Risks/></section>
-      <section id="store-analytics" className="space-y-3"><Stores/></section>
-      <section id="product-analytics" className="space-y-3"><Products/></section>
-      <section id="history" className="space-y-3">
-        <div className="analysis-heading"><h2>Исторические закономерности</h2><span className="pill purple">История</span></div>
-        {eda.error ? <Message title="История недоступна">{eda.error.message}</Message> : !eda.data ? <Skeleton className="h-60"/> :
-          <div className="grid gap-5 lg:grid-cols-2">
-            <Panel title="Наличие в течение суток" note="Доля пустых полок по часам от поставки в 06:00."><HourCurve eda={eda.data}/></Panel>
-            <Panel title="Дефицит по месяцам" note="Доля дней с дефицитом в часы торговли."><MonthlyChart eda={eda.data}/></Panel>
-          </div>}
-      </section>
-  </>;
+    </div>
+    <StoreDrawer report={report} selected={selectedStore} onClose={() => setSelectedStore(undefined)}/>
+  </section>;
 }
 
 
@@ -5629,10 +5576,10 @@ export default function Overview() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Products.tsx
-### SIZE: 672 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 611 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { useEda, useProducts } from '../api/client';
+import { useProducts } from '../api/client';
 import { useReportData } from '../app/ReportContext';
 import { Explorer } from '../components/middle/Explorer';
 import { useQueryState } from '../lib/useQueryState';
@@ -5641,13 +5588,11 @@ export default function Products() {
   const report = useReportData();
   const { getNumber, set } = useQueryState();
   const filter = getNumber('category');
-  const eda = useEda(report.run_id);
   const groups = useProducts(report.run_id, filter);
   return (
     <Explorer
       kind="products"
       groups={groups}
-      eda={eda}
       filter={filter}
       onSelect={(id) => set({ category: id, page: undefined, product: undefined })}
     />
@@ -5657,18 +5602,17 @@ export default function Products() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Risks.tsx
-### SIZE: 6167 B   MODIFIED: 2026-12-21 01:59:30
+### SIZE: 5380 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { BellRing, ListChecks, PackageCheck, TrendingDown } from 'lucide-react';
 import { usePredictions } from '../api/client';
 import type { PredictionQuery, SortKey } from '../api/types';
 import { useReportData } from '../app/ReportContext';
-import { Button, Message, PageTitle, Panel, Skeleton, Stats } from '../components/ui';
+import { Button, Message, PageTitle, Panel, Skeleton } from '../components/ui';
 import { PairDrawer } from '../features/risks/PairDrawer';
 import { RiskFilters } from '../features/risks/RiskFilters';
 import { RiskTable } from '../features/risks/RiskTable';
-import { formatDay, number, percent, plural } from '../lib/format';
+import { formatDay, number, percent } from '../lib/format';
 import { useQueryState } from '../lib/useQueryState';
 
 const SIZE = 25;
@@ -5710,7 +5654,7 @@ export default function Risks() {
         Поставка {formatDay(report.target_date)} · Откройте позицию, чтобы увидеть причины риска и историю
         продаж.
       </PageTitle>
-      <div className="space-y-5">
+      <div className="space-y-3">
         <Panel>
           <RiskFilters
             report={report}
@@ -5718,50 +5662,13 @@ export default function Risks() {
             onReset={reset}
             onChange={(patch) => set({ ...patch, page: undefined })}
           />
+          {data && !error && <dl className={'aw-inline-metrics aw-queue-metrics num '+(isPlaceholderData?'opacity-60':'')} aria-live="polite" aria-busy={isPlaceholderData}>
+            <div><dt>В выборке</dt><dd>{number(data.total)}</dd><small>из {number(report.summary.pairs)} позиций</small></div>
+            <div><dt>Предупреждения</dt><dd>{number(data.alerts)}</dd><small>от {percent(report.cost.threshold,1)}</small></div>
+            <div><dt>Факт дефицита</dt><dd>{number(data.observed_stockouts)}</dd><small>За {formatDay(report.asof)}</small></div>
+            <div><dt>Потери спроса</dt><dd>{number(data.lost_demand,2)}</dd><small>Норм. ед.</small></div>
+          </dl>}
         </Panel>
-        {data && !error && (
-          <div
-            aria-live="polite"
-            aria-busy={isPlaceholderData}
-            className={isPlaceholderData ? 'opacity-60' : ''}
-          >
-            <Stats
-              items={[
-                [
-                  'В выборке',
-                  number(data.total),
-                  'Всего · ' +
-                    number(report.summary.pairs) +
-                    ' ' +
-                    plural(report.summary.pairs, 'позиция', 'позиции', 'позиций'),
-                  ListChecks,
-                  'sky',
-                ],
-                [
-                  'Предупреждения',
-                  number(data.alerts),
-                  'Риск от ' + percent(report.cost.threshold, 1),
-                  BellRing,
-                  'amber',
-                ],
-                [
-                  'Факт дефицита',
-                  number(data.observed_stockouts),
-                  'За ' + formatDay(report.asof),
-                  PackageCheck,
-                  'mint',
-                ],
-                [
-                  'Потери спроса',
-                  number(data.lost_demand, 2),
-                  'В нормализованных единицах',
-                  TrendingDown,
-                  'rose',
-                ],
-              ]}
-            />
-          </div>
-        )}
         <Panel
           title="Позиции к проверке"
           action={
@@ -5825,10 +5732,10 @@ export default function Risks() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Stores.tsx
-### SIZE: 620 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 565 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
-import { useEda, useStores } from '../api/client';
+import { useStores } from '../api/client';
 import { useReportData } from '../app/ReportContext';
 import { Explorer } from '../components/middle/Explorer';
 import { useQueryState } from '../lib/useQueryState';
@@ -5837,88 +5744,121 @@ export default function Stores() {
   const report = useReportData();
   const { getNumber, set } = useQueryState();
   const filter = getNumber('city');
-  const eda = useEda(report.run_id);
   const groups = useStores(report.run_id, filter);
   return (
-    <Explorer kind="stores" groups={groups} eda={eda} filter={filter} onSelect={(id) => set({ city: id, page: undefined, store: undefined })} />
+    <Explorer kind="stores" groups={groups} filter={filter} onSelect={(id) => set({ city: id, page: undefined, store: undefined })} />
   );
 }
 
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Today.tsx
-### SIZE: 3075 B   MODIFIED: 2026-12-21 17:38:59
+### SIZE: 2249 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
 import { ArrowUpRight } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { usePredictions } from '../api/client';
-import type { AvailabilityCategory, PredictionRow } from '../api/types';
+import type { AvailabilityCategory } from '../api/types';
 import { useReportData } from '../app/ReportContext';
-import { ForecastTitle, ShelfDay } from '../components/middle/ShelfDay';
+import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
-import { Message, Panel, Skeleton, buttonClass } from '../components/ui';
-import { PairDrawer } from '../features/risks/PairDrawer';
-import { RiskTable } from '../features/risks/RiskTable';
-import { slotTime } from '../lib/format';
+import { buttonClass } from '../components/ui';
+import { categoryName, number, slotTime } from '../lib/format';
 
-export default function Today({categories,category,onCategory,topTable}:{categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;topTable:ReactNode}) {
+export default function Today({ categories, category, onCategory, topTable }: {
+  categories: AvailabilityCategory[]; category: number | null;
+  onCategory: (id: number | null) => void; topTable: ReactNode;
+}) {
   const report = useReportData();
-  const { summary: s, day_curve: curve } = report;
-  const [slot, setSlot] = useState(() =>
-    Math.max(
-      0,
-      curve.findIndex((p) => p.pairs >= s.expected_stockouts / 2),
-    ),
-  );
-  const [mode,setMode]=useState<'fact'|'forecast'>('fact');
-  const [open, setOpen] = useState<PredictionRow>();
-  const list = usePredictions(report.run_id, {
-    alerts_only: true,
-    before_slot: slot,
-    sort: 'lost_demand',
-    limit: 8,
-  });
-
-  return (
-    <>
-      <ForecastTitle report={report} slot={slot} />
-      <div className="space-y-5">
-        <div className="analysis-grid analytics-hour-grid">
-          <ShelfDay report={report} slot={slot} onChange={n=>{setSlot(n);setMode('forecast');}} />
-          <AvailabilityCard report={report} categories={categories} category={category} onCategory={onCategory} slot={slot} onSlot={setSlot} mode={mode} onMode={setMode}/>
+  const [slot, setSlot] = useState(() => Math.min(15, report.day_curve.length - 1));
+  const [mode, setMode] = useState<'fact' | 'forecast'>('fact');
+  const selected = categories.find(c => c.category_id === category);
+  const curve = selected ? report.day_curve.map((p, i) => ({ ...p, pairs: selected.forecast[i]?.[2] ?? 0 })) : report.day_curve;
+  const query = new URLSearchParams({ alerts: '1', before_slot: String(slot), sort: 'lost_demand' });
+  if (category !== null) query.set('category', String(category));
+  const scope = selected ? categoryName(selected.category_id, report.labels.categories) : 'Вся сеть';
+  return <div className="aw-network">
+    <AvailabilityCard report={report} categories={categories} category={category} onCategory={onCategory}
+      slot={slot} onSlot={setSlot} mode={mode} onMode={setMode}
+      forecastView={<div className="aw-forecast">
+        <ShelfDay report={{ ...report, day_curve: curve }} slot={slot}
+          onChange={n => { setSlot(n); setMode('forecast'); }}/>
+        <div className="aw-forecast-footer">
+          <div className="num"><strong>{number(curve[slot]?.pairs)}</strong><span>ожидаемо к {slotTime(slot)}{slot >= 18 ? ' (+1 день)' : ''} · {scope}</span></div>
+          <Link to={'/analytics?' + query.toString() + '#positions'} className={buttonClass('quiet')}>
+            Предупреждения к {slotTime(slot)} <ArrowUpRight size={15}/>
+          </Link>
         </div>
-        {topTable}
-        <Panel
-          title={'В первую очередь к ' + slotTime(slot) + (slot >= 18 ? ' (+1 день)' : '')}
-          note="До восьми предупреждений с наибольшими потерями спроса"
-          action={
-            <Link to={'/analytics?alerts=1&before_slot=' + slot + '#positions'} className={buttonClass('primary')}>
-              Все предупреждения <ArrowUpRight size={17} />
-            </Link>
-          }
-        >
-          {list.error ? (
-            <Message title="Список не загрузился">{list.error.message}</Message>
-          ) : !list.data ? (
-            <Skeleton className="h-80" />
-          ) : list.data.rows.length ? (
-            <RiskTable rows={list.data.rows} report={report} onOpen={setOpen} dim={list.isPlaceholderData} />
-          ) : (
-            <Message title="К этому часу предупреждений нет">Выберите более поздний час на графике.</Message>
-          )}
-        </Panel>
-      </div>
-      <PairDrawer
-        report={report}
-        store={open?.store_id}
-        product={open?.product_id}
-        onClose={() => setOpen(undefined)}
-      />
-    </>
-  );
+      </div>}/>
+    {topTable}
+  </div>;
 }
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\styles\analytics-workspace.css
+### SIZE: 6445 B   MODIFIED: 2026-12-21 18:16:15
+════════════════════════════════════════════════════════════════════════
+
+/* Стили только рабочей области аналитики, KPI и другие страницы не меняются. */
+.analytics-workspace{min-width:0;scroll-margin-top:100px}
+.aw-nav{display:flex;flex-wrap:wrap;gap:4px;padding:5px;border:1px solid var(--line);border-radius:14px;background:var(--surface);margin-bottom:16px}
+.aw-nav>a{flex:1 1 130px;display:flex;min-width:0;align-items:center;justify-content:center;gap:8px;padding:11px 9px;border-radius:9px;color:var(--muted);font-size:13px;font-weight:600;white-space:nowrap;transition:background .15s,color .15s}
+.aw-nav>a:hover{background:var(--sunken);color:var(--ink)}
+.aw-nav>a[aria-current=location]{background:var(--leaf-soft);color:var(--leaf)}
+.aw-nav svg{flex:none}
+.aw-content,.aw-content>section,.aw-network{min-width:0}
+.aw-network{display:grid;gap:16px}
+.aw-availability{min-width:0}
+.aw-visual-grid{display:grid;grid-template-columns:minmax(0, .85fr) minmax(0,1.15fr);align-items:stretch;gap:24px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.aw-distribution{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:0 12px 0 0}
+.aw-distribution .av-top{grid-template-columns:minmax(130px,.85fr) minmax(0,1.15fr);gap:18px}
+.aw-distribution .av-donut{width:min(100%,190px)}
+.aw-distribution .av-legend{gap:12px}
+.aw-distribution .av-definition{border:0;padding:12px 0 0;margin:0;font-size:12px}
+.aw-distribution .av-scope{font-weight:550;margin-bottom:8px}
+.aw-forecast{min-width:0;display:flex;flex-direction:column;justify-content:space-between;border-left:1px solid var(--line);padding-left:24px}
+.aw-forecast .shelf.panel{border:none;background:none;box-shadow:none;padding:0;border-radius:0;min-width:0}
+.aw-forecast .shelf .panel-title{font-size:17px}
+.aw-forecast .shelf .plot{height:156px;min-height:0;margin-top:24px;margin-bottom:32px}
+.aw-forecast .shelf-range{margin-bottom:4px}
+.aw-forecast-footer{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.aw-forecast-footer>div{display:flex;min-width:0;flex-direction:column;gap:2px}
+.aw-forecast-footer strong{font-size:25px;line-height:1;font-weight:700;letter-spacing:-.03em;color:var(--leaf)}
+.aw-forecast-footer span{font-size:11px;line-height:1.35;color:var(--muted)}
+.aw-forecast-footer a{flex:none;padding-inline:12px;font-size:12px}
+.aw-category-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:16px 0 12px}
+.aw-category-header h3{font-family:inherit;font-size:15px;line-height:1.3;font-weight:650}
+.aw-category-header>div>span{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.aw-cat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.aw-cat-grid .av-cat{min-width:0;padding:11px 12px}
+.aw-cat-grid .av-cat-meta{font-size:11px}
+.aw-cat-grid .av-cat-name{font-size:13px}
+.aw-cat-expanded{max-height:350px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:2px}
+.aw-expand{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:10px;border:1px solid var(--line);border-radius:9px;min-height:35px;font-size:12px;font-weight:600;color:var(--leaf);background:var(--surface)}
+.aw-expand:hover{background:var(--sunken)}
+.aw-inline-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border:1px solid var(--line);border-radius:12px;background:var(--sunken);padding:12px 0}
+.aw-inline-metrics>div{display:grid;gap:3px;padding:0 16px;min-width:0;border-right:1px solid var(--line)}
+.aw-inline-metrics>div:last-child{border:0}
+.aw-inline-metrics dt,.aw-inline-metrics small{font-size:12px;color:var(--muted);overflow-wrap:anywhere;line-height:1.35}
+.aw-inline-metrics dd{font-size:22px;font-weight:650;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}
+.aw-queue-metrics{margin-top:18px}
+.aw-content>#positions>.page-title{margin-bottom:14px}
+.aw-content #positions .page-title h2{font-size:23px}
+.aw-segment{display:flex;flex-wrap:wrap;gap:4px;padding:4px;border:1px solid var(--line);border-radius:10px;background:var(--sunken)}
+.aw-segment button{flex:1 1 120px;padding:9px;border-radius:7px;font-size:13px;font-weight:600;color:var(--muted)}
+.aw-segment button:hover{color:var(--ink);background:var(--surface)}
+.aw-segment button[aria-pressed=true]{color:var(--leaf);background:var(--surface);box-shadow:0 1px 4px #0000000c}
+.aw-history-note{font-size:12px;color:var(--muted);padding:13px 0}
+.aw-history-plot{min-width:0}
+.aw-history-plot .category-list{max-height:520px;overflow:auto;scrollbar-width:thin;padding:3px}
+.aw-history-plot .heat-scroll{max-height:600px;overflow:auto}
+@media(min-width:1200px){.aw-visual-grid{gap:30px}.aw-forecast{padding-left:30px}}
+@media(max-width:1050px){.aw-visual-grid{grid-template-columns:1fr;gap:18px}.aw-distribution{padding:0}.aw-distribution .av-top{max-width:680px;margin:0 auto;width:100%}.aw-forecast{border-left:0;border-top:1px solid var(--line);padding:18px 0 0}.aw-forecast .shelf .plot{height:170px}.aw-cat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.analytics-workspace{scroll-margin-top:136px}.aw-nav{gap:3px;margin-bottom:12px}.aw-nav>a{flex:1 1 90px;padding:9px 5px;flex-direction:column;gap:5px;font-size:11px}.aw-nav svg{width:16px;height:16px}.aw-network{gap:12px}.aw-category-header .store-search{width:100%;flex:auto}.aw-category-header .store-search input{width:100%}.aw-cat-grid{grid-template-columns:1fr}.aw-cat-expanded{max-height:330px}.aw-inline-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 0;padding:10px 0}.aw-inline-metrics>div{padding:0 10px}.aw-inline-metrics>div:nth-child(2){border:0}.aw-inline-metrics>div:nth-child(n+3){border-top:1px solid var(--line);padding-top:10px}.aw-inline-metrics dd{font-size:20px}.aw-forecast-footer{flex-wrap:wrap}.aw-forecast-footer a{width:100%}}
+@media(max-width:420px){.aw-distribution .av-top{grid-template-columns:1fr;gap:8px}.aw-distribution .av-donut{width:142px}.aw-distribution .av-legend-row{grid-template-columns:8px minmax(0,1fr) auto auto}.aw-distribution .av-legend-row small{grid-column:auto}.aw-forecast .shelf .plot{height:148px;margin-left:43px}.aw-nav>a{flex-basis:82px}.aw-history-plot .heat-scroll{overflow-x:auto}.aw-history-plot .heat-scroll>div{min-width:540px}}
+@media(prefers-reduced-motion:reduce){.aw-nav>a{transition:none}}
 
 
 ════════════════════════════════════════════════════════════════════════
@@ -7889,7 +7829,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\app.test.tsx
-### SIZE: 26245 B   MODIFIED: 2026-12-21 17:38:59
+### SIZE: 28610 B   MODIFIED: 2026-12-21 18:16:16
 ════════════════════════════════════════════════════════════════════════
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -7932,12 +7872,15 @@ beforeEach(() => {
   );
 });
 
-it('ползунок времени меняет заголовок и список', async () => {
+it('ползунок времени связывает график и фильтр предупреждений', async () => {
+  const user = userEvent.setup();
   open('/analytics');
   const slider = await screen.findByRole('slider', { name: 'Время' });
-  fireEvent.change(slider, { target: { value: '15' } });
-  expect(await screen.findByRole('heading', { level: 2, name: /К 21:00/ })).toBeInTheDocument();
-  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=15'))).toBe(true));
+  fireEvent.change(slider, { target: { value: '14' } });
+  expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('20:00'));
+  await user.click(screen.getByRole('link',{name:'Предупреждения к 20:00'}));
+  expect(await screen.findByLabelText('Начало дефицита')).toHaveValue('14');
+  await waitFor(() => expect(requests.some((u) => u.includes('before_slot=14'))).toBe(true));
 });
 
 it('очередь: фильтр, обратная сортировка и карточка', async () => {
@@ -8055,9 +7998,11 @@ it('очередь принимает нулевой час из обзора и
 
 it('меняет фильтр по категории с графика и открывает товар из рейтинга', async () => {
   const user = userEvent.setup();
-  open('/products');
+  open('/analytics#history');
+  await user.click(await screen.findByRole('button',{name:'По категориям'}));
   const bars = within(await screen.findByRole('group', { name: 'Дефицит по категориям' }));
   await user.click(bars.getByRole('button', { name: /Категория 0/ }));
+  await screen.findByRole('heading',{name:'Товары'});
   const products = within(document.getElementById('product-analytics')!);
   expect(products.getByLabelText('Категория')).toHaveValue('0');
   const rank = within(await screen.findByRole('table', { name: 'Рейтинг · Товар' }));
@@ -8091,6 +8036,7 @@ it('фактический дефицит фильтруется отдельн�
   const user = userEvent.setup();
   open('/analytics');
   await screen.findByRole('heading', {name:'Аналитика', level:1});
+  await user.click(await screen.findByRole('link',{name:'Все позиции'}));
   const filter = await screen.findByLabelText('Только фактический дефицит');
   await user.click(filter);
   expect(filter).toBeChecked();
@@ -8231,6 +8177,7 @@ it('KPI, таблицы и подписи используют фактичес�
       number(actual.summary.alerts), percent(actual.summary.lost_demand / actual.summary.demand, 1)
     ]);
     await screen.findByRole('table',{name:'Топ-10 магазинов по длительности дефицита'});
+    await user.click(screen.getByRole('link',{name:'Товары'}));
     await waitFor(()=>expect(requests.some(r=>r.includes('/products?') && r.includes('horizon='+horizon))).toBe(true));
     return values;
   };
@@ -8299,6 +8246,27 @@ it('наличие, фильтр категорий и поиск магазин
   expect(within(top).getByRole('button',{name:'CSV'})).toBeDisabled();
   await user.click(within(top).getByRole('button',{name:'Очистить поиск'}));
   expect(within(top).getByRole('table')).toBeVisible();
+});
+
+it('аналитика показывает только выбранный рабочий раздел и один исторический график', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const nav=within(await screen.findByRole('navigation',{name:'Разделы аналитики'}));
+  expect(nav.getByRole('link',{name:'Состояние сети'})).toHaveAttribute('aria-current','location');
+  expect(screen.queryByRole('heading',{name:'Прогноз по магазинам'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:'Исторические закономерности'})).not.toBeInTheDocument();
+  await user.click(nav.getByRole('link',{name:'История'}));
+  expect(await screen.findByRole('img',{name:'Доля дней с дефицитом по месяцам'})).toBeInTheDocument();
+  expect(screen.queryByRole('region',{name:'Наличие на полках'})).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'По часам'}));
+  expect(screen.getByRole('img',{name:'Доля пустых полок по часам от поставки'})).toBeInTheDocument();
+  expect(screen.queryByRole('img',{name:'Доля дней с дефицитом по месяцам'})).not.toBeInTheDocument();
+  await user.click(nav.getByRole('link',{name:'Магазины'}));
+  expect(await screen.findByRole('table',{name:'Рейтинг · Магазин'})).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Город'),'1');
+  expect(nav.getByRole('link',{name:'Магазины'})).toHaveAttribute('aria-current','location');
+  expect(screen.getByLabelText('Город')).toHaveValue('1');
+  expect(document.querySelectorAll('.analytics-kpis .ak-card')).toHaveLength(5);
 });
 
 

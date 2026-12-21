@@ -122,16 +122,18 @@ def analytics_dashboard(report: dict, horizon: int, threshold: float | None, row
         cat = cats.setdefault(category, {"category_id": category, "fact": [0, 0, 0, 0],
                                          "forecast": [[0.0, 0.0, 0.0, 0.0] for _ in range(slots)]})
         value = row["oos_today"]
-        # Взаимоисключающие группы: дефицит за день, предупреждение без
-        # зафиксированного дефицита, без обоих событий, неизвестный факт.
-        fact_ix = 3 if value is None else 2 if value > 0 else 1 if row["alert"] else 0
+        # Порог предупреждения оптимизирует цену ошибок, а не определяет
+        # отсутствие товара. Для витрины риск = вероятность >= 50%.
+        # Фактический дефицит имеет приоритет; неизвестный факт не считаем наличием.
+        high_risk = row["probability"] >= 0.5
+        fact_ix = 3 if value is None else 2 if value > 0 else 1 if high_risk else 0
         cat["fact"][fact_ix] += 1
         cumul = 0.0
         for i, v in enumerate(row["onset_dist"]):
             cumul += v
             out = row["probability"] * min(1.0, max(0.0, cumul))
             cat["forecast"][i][2] += out
-            cat["forecast"][i][1 if row["alert"] else 0] += 1 - out
+            cat["forecast"][i][1 if high_risk else 0] += 1 - out
         for cat_id in (None, category):
             key = row["store_id"], cat_id
             store = stores.setdefault(key, {"store_id": row["store_id"], "city_id": row["city_id"],
