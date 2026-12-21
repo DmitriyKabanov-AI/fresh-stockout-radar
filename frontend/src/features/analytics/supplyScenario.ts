@@ -1,11 +1,24 @@
 import type { AvailabilityCategory, AvailabilityCounts } from '../../api/types';
 
+export const CYCLE_SLOTS = 24;
+export const SUPPLY_SLOTS = [0,6,12,18] as const;
+
+/** Продолжение до 05:00: после последнего ML-часа сохраняем базовый срез.
+ * Ночные новые дефициты не прогнозируем, только применяем условные пополнения. */
+export function extendForecastCycle(categories: AvailabilityCategory[]): AvailabilityCategory[] {
+  return categories.map(c=>{
+    const last=c.forecast[c.forecast.length-1];
+    if(!last || c.forecast.length>=CYCLE_SLOTS)return c;
+    return {...c,forecast:[...c.forecast,...Array.from({length:CYCLE_SLOTS-c.forecast.length},()=>[...last] as AvailabilityCounts)]};
+  });
+}
+
 export type Supply = { slot: number; qty: number; enabled: boolean };
 
 /**
  * What-if: дополнительное пополнение покрывает до qty ожидаемых позиций
  * начиная с выбранного часа. Неиспользованная ёмкость остаётся резервом
- * до конца торгового дня и предотвращает последующий дефицит.
+ * до конца цикла 06:00–05:00 и предотвращает последующий дефицит.
  * Восстановленные позиции остаются в наличии до конца цикла.
  * Это условный сценарий, не прогноз физических остатков или маршрутов.
  * Ёмкость распределяется пропорционально прогнозируемому дефициту сети.

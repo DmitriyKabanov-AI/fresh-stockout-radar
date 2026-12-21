@@ -4,7 +4,7 @@ import { useReportData } from '../app/ReportContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyScenario, scenarioCurve, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyScenario, scenarioCurve, extendForecastCycle, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
 import { categoryName } from '../lib/format';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
@@ -13,32 +13,33 @@ export default function Today({ categories, recovery, category, onCategory, topT
 }) {
   const report = useReportData();
   const [chosenSlot, setSlot] = useState(() => Math.min(15, report.day_curve.length - 1));
-  const slot = Math.max(0, Math.min(chosenSlot, report.day_curve.length - 1));
-  const length=report.day_curve.length;
+  const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
+  const length=CYCLE_SLOTS;
+  const modelSlots=report.day_curve.length;
   const validProfile=recovery?.run_id===report.run_id?recovery:null;
   const profile=category==null?validProfile?.network:validProfile?.categories.find(c=>c.id===category);
   const scope=category==null?'Вся сеть':categoryName(category,report.labels.categories);
   const scopeKey=String(category??'network');
   const [settings,setSettings]=useState<Record<string,Supply[]>>({});
-  // Только реально наблюдавшиеся переходы. Четыре наиболее частых часа,
-  // показанные в хронологическом порядке; если их меньше — без заполнителей.
-  const typical=(profile?.hours??[]).filter(h=>h.restored>0&&h.slot<length)
-    .sort((a,b)=>b.mean_restored-a.mean_restored||a.slot-b.slot).slice(0,4).sort((a,b)=>a.slot-b.slot);
-  const pick=(data:AvailabilityCategory[])=>category==null?data:data.filter(c=>c.category_id===category);
-  const scoped=pick(categories);
+  // Четыре фиксированных сценарных окна; историческая статистика
+  // берётся именно для соответствующего часа, а не для соседних часов.
+  const typical=SUPPLY_SLOTS.map(slot=>profile?.hours.find(h=>h.slot===slot));
+  const all=extendForecastCycle(categories);
+  const scoped=category==null?all:all.filter(c=>c.category_id===category);
   const maxPairs=Math.round(scoped.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
-  const supplies=typical.map(h=>{
-    const saved=settings[scopeKey]?.find(s=>s.slot===h.slot);
-    return {slot:h.slot,qty:Math.min(maxPairs,saved?.qty??Math.round(h.mean_restored)),enabled:saved?.enabled??false};
+  const supplies=SUPPLY_SLOTS.map((slot,i)=>{
+    const saved=settings[scopeKey]?.find(s=>s.slot===slot);
+    const h=typical[i];
+    return {slot,qty:Math.min(maxPairs,saved?.qty??(h&&h.observed>0?Math.round(h.mean_restored):0)),enabled:saved?.enabled??false};
   });
   const changed=applySupplyScenario(scoped,supplies);
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
-  const adjusted=categories.map(c=>changedByCategory.get(c.category_id)??c);
+  const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
   const baseline=scenarioCurve(scoped,length), scenario=scenarioCurve(changed,length);
   return <div className="aw-network">
-    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot}
+    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
       scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={Math.max(0,(baseline[slot]??0)-(scenario[slot]??0))} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={Math.max(0,Math.round(baseline[slot]??0)-Math.round(scenario[slot]??0))} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} supplies={supplies} scope={scope}/>
       </div>}/>

@@ -13,7 +13,7 @@ def test_recovery_profile_uses_only_historical_cohort_and_adjacent_status():
         return {"dt": date.fromisoformat(day), "store_id": store,
                 "product_id": product, "observed_status": status}
     history = pl.DataFrame([
-        row("2025-06-19", 1, 1, {6: 1, 7: 1}),
+        row("2025-06-19", 1, 1, {6: 1, 7: 1, 23: 1}),
         row("2025-06-20", 1, 1, {7: 1}),
         row("2025-06-20", 2, 1, {7: 1, 8: None}),
         row("2025-06-21", 1, 1, {7: 1}),
@@ -30,6 +30,29 @@ def test_recovery_profile_uses_only_historical_cohort_and_adjacent_status():
     hour = next(h for h in net["hours"] if h["hour"] == 8)
     assert hour["restored"] == 2 and hour["previous_deficit"] == 2
     assert hour["mean_restored"] == 1 and hour["probability"] == 1
+    midnight = next(h for h in net["hours"] if h["slot"] == 18)
+    assert midnight["hour"] == 0 and midnight["observed"] == 1
+    assert midnight["restored"] == 1 and midnight["previous_deficit"] == 1
+    assert midnight["mean_restored"] == 0.5 and midnight["probability"] == 1
     assert net["complete_episodes"] == 2 and net["mean_wait_hours"] == 1.5
     assert [c["id"] for c in profile["categories"]] == [3, 4]
     assert [s["id"] for s in profile["stores"]] == [1, 2]
+
+def test_midnight_uses_previous_calendar_day_without_gap_or_test_leak():
+    report={"run_id":"test","holdout":{"origin":"2025-06-20"}}
+    def row(day, product, first, last):
+        return {"dt":date.fromisoformat(day),"store_id":1,"product_id":product,
+                "observed_status":[first]+[0]*22+[last]}
+    history=pl.DataFrame([
+        row("2025-06-17",1,0,1), row("2025-06-18",1,0,1),
+        row("2025-06-20",1,0,1), row("2025-06-21",1,0,1),
+        row("2025-06-19",2,0,1), row("2025-06-20",2,1,1),
+    ]).lazy()
+    cohort=pl.DataFrame({"store_id":[1,1],"product_id":[1,2],"first_category_id":[1,1]})
+    profile=recovery_profile(report,history,cohort,lookback=3)
+    midnight=next(h for h in profile["network"]["hours"] if h["slot"]==18)
+    # 17→18 и 19→20 для товара 2. Пропущенный 19-й день товара 1
+    # и закрытый 21-й день не должны образовать переходы.
+    assert midnight["observed"]==2
+    assert midnight["previous_deficit"]==2
+    assert midnight["restored"]==1

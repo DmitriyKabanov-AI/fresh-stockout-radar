@@ -611,7 +611,8 @@ RECOVERY_LOOKBACK = 28
 def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOOKBACK) -> dict:
     """Почасовые переходы 1→0 в исторических статусах прогнозируемой когорты.
 
-    Считаем только соседние часы одного календарного дня, включая 05→06.
+    Считаем соседние часы торговли, включая 05→06, и переход 23→00
+    между строго соседними календарными днями одной пары.
     Пропущенные дни и статусы не заполняются. Вероятность условна на
     дефицит в предыдущий час; объём — наблюдавшиеся восстановления в сутки,
     а не количество единиц поставки. Не читаем закрытый месяц.
@@ -619,7 +620,7 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     import polars as pl
     origin = date.fromisoformat(report["holdout"]["origin"])
     start = origin - timedelta(days=lookback - 1)
-    hours = list(range(OPEN_HOUR, CLOSE_HOUR))
+    hours = [*range(OPEN_HOUR, CLOSE_HOUR), 0]
     cohort = cohort.select("store_id", "product_id", "first_category_id").unique()
     if cohort.select("store_id", "product_id").unique().height != cohort.height:
         raise ValueError("Неоднозначная категория в когорте прогноза")
@@ -627,15 +628,20 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     expressions = []
     cols = []
     for h in hours:
-        prev, cur = status(h-1), status(h)
+        prev, cur = (pl.col("_previous_23") if h == 0 else status(h-1)), status(h)
         valid = prev.is_in([0, 1]) & cur.is_in([0, 1])
         prior = valid & (prev == 1)
         recovered = prior & (cur == 0)
         # Только завершённые эпизоды, начало которых явно наблюдалось
         # внутри этих суток. Дефицит, начавшийся до 00:00, цензурирован.
-        last_break = pl.max_horizontal([pl.when((status(j)!=1).fill_null(True)).then(j) for j in range(h)])
-        before_onset = pl.col("observed_status").list.get(last_break, null_on_oob=True)
-        wait = pl.when(recovered & (before_onset==0)).then(h-last_break-1)
+        if h == 0:
+            # Не меняем оценку ожидания в часы торговли и не выдумываем
+            # начало ночного эпизода.
+            wait = pl.when(recovered).then(pl.lit(None, dtype=pl.Int64))
+        else:
+            last_break = pl.max_horizontal([pl.when((status(j)!=1).fill_null(True)).then(j) for j in range(h)])
+            before_onset = pl.col("observed_status").list.get(last_break, null_on_oob=True)
+            wait = pl.when(recovered & (before_onset==0)).then(h-last_break-1)
         for prefix, exp in (("valid", valid), ("prior", prior), ("rec", recovered)):
             col = f"{prefix}_{h}"
             expressions.append(exp.fill_null(False).cast(pl.Int64).sum().alias(col))
@@ -644,9 +650,14 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             col = f"{prefix}_{h}"
             expressions.append(exp.alias(col))
             cols.append(col)
-    daily = (history.filter(pl.col("dt").is_between(start, origin))
-             .select("dt", "store_id", "product_id", "observed_status")
-             .join(cohort.lazy(), on=["store_id", "product_id"], how="inner")
+    rows = (history.filter(pl.col("dt").is_between(start - timedelta(days=1), origin))
+            .select("dt", "store_id", "product_id", "observed_status")
+            .join(cohort.lazy(), on=["store_id", "product_id"], how="inner"))
+    previous = rows.select(
+        (pl.col("dt") + pl.duration(days=1)).alias("dt"), "store_id", "product_id",
+        status(23).alias("_previous_23"))
+    daily = (rows.filter(pl.col("dt").is_between(start, origin))
+             .join(previous, on=["dt", "store_id", "product_id"], how="left")
              .group_by("dt", "store_id", "first_category_id")
              .agg(pl.len().cast(pl.Int64).alias("pair_days"), *expressions)
              .collect(engine="streaming"))
@@ -661,7 +672,7 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
             events = []
             for h in hours:
                 rec, prior = r[f"rec_{h}"], r[f"prior_{h}"]
-                events.append({"slot": h-OPEN_HOUR, "hour": h, "restored": rec,
+                events.append({"slot": (h-OPEN_HOUR) % 24, "hour": h, "restored": rec,
                                "previous_deficit": prior, "observed": r[f"valid_{h}"],
                                "mean_restored": rec/n if n else 0,
                                "probability": rec/prior if prior else None})
@@ -689,9 +700,10 @@ def materialize_recovery(report: dict) -> Path:
     if cohort.height != report["summary"]["pairs"]:
         raise ValueError("Когорта восстановления не совпадает с прогнозом")
     history = pl.scan_parquet(PROCESSED / "features" / "**" / "*.parquet", hive_partitioning=True)
-    # Отсечение месячных разделов до чтения данных.
+    # Один предшествующий день нужен только для перехода 23→00.
+    prev_start = start - timedelta(days=1)
     if "month" in history.collect_schema():
-        history = history.filter(pl.col("month").is_between(start.year*100+start.month, origin.year*100+origin.month))
+        history = history.filter(pl.col("month").is_between(prev_start.year*100+prev_start.month, origin.year*100+origin.month))
     result = recovery_profile(report, history, cohort)
     path = folder / "recovery_profile.json"
     atomic_json(path, result)

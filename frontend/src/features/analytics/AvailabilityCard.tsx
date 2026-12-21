@@ -33,15 +33,15 @@ function Donut({counts,active,slot,onHover,onSelect}:{counts:AvailabilityCounts;
     </svg>
     <div className="av-center" aria-live="polite">
       <b>{n?percent(ratio(counts[active],n),1):'—'}</b>
-      <span>{centerLabels[active]}<br/>к {slotTime(slot)}</span>
+      <span>{centerLabels[active]}<br/>к {slotTime(slot)}{slot>=18&&<sup> +1</sup>}</span>
       <small>{number(counts[active])} поз.</small>
     </div>
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive}:{
+export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive,modelSlots}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
-  forecastView:ReactNode;slot:number;supplyView:ReactNode;scenarioActive:boolean;
+  forecastView:ReactNode;slot:number;modelSlots:number;supplyView:ReactNode;scenarioActive:boolean;
 }) {
   const [expanded,setExpanded]=useState(false);
   const [search,setSearch]=useState('');
@@ -75,7 +75,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
         </button>)}
       </div>
     </div>
-    <p className="av-definition">{scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.</p>
+    <p className="av-definition">{slot>=modelSlots?'Ночной сценарий':scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}{slot>=18?' (+1 день)':''}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&' Ночью базовый срез за последний ML-час сохраняется; новый дефицит не прогнозируется.'}</p>
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">

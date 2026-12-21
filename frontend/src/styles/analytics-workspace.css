@@ -213,3 +213,9 @@
 }
 .aw-forecast .aw-hourly-supply .plot{margin-bottom:59px}
 .aw-hourly-supply .tick{top:calc(100% + 35px)}
+
+/* Суточный цикл. Ночной участок — сценарное продолжение, а не новые ML-данные. */
+.aw-hourly-supply .aw-night-zone{position:absolute;top:0;bottom:0;right:0;background:repeating-linear-gradient(135deg,#83acf90b 0 5px,transparent 5px 10px);border-left:1px dashed #83acf975}
+.aw-night-note{display:flex;align-items:flex-start;gap:6px;color:var(--muted);font-size:11px;line-height:1.45;margin:6px 0 0}
+.aw-night-note i{flex:none;width:12px;height:12px;margin-top:2px;background:repeating-linear-gradient(135deg,#83acf94c 0 2px,transparent 2px 4px);border:1px solid #83acf975;border-radius:2px}
+.aw-hourly-supply .tick sup,.aw-supply-info sup{font-size:9px;color:#83acf9;margin-left:2px}

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { AvailabilityCategory } from '../src/api/types';
-import { applySupplyScenario, scenarioCurve } from '../src/features/analytics/supplyScenario';
+import { applySupplyScenario, scenarioCurve, extendForecastCycle } from '../src/features/analytics/supplyScenario';
 
 it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
   const categories:AvailabilityCategory[]=[
@@ -29,4 +29,14 @@ it('больший ранний объём изменяет последующи
   expect(run(2)).toEqual([1,0,6,8]);
   expect(run(5)).toEqual([1,0,3,5]);
   expect(run(20)).toEqual([1,0,0,0]);
+});
+
+it('ночное продолжение сохраняет последний ML-срез, пополнение в полночь действует только с 00:00',()=>{
+  const row:AvailabilityCategory={category_id:1,fact:[8,0,2,0],forecast:Array.from({length:16},()=>[2,0,8,0])};
+  const rows=extendForecastCycle([row]);
+  expect(rows[0].forecast).toHaveLength(24);
+  expect(rows[0].forecast[23]).toEqual(row.forecast[15]);
+  expect(row.forecast).toHaveLength(16);
+  const curve=scenarioCurve(applySupplyScenario(rows,[{slot:18,qty:3,enabled:true}]),24);
+  expect(curve.slice(15)).toEqual([8,8,8,5,5,5,5,5,5]);
 });
