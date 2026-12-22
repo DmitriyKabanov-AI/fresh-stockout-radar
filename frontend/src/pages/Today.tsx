@@ -6,7 +6,7 @@ import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyPeriod, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
 import { categoryName } from '../lib/format';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
@@ -56,6 +56,13 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const selectedDay = calculated?.[horizon-1] ??
     applySupplyPeriod([scoped],horizon===1 ? supplies : [])[0];
   const waitingForPeriod = horizon>1 && !calculated && supplies.some(s=>s.enabled&&s.qty>0);
+  const demandProfile = validProfile?.category_demand;
+  const demand = demandProfile?.origin===report.holdout?.origin ? demandProfile : undefined;
+  const impact = period && calculated
+    ? scenarioImpact(period,calculated.map(d=>d.categories),demand)
+    : undefined;
+  const localImpact = impact?.[horizon-1] ?? (horizon===1
+    ? scenarioImpact([{targetDate:report.target_date,rows:scoped}],[selectedDay.categories],demand)[0] : undefined);
   const changed=selectedDay.categories;
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
   const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
@@ -68,14 +75,15 @@ export default function Today({ categories, recovery, category, onCategory, topT
     horizon:day.horizon, targetDate:day.targetDate,
     baseline:scenarioCurve(day.rows,length,0),
     scenario:scenarioCurve(calculated![i].categories,length,0),
+    impact:impact?.[i],
   }));
   return <div className="aw-network">
-    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
-      scenarioActive={!waitingForPeriod && supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
+    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
+      supplyView={<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
         scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
-          month={month} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
+          month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}
   </div>;

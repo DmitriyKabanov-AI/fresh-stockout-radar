@@ -34,7 +34,7 @@ def test_recovery_profile_uses_only_historical_cohort_and_adjacent_status():
     assert midnight["hour"] == 0 and midnight["observed"] == 1
     assert midnight["restored"] == 1 and midnight["previous_deficit"] == 1
     assert midnight["mean_restored"] == 0.5 and midnight["probability"] == 1
-    assert net["complete_episodes"] == 2 and net["mean_wait_hours"] == 1.5
+    assert net["complete_episodes"] == 3 and net["mean_wait_hours"] == 4/3
     assert [c["id"] for c in profile["categories"]] == [3, 4]
     assert [s["id"] for s in profile["stores"]] == [1, 2]
 
@@ -115,3 +115,25 @@ def test_recovery_partitioned_parquet_matches_in_memory(tmp_path):
     assert actual["network"]["pair_days"] == 8
     night = {h["hour"]: h for h in actual["network"]["night_onset"]}
     assert night[0]["onsets"] == 1
+
+
+def test_category_demand_learns_available_sales_and_ignores_holdout():
+    from scripts.model import category_demand_profile
+    from datetime import timedelta
+    report = {"holdout": {"origin": "2025-05-21"}}
+    origin = date(2025,5,21)
+    cohort = pl.DataFrame({"store_id":[1,1], "product_id":[1,2], "first_category_id":[1,2]})
+    rows = []
+    for day in range(-14,2):
+        for product in (1,2):
+            rows.append({"dt":origin+timedelta(days=day), "store_id":1, "product_id":product,
+                         "observed_status":[0]*24 if product==1 else [1]*24,
+                         "observed_sales":[float(10000 if day>0 else (h%3)*.1) if product==1 else 0. for h in range(24)]})
+    history = pl.DataFrame(rows)
+    p = category_demand_profile(report,history.lazy(),cohort)
+    assert p["observations"] == 15*24
+    assert p["method"] == "CatBoostRegressor"
+    assert p["validation_mae"] is not None
+    assert p["categories"][1]["observations"] == 0
+    assert all(0 <= v < 1 for c in p["categories"] for day in c["rates"] for v in day)
+    assert sum(p["categories"][1]["rates"][0]) > 0

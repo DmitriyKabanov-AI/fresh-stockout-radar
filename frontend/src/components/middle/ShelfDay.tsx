@@ -1,11 +1,11 @@
 import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { CYCLE_SLOTS, type Supply, type NightCoverage } from '../../features/analytics/supplyScenario';
+import { CYCLE_SLOTS, type Supply, type NightCoverage, type ImpactDay } from '../../features/analytics/supplyScenario';
 import { formatDay, formatFull, number, percent, slotTime } from '../../lib/format';
 import { Button, Message, Skeleton } from '../ui';
 
-type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[] };
+type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; impact?: ImpactDay };
 type Series = 'baseline' | 'scenario';
 type Layers = Record<Series | 'ribbon' | 'events', boolean>;
 const last = CYCLE_SLOTS - 1;
@@ -160,10 +160,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
 }
 
 export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
-  month, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
+  month, impact, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
   baseline: number[]; scenario: number[]; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
-  month?:MonthDay[]; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
+  month?:MonthDay[]; impact?:ImpactDay; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
   const title = useId();
@@ -177,7 +177,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   const date = whole ? requestedDate : report.target_date;
   const sliderMax = whole ? maxDays*CYCLE_SLOTS-1 : last;
   const sliderValue = whole ? (day-1)*CYCLE_SLOTS+slot : slot;
-  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario};
+  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact};
   const first = clamp(start, Math.max(0,day-zoom), Math.min(day-1,Math.max(0,maxDays-zoom)));
   const days = whole ? (month??[]).filter(d => d.horizon>first && d.horizon<=first+zoom)
     : [{horizon, targetDate:report.target_date, baseline, scenario}];
@@ -249,6 +249,17 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
       <button type="button" className="sh-adjusted" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}>
         <span><i/>С поставками</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
       </button>
+    </div>
+    <div className="sh-loss" aria-label="Ожидаемые потери продаж" aria-live={playing?'off':'polite'}>
+      <div className="sh-loss-heading" title="Ожидаемый спрос по категории при наличии × число отсутствующих позиций. В нормализованных единицах датасета.">
+        <span>Потери продаж</span><small>{whole?'С начала периода':'С начала суток'} · норм. ед.</small>
+      </div>
+      {selected?.impact && (whole?selected.impact.periodBaselineLoss[slot]:selected.impact.baselineLoss[slot])!=null && !waitingForPeriod
+        ? <div className="sh-loss-values">
+          <div className="sh-base"><span>Без поставок</span><b>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</b></div>
+          <div className="sh-adjusted"><span>С поставками</span><b>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</b></div>
+        </div>
+        : <small className="sh-loss-missing">{!selected?.impact || waitingForPeriod ? 'Ожидание расчёта периода' : 'Модель спроса недоступна · обновите recovery'}</small>}
     </div>
     <div className="sh-toolbar">
       <span>Позиций в наличии</span>

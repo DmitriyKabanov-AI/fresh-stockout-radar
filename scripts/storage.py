@@ -614,6 +614,37 @@ if __name__ == "__main__":
 RECOVERY_LOOKBACK = 28
 
 
+def _recovery_episodes(rows, start, origin):
+    """Завершённые эпизоды 0→1…1→0, в том числе через полночь.
+    Пропуски и неизвестное начало цензурируют эпизод.
+    """
+    from collections import defaultdict
+    totals = defaultdict(lambda: [0, 0])
+    previous_key = previous_day = None
+    status_before = onset = None
+    for dt, store, product, category, statuses in rows.sort(
+            ["store_id", "product_id", "dt"]).select(
+            "dt", "store_id", "product_id", "first_category_id", "observed_status").iter_rows():
+        key = (store, product)
+        if key != previous_key or previous_day is None or dt != previous_day + timedelta(days=1):
+            status_before = onset = None
+        previous_key, previous_day = key, dt
+        for hour, status in enumerate(statuses):
+            absolute = dt.toordinal() * 24 + hour
+            if status == 1 and status_before == 0:
+                onset = absolute if dt >= start else None
+            elif status == 0:
+                if status_before == 1 and onset is not None and start <= dt <= origin:
+                    for group in (("network", None), ("store_id", store), ("first_category_id", category)):
+                        totals[group][0] += absolute - onset
+                        totals[group][1] += 1
+                onset = None
+            elif status not in (0, 1):
+                onset = None
+            status_before = status
+    return totals
+
+
 def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOOKBACK) -> dict:
     """Почасовые переходы 1→0 в исторических статусах прогнозируемой когорты.
 
@@ -644,23 +675,9 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
         valid = prev.is_in([0, 1]) & cur.is_in([0, 1])
         prior = valid & (prev == 1)
         recovered = prior & (cur == 0)
-        # Только завершённые эпизоды, начало которых явно наблюдалось
-        # внутри этих суток. Дефицит, начавшийся до 00:00, цензурирован.
-        if h == 0:
-            # Не меняем оценку ожидания в часы торговли и не выдумываем
-            # начало ночного эпизода.
-            wait = pl.when(recovered).then(pl.lit(None, dtype=pl.Int64))
-        else:
-            last_break = pl.max_horizontal([pl.when((status(j)!=1).fill_null(True)).then(j) for j in range(h)])
-            before_onset = pl.col("observed_status").list.get(last_break, null_on_oob=True)
-            wait = pl.when(recovered & (before_onset==0)).then(h-last_break-1)
         for prefix, exp in (("valid", valid), ("prior", prior), ("rec", recovered)):
             col = f"{prefix}_{h}"
             expressions.append(exp.fill_null(False).cast(pl.Int64).sum().alias(col))
-            cols.append(col)
-        for prefix, exp in (("wait", wait.sum()), ("episodes", wait.count().cast(pl.Int64))):
-            col = f"{prefix}_{h}"
-            expressions.append(exp.alias(col))
             cols.append(col)
     # Для старого режима open ночной профиль 00:00–05:00 требует истории предшествующего дня.
     # Отсутствие хотя бы одного статуса исключает пару из знаменателя.
@@ -688,7 +705,9 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
     rows = (history.filter(pl.col("dt").is_between(start - timedelta(days=1), origin))
             .select("dt", "store_id", "product_id", "observed_status")
             .join(cohort.lazy(), on=["store_id", "product_id"], how="inner")
-            .collect(engine="in-memory").lazy())
+            .collect(engine="in-memory"))
+    episode_stats = _recovery_episodes(rows, start, origin)
+    rows = rows.lazy()
     previous = rows.select(
         (pl.col("dt") + pl.duration(days=1)).alias("dt"), "store_id", "product_id",
         status(23).alias("_previous_23"), day_clear.alias("_previous_clear"))
@@ -716,9 +735,9 @@ def recovery_profile(report: dict, history, cohort, lookback: int = RECOVERY_LOO
                       "at_risk": r[f"night_at_risk_{h}"], "onsets": r[f"night_onset_{h}"],
                       "probability": r[f"night_onset_{h}"]/r[f"night_at_risk_{h}"] if r[f"night_at_risk_{h}"] else None}
                      for h in night_hours]
-            episodes = sum(r[f"episodes_{h}"] for h in hours)
+            wait, episodes = episode_stats[(key, r[key]) if key else ("network", None)]
             result = {"days": n, "pair_days": r["pair_days"], "hours": events,
-                      "mean_wait_hours": sum(r[f"wait_{h}"] for h in hours)/episodes if episodes else None,
+                      "mean_wait_hours": wait/episodes if episodes else None,
                       "complete_episodes": episodes, "night_onset": night}
             if key:
                 result["id"] = r[key]
@@ -745,6 +764,13 @@ def materialize_recovery(report: dict) -> Path:
     if "month" in history.collect_schema():
         history = history.filter(pl.col("month").is_between(prev_start.year*100+prev_start.month, origin.year*100+origin.month))
     result = recovery_profile(report, history, cohort)
+    # Отдельная модель спроса: не меняет классификатор дефицита и не читает Test.
+    from .model import category_demand_profile
+    demand_start = origin - timedelta(days=83)
+    demand_history = pl.scan_parquet(PROCESSED / "features" / "**" / "*.parquet", hive_partitioning=True)
+    if "month" in demand_history.collect_schema():
+        demand_history = demand_history.filter(pl.col("month").is_between(demand_start.year*100+demand_start.month, origin.year*100+origin.month))
+    result["category_demand"] = category_demand_profile(report, demand_history, cohort)
     path = folder / "recovery_profile.json"
     atomic_json(path, result)
     return path

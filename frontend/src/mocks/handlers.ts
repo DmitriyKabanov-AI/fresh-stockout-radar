@@ -56,6 +56,18 @@ function availabilityCategories(all: PredictionFull[], report: Report): Availabi
   return [...cats.values()];
 }
 
+async function demoRecovery(rows:PredictionFull[],report:Report):Promise<RecoveryProfile>{
+  const recovery=await load.recovery();
+  const ids=[...new Set(rows.map(r=>r.first_category_id))];
+  const categories=ids.map(id=>{
+    const group=rows.filter(r=>r.first_category_id===id);
+    const rate=Array.from({length:24},(_,h)=>group.reduce((n,r)=>n+(r.profile[h]??0),0)/group.length);
+    return {id,observations:group.length,rates:Array.from({length:7},()=>rate)};
+  });
+  return {...recovery, category_demand:{version:1,origin:report.holdout?.origin??recovery.end,start:recovery.start,
+    unit:'normalized_sales_per_position_hour',method:'demo_profile',observations:rows.length,validation_mae:null,categories}};
+}
+
 async function dashboard(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsDashboard> {
   const cats = availabilityCategories(all, report);
   const stores = new Map<string, AnalyticsStore>();
@@ -84,7 +96,7 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
   }
   const known=all.filter(r=>r.oos_today!==null);
   return { trend, categories:cats, stores:[...stores.values()],
-    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await load.recovery() };
+    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await demoRecovery(raw,report) };
 }
 async function snapshot(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsSnapshot> {
   const sum = (fn: (r: PredictionFull) => number) => all.reduce((n,r) => n + fn(r), 0);

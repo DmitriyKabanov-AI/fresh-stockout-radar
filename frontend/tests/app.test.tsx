@@ -134,7 +134,8 @@ it('поставки меняют сценарий и кольцо только 
   expect(slider.getAttribute('aria-valuetext')).not.toContain('+1');
   expect(avail.querySelector('.aw-night-zone, .aw-night-note')).toBeNull();
   expect(out()).toBe(number(Math.max(0,nightCurve[23]-20)));
-  expect(avail.querySelector('.av-definition')).toHaveTextContent('Сценарий с доп. поставками');
+  expect(avail.querySelector('.av-definition, .aw-recovery-fact')).toBeNull();
+  expect(avail.querySelector('.sh-loss-values')).toBeInTheDocument();
   await user.click(midnight);
   fireEvent.change(slider,{target:{value:'15'}});
   const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));

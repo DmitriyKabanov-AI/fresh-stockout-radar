@@ -210,9 +210,15 @@ export interface RecoveryScope {
   mean_wait_hours: number | null; complete_episodes: number;
   night_onset?: NightOnsetHour[];
 }
+export interface CategoryDemandProfile {
+  version: number; origin: string; start: string; unit: string; method: string;
+  observations: number; validation_mae: number | null;
+  categories: { id: number; observations: number; rates: number[][] }[];
+}
 export interface RecoveryProfile {
   version: number; run_id: string; start: string; end: string; source: string; lookback: number;
   network: RecoveryScope; categories: RecoveryScope[];
+  category_demand?: CategoryDemandProfile;
 }
 export interface AnalyticsDashboard {
   trend: AnalyticsTrend[]; categories: AvailabilityCategory[]; stores: AnalyticsStore[];

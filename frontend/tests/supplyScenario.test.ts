@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { AvailabilityCategory, RecoveryProfile } from '../src/api/types';
-import { applySupplyPeriod, applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
+import { scenarioImpact, applySupplyPeriod, applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
 
 it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
   const categories:AvailabilityCategory[]=[
@@ -89,4 +89,19 @@ it('при естественном уменьшении дефицита не �
   expect(result[1].carryIn).toBe(5);
   expect(result[1].reserve[0]).toBe(5);
   expect(result[1].categories[0].forecast[0]).toEqual([10,0,0,0]);
+});
+
+it('потенциальные продажи теряются даже при полном дефиците; пополнения снижают потери и ожидание',()=>{
+  const rows: AvailabilityCategory[] = [{category_id:1,fact:[0,0,10,0],forecast:Array.from({length:24},()=>[0,0,10,0])}];
+  const days = [{targetDate:'2025-05-22',rows},{targetDate:'2025-05-23',rows}];
+  const profile = {version:1,origin:'2025-05-21',start:'2025-03-01',unit:'normalized_sales_per_position_hour',method:'CatBoostRegressor',observations:10,validation_mae:0,categories:[{id:1,observations:10,rates:Array.from({length:7},()=>Array(24).fill(.5))}]};
+  const adjusted=applySupplyPeriod(days.map(d=>d.rows),[{slot:6,qty:5,enabled:true}]).map(d=>d.categories);
+  const impact=scenarioImpact(days,adjusted,profile);
+  expect(impact[0].baselineLoss[23]).toBe(120);
+  expect(impact[0].scenarioLoss[23]).toBe(75);
+  expect(impact[1].periodBaselineLoss[23]).toBe(240);
+  expect(impact[1].periodScenarioLoss[23]).toBe(90);
+  expect(impact[0].meanWait[23]).toBe(15);
+  expect(scenarioImpact(days,days.map(d=>d.rows),profile)[0].meanWait[23]).toBe(24);
+  expect(scenarioImpact(days,adjusted)[0].baselineLoss[23]).toBeNull();
 });

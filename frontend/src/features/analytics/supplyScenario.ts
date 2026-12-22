@@ -1,4 +1,4 @@
-import type { AvailabilityCategory, AvailabilityCounts, RecoveryProfile } from '../../api/types';
+import type { AvailabilityCategory, AvailabilityCounts, RecoveryProfile, CategoryDemandProfile } from '../../api/types';
 
 export const CYCLE_SLOTS = 24;
 export const SUPPLY_SLOTS = [0,6,12,18] as const;
@@ -104,3 +104,49 @@ export function applySupplyScenario(categories: AvailabilityCategory[], supplies
 
 export const scenarioCurve = (categories: AvailabilityCategory[], slots: number, segment: 0 | 2 = 2) =>
   Array.from({length:slots},(_,i)=>categories.reduce((n,c)=>n+(c.forecast[i]?.[segment] ?? 0),0));
+
+export type ImpactDay = {
+  baselineLoss: (number|null)[]; scenarioLoss: (number|null)[];
+  periodBaselineLoss: (number|null)[]; periodScenarioLoss: (number|null)[];
+  meanWait: (number|null)[];
+};
+
+/** Нормализованный спрос на отсутствующую позицию × прогноз числа
+ * отсутствующих позиций. Спрос не зависит от того, есть ли остаток.
+ * Ожидание: накопленные позиция-часы / ожидаемые новые эпизоды,
+ * включая предотвращённые пополнением и незавершённые к выбранному часу.
+ */
+export function scenarioImpact(days: {targetDate:string; rows:AvailabilityCategory[]}[],
+  adjusted: AvailabilityCategory[][], profile?: CategoryDemandProfile): ImpactDay[] {
+  const prior = new Map<number,number>();
+  const rates = new Map(profile?.categories.map(c=>[c.id,c.rates]));
+  let entries=0, exposure=0, periodBase=0, periodScenario=0, periodKnown=true;
+  return days.map((day,d)=>{
+    const weekday=(new Date(day.targetDate+'T00:00:00Z').getUTCDay()+6)%7;
+    const after = new Map(adjusted[d].map(c=>[c.category_id,c]));
+    const result:ImpactDay={baselineLoss:[],scenarioLoss:[],periodBaselineLoss:[],periodScenarioLoss:[],meanWait:[]};
+    let baseLoss=0, scenarioLoss=0, known=true;
+    for(let h=0;h<CYCLE_SLOTS;h++){
+      for(const row of day.rows){
+        const base=row.forecast[h]?.[2]??0;
+        const out=after.get(row.category_id)?.forecast[h]?.[2]??base;
+        entries+=Math.max(0,base-(prior.get(row.category_id)??0));
+        prior.set(row.category_id,base);
+        exposure+=out;
+        const rate=rates.get(row.category_id)?.[weekday]?.[h];
+        if(rate===undefined || !Number.isFinite(rate) || rate<0) {
+          known=false; periodKnown=false;
+        } else {
+          baseLoss+=base*rate; scenarioLoss+=out*rate;
+          periodBase+=base*rate; periodScenario+=out*rate;
+        }
+      }
+      result.baselineLoss.push(known && !!profile?.observations?baseLoss:null);
+      result.scenarioLoss.push(known && !!profile?.observations?scenarioLoss:null);
+      result.periodBaselineLoss.push(periodKnown && !!profile?.observations?periodBase:null);
+      result.periodScenarioLoss.push(periodKnown && !!profile?.observations?periodScenario:null);
+      result.meanWait.push(entries>0?exposure/entries:0);
+    }
+    return result;
+  });
+}

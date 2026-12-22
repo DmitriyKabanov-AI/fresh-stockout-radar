@@ -451,6 +451,69 @@ def lost_by_hour(p, dist, expected_hours, profile):
     return profile * empty
 
 
+def category_demand_profile(report: dict, history: pl.LazyFrame, cohort: pl.DataFrame, lookback: int = 84) -> dict:
+    """CatBoost условного спроса на позицию: только наблюдаемые часы наличия.
+
+    Агрегируем по категории, дате, часу; веса равны числу доступных
+    позиций, поэтому нулевые продажи при наличии учитываются, а часы
+    дефицита не превращаются в нулевой спрос. Последние семь дней истории
+    используются для временной проверки, затем модель переобучается
+    на всей доступной истории до origin. Будущий факт не используется.
+    """
+    from catboost import CatBoostRegressor
+    origin = date.fromisoformat(report["holdout"]["origin"])
+    start = origin - timedelta(days=lookback-1)
+    cohort = cohort.select("store_id", "product_id", "first_category_id").unique()
+    ids = sorted(cohort["first_category_id"].unique().to_list())
+    expr = []
+    for h in range(24):
+        status = pl.col("observed_status").list.get(h, null_on_oob=True)
+        sales = pl.col("observed_sales").list.get(h, null_on_oob=True)
+        available = (status == 0) & sales.is_finite() & (sales >= 0)
+        expr.extend([pl.when(available).then(sales).otherwise(0).sum().alias(f"s{h}"),
+                     available.fill_null(False).sum().alias(f"n{h}")])
+    aggregates = (history.filter(pl.col("dt").is_between(start, origin))
+                  .select("dt", "store_id", "product_id", "observed_status", "observed_sales")
+                  .join(cohort.lazy(), on=["store_id", "product_id"], how="inner")
+                  .group_by("dt", "first_category_id").agg(*expr).collect(engine="in-memory"))
+    records = []
+    for r in aggregates.iter_rows(named=True):
+        for h in range(24):
+            if r[f"n{h}"]:
+                records.append((r["dt"], str(r["first_category_id"]), r["dt"].weekday(), h,
+                                r[f"s{h}"]/r[f"n{h}"], r[f"n{h}"]))
+    frame = pd.DataFrame(records, columns=["date", "category", "weekday", "hour", "rate", "n"])
+    meta = {"version": 1, "origin": str(origin), "start": str(start), "unit": "normalized_sales_per_position_hour",
+            "method": "CatBoostRegressor", "observations": int(frame.n.sum()), "validation_mae": None, "categories": []}
+    if frame.empty:
+        return meta
+    features = ["category", "weekday", "hour"]
+    def fit(data):
+        return CatBoostRegressor(iterations=220, depth=6, learning_rate=.08,
+            loss_function="RMSE", random_seed=cfg.SEED, thread_count=cfg.THREADS,
+            verbose=False, allow_writing_files=False, allow_const_label=True).fit(
+                data[features], data.rate, sample_weight=data.n, cat_features=["category"])
+    cutoff = origin - timedelta(days=7)
+    train, validation = frame[frame.date <= cutoff], frame[frame.date > cutoff]
+    if len(train) >= 2 and len(validation):
+        pred = (np.full(len(validation), np.average(train.rate, weights=train.n))
+                if train.rate.nunique() == 1 or len(train[features].drop_duplicates()) < 2
+                else np.maximum(0, fit(train).predict(validation[features])))
+        meta["validation_mae"] = float(np.average(np.abs(pred-validation.rate), weights=validation.n))
+    if len(frame) < 2 or frame.rate.nunique() == 1 or len(frame[features].drop_duplicates()) < 2:
+        meta["method"] = "historical_mean"
+        predict = lambda x: np.full(len(x), np.average(frame.rate, weights=frame.n))
+    else:
+        fitted = fit(frame)
+        predict = fitted.predict
+    for cat in ids:
+        x = pd.DataFrame([(str(cat), d, h) for d in range(7) for h in range(24)], columns=features)
+        rates = np.maximum(0, predict(x)).reshape(7,24)
+        count = int(frame.loc[frame.category == str(cat), "n"].sum())
+        meta["categories"].append({"id": cat, "observations": count, "rates": rates.tolist()})
+    return meta
+
+
 def restore_explainer(folder: Path, key: str):
     """Восстанавливаем сохранённую модель без обучения и без чтения Test."""
     instance = MODELS[key]()
