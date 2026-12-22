@@ -49,11 +49,17 @@ export function RiskFilters({
   onReset: () => void;
 }) {
   const scope = useAnalyticsParams();
-  const [risk, setRisk] = useState(query.min_risk ?? 0);
-  useEffect(() => setRisk(query.min_risk ?? 0), [query.min_risk]);
+  // Show the model threshold at the slider's 0.1 percentage-point resolution.
+  // The alert filter itself still uses the exact server-side threshold.
+  const alertRisk = Math.round(report.cost.threshold * 1000) / 1000;
+  const filterRisk = query.alerts_only ? alertRisk : (query.min_risk ?? 0);
+  const [risk, setRisk] = useState(filterRisk);
+  useEffect(() => setRisk(filterRisk), [filterRisk, query.alerts_only]);
   const pick = (value: string) => (value === '' ? undefined : Number(value));
   const commitRisk = (value: number) => {
-    onChange({ risk: value || undefined, alerts: false });
+    if (value !== filterRisk) {
+      onChange({ risk: value || undefined, alerts: false });
+    }
   };
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -135,7 +141,11 @@ export function RiskFilters({
             step={0.001}
             value={risk}
             className="plain-range h-10 min-w-0"
-            onChange={(e) => setRisk(Number(e.target.value))}
+            onChange={(e) => {
+              const value = Number(e.target.value);
+              setRisk(value);
+              if (query.alerts_only) commitRisk(value);
+            }}
             onPointerUp={(e) => commitRisk(Number(e.currentTarget.value))}
             onKeyUp={(e) => {
               if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
@@ -151,7 +161,7 @@ export function RiskFilters({
             checked={!!query.alerts_only}
             onChange={(e) => {
               if (e.target.checked) {
-                setRisk(0);
+                setRisk(alertRisk);
                 onChange({ alerts: true, risk: undefined });
               } else {
                 onChange({ alerts: false });

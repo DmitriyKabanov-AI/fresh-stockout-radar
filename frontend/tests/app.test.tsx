@@ -698,7 +698,7 @@ it('наличие определяется фактом и вероятност
   expect(counts.reduce((a,b)=>a+b,0)).toBe(allLow.summary.pairs);
 });
 
-it('ручной риск с точностью 0,1 п.п. и предупреждения взаимоисключающие; факт независим', async () => {
+it('предупреждения устанавливают порог на ползунке; ручной риск снимает галочку, факт независим', async () => {
   const user = userEvent.setup();
   open('/risks?risk=0.327&observed=1');
   const risk = await screen.findByRole('slider', { name: /Риск от/ });
@@ -710,8 +710,10 @@ it('ручной риск с точностью 0,1 п.п. и предупреж
   expect(observed).toBeChecked();
   await user.click(alerts);
   expect(alerts).toBeChecked();
-  expect(risk).toHaveValue('0');
-  expect(risk).toHaveAccessibleName('Риск от 0,0%');
+  expect(risk).toHaveValue('0.167');
+  expect(risk).toHaveAccessibleName('Риск от 16,7%');
+  fireEvent.pointerUp(risk);
+  expect(alerts).toBeChecked();
   await waitFor(() => {
     const q = predictionRequests().at(-1)!;
     expect(q.get('alerts_only')).toBe('true');
@@ -719,6 +721,7 @@ it('ручной риск с точностью 0,1 п.п. и предупреж
     expect(q.get('observed_only')).toBe('true');
   });
   fireEvent.change(risk, { target: { value: '0.431' } });
+  expect(alerts).not.toBeChecked();
   fireEvent.keyUp(risk, { key: 'ArrowRight' });
   expect(risk).toHaveAccessibleName('Риск от 43,1%');
   expect(alerts).not.toBeChecked();
@@ -729,6 +732,23 @@ it('ручной риск с точностью 0,1 п.п. и предупреж
     expect(q.get('alerts_only')).not.toBe('true');
     expect(q.get('observed_only')).toBe('true');
   });
+});
+
+it('порог предупреждений отображается при открытии ссылки, отключается и сбрасывается', async () => {
+  const user = userEvent.setup();
+  open('/risks?alerts=1');
+  const risk = await screen.findByRole('slider', { name: /Риск от/ });
+  const alerts = screen.getByRole('checkbox', { name: /Только предупреждения от/ });
+  expect(alerts).toBeChecked();
+  expect(risk).toHaveValue('0.167');
+  await user.click(alerts);
+  expect(alerts).not.toBeChecked();
+  expect(risk).toHaveValue('0');
+  await user.click(alerts);
+  expect(risk).toHaveValue('0.167');
+  await user.click(screen.getByRole('button', { name: 'Сбросить' }));
+  expect(alerts).not.toBeChecked();
+  expect(risk).toHaveValue('0');
 });
 
 it('фильтры и Excel в одной сетке, скачивание использует всю отфильтрованную выборку', async () => {
