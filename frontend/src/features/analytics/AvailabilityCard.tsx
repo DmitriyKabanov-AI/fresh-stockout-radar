@@ -54,9 +54,8 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
   const counts=sum(filtered.map(values)),n=total(counts);
   const active=hoveredSegment ?? focusedSegment ?? selectedSegment;
   const name=category==null?'Вся сеть':categoryName(category,report.labels.categories);
-  // Плохое состояние — доля позиций с дефицитом или риском, а не размер категории.
-  const badShare=(c:AvailabilityCategory)=>{const v=values(c);return ratio(v[1]+v[2],total(v));};
-  const ranked=[...categories].sort((a,b)=>badShare(b)-badShare(a) || ratio(values(b)[2],total(values(b)))-ratio(values(a)[2],total(values(a))) || a.category_id-b.category_id);
+  const availableShare=(c:AvailabilityCategory)=>{const v=values(c);return ratio(v[0],total(v));};
+  const ranked=[...categories].sort((a,b)=>availableShare(b)-availableShare(a) || values(b)[0]-values(a)[0] || a.category_id-b.category_id);
   const filteredCats=ranked.filter(c=>categoryName(c.category_id,report.labels.categories).toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
   const visible=expanded || search ? filteredCats : filteredCats.slice(0,6);
   return <Panel className="av-card aw-availability" title="Наличие на полках"
@@ -80,7 +79,7 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">
-      <div><h3>Доступность по категориям</h3><span>По убыванию доли дефицита и риска к {slotTime(slot)} · сначала проблемные категории</span></div>
+      <div><h3>Доступность по категориям</h3><span>По убыванию доли наличия к {slotTime(slot)}</span></div>
       <label className="store-search"><Search size={15}/><input aria-label="Поиск категории" placeholder="Категория или ID" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label="Очистить поиск категории"><X size={14}/></button>}</label>
     </div>
     <div className={'aw-cat-grid'+(expanded||search?' aw-cat-expanded':'')}>

@@ -6,7 +6,7 @@ import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyPeriod, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
 import { categoryName } from '../lib/format';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
@@ -45,31 +45,36 @@ export default function Today({ categories, recovery, category, onCategory, topT
     const h=typical[i];
     return {slot,qty:Math.min(maxPairs,saved?.qty??(h&&h.observed>0?Math.round(h.mean_restored):0)),enabled:saved?.enabled??false};
   });
-  const changed=applySupplyScenario(scoped,supplies);
+  // Один хронологический расчёт для всего периода и обоих режимов графика.
+  const sourceDays = monthly.data?.days.slice().sort((a,b)=>a.horizon-b.horizon);
+  const complete = sourceDays?.length===maxDays && sourceDays.every((d,i)=>d.horizon===i+1);
+  const period = complete ? sourceDays.map(day=>({
+    horizon:day.horizon, targetDate:day.target_date,
+    rows:extendForecastCycle(day.categories,validProfile).filter(c=>category==null||c.category_id===category),
+  })) : undefined;
+  const calculated = period ? applySupplyPeriod(period.map(d=>d.rows),supplies) : undefined;
+  const selectedDay = calculated?.[horizon-1] ??
+    applySupplyPeriod([scoped],horizon===1 ? supplies : [])[0];
+  const waitingForPeriod = horizon>1 && !calculated && supplies.some(s=>s.enabled&&s.qty>0);
+  const changed=selectedDay.categories;
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
   const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
-  // Кривая наличия использует тот же зелёный сегмент, что и кольцо.
   const baseline=scenarioCurve(scoped,length,0), scenario=scenarioCurve(changed,length,0);
   const deficit=scenarioCurve(scoped,length), remaining=scenarioCurve(changed,length);
   const covered=Math.max(0,Math.round(deficit[slot]??0)-Math.round(remaining[slot]??0));
-  // У каждого дня собственный ML-прогноз и независимый суточный резерв.
-  // Горизонт выбирает только маркер и детальный срез, а не длину графика.
-  const month = monthly.data?.days.map(day=>{
-    const rows = extendForecastCycle(day.categories,validProfile).filter(c=>category==null||c.category_id===category);
-    const pairs = Math.round(rows.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
-    const daySupplies = supplies.map(s=>({...s,qty:Math.min(pairs,s.qty)}));
-    return {
-      horizon:day.horizon, targetDate:day.target_date,
-      baseline:scenarioCurve(rows,length,0),
-      scenario:scenarioCurve(applySupplyScenario(rows,daySupplies),length,0),
-    };
-  });
+  const reserve=selectedDay.reserve[slot]??0;
+  const carryIn=selectedDay.carryIn;
+  const month = period?.map((day,i)=>({
+    horizon:day.horizon, targetDate:day.targetDate,
+    baseline:scenarioCurve(day.rows,length,0),
+    scenario:scenarioCurve(calculated![i].categories,length,0),
+  }));
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
-      scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
+      scenarioActive={!waitingForPeriod && supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} supplies={supplies} scope={scope} night={night}
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
           month={month} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}

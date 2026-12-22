@@ -48,36 +48,58 @@ export function extendForecastCycle(categories: AvailabilityCategory[], profile?
 
 export type Supply = { slot: number; qty: number; enabled: boolean };
 
+export type SupplyScenarioDay = {
+  categories: AvailabilityCategory[];
+  reserve: number[];
+  carryIn: number;
+};
+
 /**
- * What-if: дополнительное пополнение покрывает до qty ожидаемых позиций
- * начиная с выбранного часа. Неиспользованная ёмкость остаётся резервом
- * до конца календарного дня 00:00–23:59 и предотвращает последующий дефицит.
- * Восстановленные позиции остаются в наличии до конца цикла.
- * Это условный сценарий, не прогноз физических остатков или маршрутов.
- * Ёмкость распределяется пропорционально прогнозируемому дефициту сети.
- * Факт, вероятности ML и число позиций не изменяются.
+ * Последовательный сценарий в позициях. Свободный резерв переносится
+ * между сутками. Выделенное покрытие сохраняется в пределах дефицита
+ * той же категории. Если потребность уменьшается, освобождение ранее
+ * использованного объёма не предполагается: его расход неизвестен.
+ * Новые пополнения поступают в заданные часы каждого дня.
+ * Физические остатки и расход в штуках из этих агрегатов не выводятся.
+ * Базовые прогнозы, число позиций и факт остаются неизменными.
  */
+export function applySupplyPeriod(days: AvailabilityCategory[][], supplies: Supply[]): SupplyScenarioDay[] {
+  const covered = new Map<number, number>();
+  let reserve = 0;
+  return days.map(categories => {
+    const carryIn = reserve + [...covered.values()].reduce((a,b)=>a+b,0);
+    const ids = new Set(categories.map(c=>c.category_id));
+    for (const id of covered.keys()) if (!ids.has(id)) covered.delete(id);
+    const slots = Math.max(0, ...categories.map(c=>c.forecast.length));
+    const adjusted = categories.map(c=>({...c,forecast: [] as AvailabilityCounts[]}));
+    const reserves: number[] = [];
+    for (let i=0; i<slots; i++) {
+      const remaining = categories.map(c=>{
+        const out = c.forecast[i]?.[2] ?? 0;
+        const retained = Math.min(out, covered.get(c.category_id) ?? 0);
+        covered.set(c.category_id, retained);
+        return Math.max(0,out-retained);
+      });
+      reserve += supplies.reduce((n,s)=>n+(s.enabled&&s.slot===i?Math.max(0,s.qty):0),0);
+      const out = remaining.reduce((a,b)=>a+b,0);
+      const share = out>0?Math.min(1,reserve/out):0;
+      reserve = Math.max(0,reserve-out*share);
+      categories.forEach((c,j)=>{
+        const counts = c.forecast[i];
+        if (!counts) return;
+        const [ok,risk,deficit,unknown] = counts;
+        const restored = Math.min(deficit,(covered.get(c.category_id)??0)+remaining[j]*share);
+        covered.set(c.category_id,restored);
+        adjusted[j].forecast.push([ok+restored,risk,Math.max(0,deficit-restored),unknown]);
+      });
+      reserves.push(reserve);
+    }
+    return {categories:adjusted,reserve:reserves,carryIn};
+  });
+}
+
 export function applySupplyScenario(categories: AvailabilityCategory[], supplies: Supply[]): AvailabilityCategory[] {
-  const slots = Math.max(0, ...categories.map(c => c.forecast.length));
-  const covered = categories.map(()=>0);
-  const history: number[][] = [];
-  let reserve=0;
-  for(let i=0;i<slots;i++){
-    const remaining = categories.map((c,j)=>Math.max(0,(c.forecast[i]?.[2]??0)-covered[j]));
-    const out=remaining.reduce((a,b)=>a+b,0);
-    reserve+=supplies.reduce((n,s)=>n+(s.enabled&&s.slot===i?Math.max(0,s.qty):0),0);
-    const share=out>0?Math.min(1,reserve/out):0;
-    remaining.forEach((v,j)=>{covered[j]+=v*share;});
-    reserve=Math.max(0,reserve-out*share);
-    history.push([...covered]);
-  }
-  return categories.map((c,j)=>({
-    ...c,
-    forecast:c.forecast.map(([ok,risk,out,unknown], i):AvailabilityCounts=>{
-      const restored=Math.min(out,history[i][j]);
-      return [ok+restored,risk,Math.max(0,out-restored),unknown];
-    }),
-  }));
+  return applySupplyPeriod([categories],supplies)[0].categories;
 }
 
 export const scenarioCurve = (categories: AvailabilityCategory[], slots: number, segment: 0 | 2 = 2) =>

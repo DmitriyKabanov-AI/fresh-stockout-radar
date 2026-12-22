@@ -78,10 +78,12 @@ it('поставки меняют сценарий и кольцо только 
   open('/analytics');
   const avail=await screen.findByRole('region',{name:'Наличие на полках'});
   await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  fireEvent.change(within(avail).getByRole('slider',{name:'Дней до прогноза'}),{target:{value:'1'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 22 мая 2025'});
   const slider=within(avail).getByRole('slider',{name:'Время'});
   const sw=within(avail).getByRole('switch',{name:'Учитывать поставку в 06:00'});
   const {number}=await import('../src/lib/format');
-  const data=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const data=await handle('/analytics',{horizon:1}) as import('../src/api/types').AnalyticsSnapshot;
   const out=()=>avail.querySelectorAll('.av-legend-row b')[2].textContent;
   const available=()=>avail.querySelectorAll('.av-legend-row b')[0].textContent;
   const availableBase=(slot:number)=>number(data.dashboard.categories.reduce((n,c)=>n+c.forecast[slot][0],0));
@@ -136,8 +138,39 @@ it('поставки меняют сценарий и кольцо только 
   await user.click(midnight);
   fireEvent.change(slider,{target:{value:'15'}});
   const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));
-  expect(shares).toEqual([...shares].sort((a,b)=>a-b));
+  expect(shares).toEqual([...shares].sort((a,b)=>b-a));
   expect(document.querySelector('.radar-brand-logo svg')).toBeInTheDocument();
+});
+
+it('пополнение переносится на следующий день и одинаково отображается в двух режимах', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const avail = await screen.findByRole('region',{name:'Наличие на полках'});
+  const panel = within(avail).getByRole('region',{name:'Наличие по часам'});
+  await waitFor(()=>expect(panel.querySelector('.aw-month-plot')).toHaveAttribute('data-points','720'));
+  const period = within(panel).getByRole('slider',{name:'Час периода'});
+  fireEvent.change(period,{target:{value:'23'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 22 мая 2025'});
+  fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 18:00'}),{target:{value:'300'}});
+  await user.click(within(avail).getByRole('switch',{name:'Учитывать поставку в 18:00'}));
+  const path = panel.querySelector('[data-series="scenario"]')?.getAttribute('d');
+  fireEvent.change(period,{target:{value:'24'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 23 мая 2025'});
+  const base = panel.querySelector('.aw-hour-bad-val')!.textContent;
+  const adjusted = panel.querySelector('.aw-hour-ok-val')!.textContent;
+  const numeric = (value:string|null)=>Number(value?.replace(/\s/g,''));
+  expect(numeric(adjusted)).toBeGreaterThan(numeric(base));
+  expect(panel.querySelector('.aw-hour-reserve')).toHaveTextContent('пополнение 0');
+  expect(panel.querySelector('.aw-hour-reserve')).toHaveTextContent('перенос 300');
+  expect(avail.querySelectorAll('.av-legend-row b')[0]).toHaveTextContent(adjusted!);
+  expect(panel.querySelector('[data-series="scenario"]')?.getAttribute('d')).toEqual(path);
+  await user.click(within(panel).getByRole('button',{name:'Выбранный день'}));
+  expect(within(panel).getByRole('slider',{name:'Время'})).toHaveValue('0');
+  expect(panel.querySelector('.aw-hour-ok-val')).toHaveTextContent(adjusted!);
+  await user.click(within(avail).getByRole('switch',{name:'Учитывать поставку в 18:00'}));
+  expect(panel.querySelector('.aw-hour-ok-val')).toHaveTextContent(base!);
+  const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));
+  expect(shares).toEqual([...shares].sort((a,b)=>b-a));
 });
 
 it('масштабы графика: весь месяц и часы выбранного дня синхронизированы с горизонтом', async () => {

@@ -43,7 +43,7 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   const chartX = x(probe);
   const base = active?.baseline[hour], adjusted = active?.scenario[hour];
 
-  // Отдельные суточные прогнозы. Связка через полночь нужна только для отрисовки.
+  // Суточные базовые прогнозы и последовательный сценарий с переносом.
   const coords = (day: MonthDay, i: number, series: Series) =>
     day[series].map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
   const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario')}));
@@ -159,10 +159,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   </div>;
 }
 
-export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, supplies, scope, night,
+export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
   month, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
-  baseline: number[]; scenario: number[]; covered: number; supplies: Supply[]; scope: string; night:NightCoverage;
+  baseline: number[]; scenario: number[]; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
   month?:MonthDay[]; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
@@ -210,7 +210,8 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   const enabled = supplies.filter(s=>s.enabled && s.qty>0).sort((a,b)=>a.slot-b.slot);
   const next = enabled.find(s=>s.slot>slot);
   const capacity = enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
-  const reserve = Math.max(0,capacity-covered);
+  const tomorrow = !next && horizon<maxDays ? enabled[0] : undefined;
+  const upcoming = next ?? tomorrow;
   const both = layers.baseline && layers.scenario;
   function toggle(key:keyof Layers) {
     setLayers(prev => {
@@ -293,11 +294,11 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
         <div>{tag(scenario[slot])} Сценарий</div></div>
       <div className="sh-blue"><small>Закрыто дефицита</small>
         <strong className="aw-hour-supply-val">{number(covered)}</strong>
-        <div>{capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
+        <div>{carryIn ? 'С учётом переноса' : capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
       <div><small>След. пополнение</small>
-        <strong className="aw-hour-next">{next?slotTime(next.slot):'—'}</strong>
-        <div>{next ? '+'+number(next.qty)+' поз. через '+(next.slot-slot)+' ч' : enabled.length?'До конца дня нет':'Все отключены'}</div></div>
+        <strong className="aw-hour-next">{upcoming?slotTime(upcoming.slot):'—'}</strong>
+        <div>{upcoming ? '+'+number(upcoming.qty)+' поз. · '+(tomorrow?'завтра':'через '+(upcoming.slot-slot)+' ч') : enabled.length?'До конца периода нет':'Все отключены'}</div></div>
     </div>
-    <p className="aw-hour-reserve">К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · резерв до 23:59 <b>{number(reserve)}</b> поз.</p>
+    <p className="aw-hour-reserve">{waitingForPeriod ? 'Перенос резерва недоступен без месячного прогноза' : <>К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · перенос <b>{number(carryIn)}</b> · свободный резерв <b>{number(reserve)}</b> поз.</>}</p>
   </section>;
 }

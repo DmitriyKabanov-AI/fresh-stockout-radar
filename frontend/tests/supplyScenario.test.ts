@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { AvailabilityCategory, RecoveryProfile } from '../src/api/types';
-import { applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
+import { applySupplyPeriod, applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
 
 it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
   const categories:AvailabilityCategory[]=[
@@ -60,4 +60,33 @@ it('ночной профиль добавляет только первые д�
   for(const counts of all[0].forecast)expect(counts.reduce((sum,n)=>sum+n,0)).toBeCloseTo(100);
   expect(scenarioCurve(applySupplyScenario(all,[{slot:18,qty:10,enabled:true}]),24).slice(15,20)).toEqual([40,50,50,48,48]);
   expect(extendForecastCycle(all,profile)).toEqual(all);
+});
+
+it('резерв и сохраняющееся покрытие переходят через полночь без повторного списания',()=>{
+  const day=(outs:number[]) : AvailabilityCategory[]=>[
+    {category_id:1,fact:[0,0,10,0],forecast:outs.map(out=>[10-out,0,out,0])}
+  ];
+  const days=[day([2,5]), day([5,8]), day([8,10])];
+  const result=applySupplyPeriod(days,[{slot:1,qty:7,enabled:true}]);
+  expect(scenarioCurve(result[0].categories,2)).toEqual([2,0]);
+  expect(result[0].reserve).toEqual([0,2]);
+  expect(result[1].carryIn).toBe(7);
+  expect(scenarioCurve(result[1].categories,2)).toEqual([0,0]);
+  expect(result[1].reserve).toEqual([2,6]);
+  expect(result[2].carryIn).toBe(14);
+  expect(result[2].reserve).toEqual([6,11]);
+  expect(result[2].categories[0].forecast[0]).toEqual([10,0,0,0]);
+  expect(days[0][0].forecast[1]).toEqual([5,0,5,0]);
+  expect(applySupplyPeriod(days,[{slot:1,qty:7,enabled:false}]).map(d=>d.categories)).toEqual(days);
+});
+
+it('при естественном уменьшении дефицита не восстанавливается уже использованный резерв',()=>{
+  const days:AvailabilityCategory[][]=[
+    [{category_id:1,fact:[5,0,5,0],forecast:[[5,0,5,0]]}],
+    [{category_id:1,fact:[8,0,2,0],forecast:[[8,0,2,0]]}],
+  ];
+  const result=applySupplyPeriod(days,[{slot:0,qty:5,enabled:true}]);
+  expect(result[1].carryIn).toBe(5);
+  expect(result[1].reserve[0]).toBe(5);
+  expect(result[1].categories[0].forecast[0]).toEqual([10,0,0,0]);
 });
