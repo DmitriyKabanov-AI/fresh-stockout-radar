@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { AnalyticsParams, AnalyticsSnapshot, Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
+import type { AnalyticsParams, AnalyticsSnapshot, AvailabilityMonth, Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -51,6 +51,19 @@ export const useAnalytics = (runId: string, scope: AnalyticsParams) =>
     },
     enabled: !!runId,
     placeholderData: keepPreviousData,
+  });
+
+/** Независимый от ползунка горизонта ряд на весь сохранённый период. */
+export const useAvailabilityMonth = (runId: string) =>
+  useQuery({
+    queryKey: ['availability-month', runId],
+    queryFn: async () => {
+      const result = await get<AvailabilityMonth>('/analytics/availability-month');
+      if (result.run_id !== runId) throw new ApiError(409, 'Расчёт обновился. Обновите данные.');
+      return result;
+    },
+    enabled: !!runId,
+    staleTime: Infinity,
   });
 
 export const exportUrl = (q: PredictionQuery) => `/api/predictions.csv${search(q)}`;

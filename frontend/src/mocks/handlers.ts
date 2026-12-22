@@ -1,6 +1,6 @@
 /** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
 import { scenarioDate } from "../lib/reportDates";
-import type { AnalyticsSnapshot, AnalyticsDashboard, AnalyticsStore, AvailabilityCategory, AvailabilityCounts, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report, RecoveryProfile } from '../api/types';
+import type { AnalyticsSnapshot, AnalyticsDashboard, AvailabilityMonth, AnalyticsStore, AvailabilityCategory, AvailabilityCounts, GroupRow, PredictionFull, PredictionQuery, ScenarioQuery, Report, RecoveryProfile } from '../api/types';
 import { simulate } from './scenario';
 import { ApiError } from '../api/client';
 
@@ -37,9 +37,8 @@ async function datedRows(all: PredictionFull[], report: Report, params: Predicti
   });
 }
 
-async function dashboard(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsDashboard> {
+function availabilityCategories(all: PredictionFull[], report: Report): AvailabilityCategory[] {
   const cats = new Map<number, AvailabilityCategory>();
-  const stores = new Map<string, AnalyticsStore>();
   const zero = (): AvailabilityCounts => [0,0,0,0];
   for (const r of all) {
     const cat = cats.get(r.first_category_id) ?? { category_id: r.first_category_id, fact: zero(), forecast: report.day_curve.map(zero) };
@@ -53,6 +52,14 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
       cat.forecast[i][2] += out;
       cat.forecast[i][highRisk ? 1 : 0] += 1-out;
     }
+  }
+  return [...cats.values()];
+}
+
+async function dashboard(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsDashboard> {
+  const cats = availabilityCategories(all, report);
+  const stores = new Map<string, AnalyticsStore>();
+  for (const r of all) {
     for (const category_id of [null,r.first_category_id]) {
       const key = r.store_id + ':' + category_id;
       const store = stores.get(key) ?? { store_id:r.store_id, city_id:r.city_id, category_id, pairs:0, observed_pairs:0, observed_stockouts:0, observed_hours:0, lost_demand:0,demand:0 };
@@ -76,7 +83,7 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
       loss_rate:demand ? rows.reduce((s,r)=>s+r.lost_demand,0)/demand : null});
   }
   const known=all.filter(r=>r.oos_today!==null);
-  return { trend, categories:[...cats.values()], stores:[...stores.values()],
+  return { trend, categories:cats, stores:[...stores.values()],
     observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await load.recovery() };
 }
 async function snapshot(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsSnapshot> {
@@ -112,6 +119,15 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
   if (path === '/eda') return load.eda();
   if (path === '/status') return { downloaded: true, prepared: true, reported: true, job: 'success' };
   const report = await load.report() as unknown as Report;
+  if (path === '/analytics/availability-month') {
+    const raw = await load.predictions();
+    const days: AvailabilityMonth['days'] = [];
+    for (let horizon = 1; horizon <= (report.holdout?.days ?? 0); horizon++) {
+      const rows = await datedRows(raw, report, {horizon});
+      days.push({horizon, target_date: rows[0].target_date, categories: availabilityCategories(rows, report)});
+    }
+    return {run_id: report.run_id, days} satisfies AvailabilityMonth;
+  }
   const all = await datedRows(await load.predictions(), report, params);
   if (path === '/scenario') {
     return simulate(await load.report() as unknown as Report, all, (await import('./fixtures/month.json')).default as unknown as Record<string, [number, number | null][] >, params as ScenarioQuery);

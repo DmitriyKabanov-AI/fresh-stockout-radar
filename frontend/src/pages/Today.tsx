@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, RecoveryProfile } from '../api/types';
+import { useAnalyticsParams, useAvailabilityMonth } from '../api/client';
 import { useReportData } from '../app/ReportContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
@@ -12,6 +13,8 @@ export default function Today({ categories, recovery, category, onCategory, topT
   onCategory: (id: number | null) => void; topTable: ReactNode;
 }) {
   const report = useReportData();
+  const horizon = useAnalyticsParams().horizon ?? 1;
+  const monthly = useAvailabilityMonth(report.run_id);
   const [chosenSlot, setSlot] = useState(() => Math.min(21, report.day_curve.length - 1));
   const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
   const length=CYCLE_SLOTS;
@@ -41,12 +44,25 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const baseline=scenarioCurve(scoped,length,0), scenario=scenarioCurve(changed,length,0);
   const deficit=scenarioCurve(scoped,length), remaining=scenarioCurve(changed,length);
   const covered=Math.max(0,Math.round(deficit[slot]??0)-Math.round(remaining[slot]??0));
+  // У каждого дня собственный ML-прогноз и независимый суточный резерв.
+  // Горизонт выбирает только маркер и детальный срез, а не длину графика.
+  const month = monthly.data?.days.map(day=>{
+    const rows = extendForecastCycle(day.categories,validProfile).filter(c=>category==null||c.category_id===category);
+    const pairs = Math.round(rows.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
+    const daySupplies = supplies.map(s=>({...s,qty:Math.min(pairs,s.qty)}));
+    return {
+      horizon:day.horizon, targetDate:day.target_date,
+      baseline:scenarioCurve(rows,length,0),
+      scenario:scenarioCurve(applySupplyScenario(rows,daySupplies),length,0),
+    };
+  });
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
       scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
         scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} supplies={supplies} scope={scope} night={night}/>
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} supplies={supplies} scope={scope} night={night}
+          month={month} horizon={horizon} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}
   </div>;

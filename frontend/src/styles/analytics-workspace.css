@@ -214,3 +214,16 @@
 .aw-hourly-supply .tick{top:calc(100% + 35px)}
 
 .aw-hourly-supply .tick sup,.aw-supply-info sup{font-size:9px;color:#83acf9;margin-left:2px}
+
+/* Месяц отображается целиком; подсветка — выбранный день, нижний ползунок — его час. */
+.aw-forecast .aw-monthly-availability .aw-month-plot{margin-top:24px;margin-bottom:50px}
+.aw-month-plot .aw-month-selected{position:absolute;inset-block:0;min-width:1px;background:color-mix(in srgb,var(--hour-ok) 11%,transparent);border-inline:1px solid color-mix(in srgb,var(--hour-ok) 55%,transparent);pointer-events:none}
+.aw-month-plot .tick{top:calc(100% + 13px)}
+.aw-month-axis-label{position:absolute;top:calc(100% + 31px);left:50%;transform:translateX(-50%);white-space:nowrap;color:var(--muted);font-size:11px}
+.aw-month-supply-dot{position:absolute;bottom:-4px;width:7px;height:7px;transform:translateX(-50%) rotate(45deg);background:var(--hour-supply);border-radius:1px;z-index:1;opacity:.5}
+.aw-month-supply-dot[data-arrived=true]{opacity:1}
+.aw-monthly-availability .aw-month-detail,.aw-monthly-availability .aw-month-hour-ticks{display:flex;justify-content:space-between;align-items:center;margin-inline:46px 15px;gap:8px;font-size:11px;color:var(--muted)}
+.aw-month-detail b{color:var(--ink);font-size:13px}
+.aw-month-hour-ticks{margin-top:3px}
+.aw-month-feedback{flex:1;min-height:180px;margin-block:20px}
+@media(max-width:600px){.aw-monthly-availability .aw-month-detail,.aw-monthly-availability .aw-month-hour-ticks{margin-inline:35px 11px}}

@@ -183,6 +183,12 @@ export type AvailabilityCounts = [number, number, number, number];
 export interface AvailabilityCategory {
   category_id: number; fact: AvailabilityCounts; forecast: AvailabilityCounts[];
 }
+export interface AvailabilityMonthDay {
+  horizon: number; target_date: string; categories: AvailabilityCategory[];
+}
+export interface AvailabilityMonth {
+  run_id: string; days: AvailabilityMonthDay[];
+}
 export interface AnalyticsStore {
   store_id: number; city_id: number; category_id: number | null; pairs: number;
   observed_pairs: number; observed_stockouts: number; observed_hours: number;

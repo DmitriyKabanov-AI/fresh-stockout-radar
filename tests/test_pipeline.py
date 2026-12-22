@@ -272,6 +272,14 @@ def test_dated_analytics(report, clean):
     from fastapi.testclient import TestClient
     from scripts.api import create_api
     http = TestClient(create_api())
+    monthly = http.get("/analytics/availability-month")
+    assert monthly.status_code == 200
+    month = monthly.json()
+    assert month["run_id"] == report["run_id"]
+    assert [d["horizon"] for d in month["days"]] == list(range(1, 31))
+    for day in month["days"]:
+        assert all(len(c["forecast"]) == 24 for c in day["categories"])
+        assert sum(sum(c["fact"]) for c in day["categories"]) == report["summary"]["pairs"]
     for h in (1, 7, 30):
         params = {"horizon": h, "threshold": 0.3}
         snapshot = http.get("/analytics", params=params)
@@ -289,6 +297,15 @@ def test_dated_analytics(report, clean):
         assert dashboard["trend"][-1]["loss_rate"] == pytest.approx(snap["summary"]["lost_demand"]/snap["summary"]["demand"])
         assert len(dashboard["trend"]) == min(h, 12)
         cats = dashboard["categories"]
+        day = month["days"][h - 1]
+        assert day["target_date"] == snap["target_date"]
+        month_cats = {c["category_id"]: c for c in day["categories"]}
+        assert set(month_cats) == {c["category_id"] for c in cats}
+        for c in cats:
+            other = month_cats[c["category_id"]]
+            assert other["fact"] == c["fact"]
+            for monthly_values, daily_values in zip(other["forecast"], c["forecast"]):
+                assert monthly_values == pytest.approx(daily_values)
         assert sum(sum(c["fact"]) for c in cats) == snap["summary"]["pairs"]
         assert sum(c["fact"][2] for c in cats) == snap["observed_stockouts"]
         # Наличие не зависит от порога предупреждений. Дефицит — факт,

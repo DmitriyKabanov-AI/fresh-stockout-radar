@@ -18,6 +18,8 @@ LIST_FIELDS = [c for c in storage.PREDICTION_COLS
 _cache: dict = {"run_id": None, "rows": []}
 _cache_lock = threading.Lock()
 _analytics_cache: dict = {"key": None, "rows": []}
+_availability_month_cache: dict = {"key": None, "data": None}
+_availability_month_lock = threading.Lock()
 Horizon = Annotated[int | None, Query(ge=1, le=30)]
 Threshold = Annotated[float | None, Query(ge=0, le=1)]
 
@@ -108,6 +110,58 @@ def load_recovery(report: dict) -> dict | None:
     return {k:v for k,v in data.items() if k != "stores"}
 
 
+def add_availability(cats, category, value, probability, onset_dist, slots):
+    """Единый расчёт сегментов наличия для дневного и месячного графика."""
+    cat = cats.get(category)
+    if cat is None:
+        cat = {"category_id": category, "fact": [0, 0, 0, 0],
+               "forecast": [[0.0, 0.0, 0.0, 0.0] for _ in range(slots)]}
+        cats[category] = cat
+    high_risk = probability >= 0.5
+    fact_ix = 3 if value is None else 2 if value > 0 else 1 if high_risk else 0
+    cat["fact"][fact_ix] += 1
+    cumul = 0.0
+    for i, v in enumerate(onset_dist):
+        cumul += v
+        out = probability * min(1.0, max(0.0, cumul))
+        cat["forecast"][i][2] += out
+        cat["forecast"][i][1 if high_risk else 0] += 1 - out
+
+
+def analytics_availability_month(report: dict) -> dict:
+    """Компактный ряд всех дней из сохранённых прогнозов, без пересчёта модели."""
+    import polars as pl
+    path = cfg.ART / report["run_id"] / "analytics_month.parquet"
+    if not path.is_file():
+        raise HTTPException(503, "Срезы месяца ещё не готовы. Выполните в engine: python -m scripts.engine analytics")
+    days = report["holdout"]["days"]
+    slots = len(report["day_curve"])
+    dates = {h: analytics_date(report, h) for h in range(1, days + 1)}
+    key = (report["run_id"], path.stat().st_mtime_ns, days, slots)
+    with _availability_month_lock:
+        if _availability_month_cache["key"] == key:
+            return _availability_month_cache["data"]
+        groups = {h: {} for h in dates}
+        counts = dict.fromkeys(dates, 0)
+        # Только необходимые поля, без массивов профиля, SHAP и других метрик.
+        frame = pl.scan_parquet(path).select(
+            "horizon", "target_date", "first_category_id", "oos_today", "probability", "onset_dist"
+        ).collect()
+        for h, target, category, value, probability, onset in frame.iter_rows():
+            if h not in dates or str(target) != dates[h] or len(onset) != slots:
+                raise HTTPException(503, "Месячный срез не соответствует сохранённому расчёту")
+            counts[h] += 1
+            add_availability(groups[h], category, value, probability, onset, slots)
+        if any(n != report["summary"]["pairs"] for n in counts.values()):
+            raise HTTPException(503, "Месячный срез неполный")
+        result = {"run_id": report["run_id"], "days": [
+            {"horizon": h, "target_date": dates[h], "categories": list(groups[h].values())}
+            for h in dates
+        ]}
+        _availability_month_cache.update(key=key, data=result)
+        return result
+
+
 def analytics_dashboard(report: dict, horizon: int, threshold: float | None, rows: list[dict]) -> dict:
     """Сводки по выбранному срезу. Факт — целевой интервал из сохранённой модели, не live-остатки."""
     import polars as pl
@@ -135,21 +189,9 @@ def analytics_dashboard(report: dict, horizon: int, threshold: float | None, row
     stores = {}
     for row in rows:
         category = row["first_category_id"]
-        cat = cats.setdefault(category, {"category_id": category, "fact": [0, 0, 0, 0],
-                                         "forecast": [[0.0, 0.0, 0.0, 0.0] for _ in range(slots)]})
         value = row["oos_today"]
-        # Порог предупреждения оптимизирует цену ошибок, а не определяет
-        # отсутствие товара. Для витрины риск = вероятность >= 50%.
-        # Фактический дефицит имеет приоритет; неизвестный факт не считаем наличием.
-        high_risk = row["probability"] >= 0.5
-        fact_ix = 3 if value is None else 2 if value > 0 else 1 if high_risk else 0
-        cat["fact"][fact_ix] += 1
-        cumul = 0.0
-        for i, v in enumerate(row["onset_dist"]):
-            cumul += v
-            out = row["probability"] * min(1.0, max(0.0, cumul))
-            cat["forecast"][i][2] += out
-            cat["forecast"][i][1 if high_risk else 0] += 1 - out
+        # Порог предупреждения не меняет группы наличия.
+        add_availability(cats, category, value, row["probability"], row["onset_dist"], slots)
         for cat_id in (None, category):
             key = row["store_id"], cat_id
             store = stores.setdefault(key, {"store_id": row["store_id"], "city_id": row["city_id"],
@@ -291,6 +333,10 @@ def create_api() -> FastAPI:
     @app.get("/analytics")
     def analytics(r: Report, horizon: Annotated[int, Query(ge=1, le=30)], threshold: Threshold = None):
         return analytics_summary(r, horizon, threshold)
+
+    @app.get("/analytics/availability-month")
+    def availability_month(r: Report):
+        return analytics_availability_month(r)
 
     @app.get("/scenario")
     def simulate(r: Report, f: Annotated[Filters, Depends()],
