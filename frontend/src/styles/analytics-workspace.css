@@ -144,7 +144,7 @@
 .aw-hourly-supply button { transition:background .15s, border-color .15s, color .15s }
 .aw-hourly-supply :is(button,input):focus-visible { outline:2px solid var(--hour-ok); outline-offset:3px }
 .aw-hourly-supply button:disabled { opacity:.45 }
-.sh-heading,.sh-date,.sh-legend button,.sh-tip-head,.sh-tip-foot,.aw-month-hour-ticks {
+.sh-heading,.sh-date,.sh-legend :is(button,.sh-loss-item),.sh-tip-head,.sh-tip-foot,.aw-month-hour-ticks {
   display:flex; justify-content:space-between; align-items:center; gap:8px;
 }
 .sh-heading h2 { font:650 18px/1.2 'Golos Text Variable',sans-serif; letter-spacing:-.03em }
@@ -169,11 +169,11 @@
   width:29px; height:29px; border-radius:8px; color:var(--muted); flex:none
 }
 .sh-legend { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
-.sh-legend button,.aw-hour-stats>div {
+.sh-legend :is(button,.sh-loss-item),.aw-hour-stats>div {
   min-width:0; border-radius:11px; background:var(--sunken); border:1px solid #203129;
   padding:11px 13px; color:var(--muted)
 }
-.sh-legend button { font-size:13px; font-weight:500 }
+.sh-legend :is(button,.sh-loss-item) { font-size:13px; font-weight:500 }
 .sh-legend button:hover { border-color:#385248; background:#15251d }
 .sh-legend button[aria-pressed=false] { opacity:.53; background:transparent }
 .sh-legend span { gap:9px }
@@ -278,7 +278,7 @@
   .aw-hour-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .aw-hour-stats>div { padding:10px 12px }
   .aw-hour-stats strong { font-size:21px; margin-block:3px }
-  .sh-legend button { padding:10px; font-size:12px }
+  .sh-legend :is(button,.sh-loss-item) { padding:10px; font-size:12px }
   .sh-legend strong { font-size:18px }
   .sh-toolbar>span { font-size:11px }
   .sh-toolbar button { padding-inline:6px }
@@ -293,7 +293,7 @@
   .sh-time { gap:6px }
   .sh-time b { font-size:15px }
   .sh-legend { gap:7px }
-  .sh-legend button { flex-direction:column; align-items:flex-start; gap:5px }
+  .sh-legend :is(button,.sh-loss-item) { flex-direction:column; align-items:flex-start; gap:5px }
   .sh-legend span { gap:6px; font-size:11px }
   .sh-legend i { width:14px }
   .sh-legend strong { font-size:20px }
@@ -321,7 +321,7 @@
   .sh-toolbar .sh-switch button { flex:1 }
   .sh-date i { display:none }
   .sh-date time { display:block; font-size:11px; color:var(--muted) }
-  .sh-legend button { padding:8px }
+  .sh-legend :is(button,.sh-loss-item) { padding:8px }
   .sh-legend i { width:10px }
   .sh-legend span { font-size:10.5px }
   .aw-supply-plot .tick[data-tiny=false] { display:none }
@@ -332,10 +332,11 @@
 }
 
 /* Потери продаж под легендой, в масштабе текущего графика. */
-.sh-loss { margin-top:10px; padding:10px 12px; border:1px solid var(--line); border-radius:11px; background:var(--sunken); min-width:0 }
+.sh-loss { margin-top:12px; min-width:0 }
 .sh-loss-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 10px; font-size:12px; font-weight:550 }
 .sh-loss-heading small,.sh-loss-missing { font-size:10.5px; font-weight:400; color:var(--quiet) }
-.sh-loss-values { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:8px }
-.sh-loss-values>div { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px; min-width:0; color:var(--muted); font-size:11px }
-.sh-loss-values b { color:var(--accent); font:700 16px/1.2 var(--digits); overflow-wrap:anywhere }
+.sh-loss-values { margin-top:8px }
+.sh-loss-item { flex-wrap:wrap }
+.sh-loss-item i { flex:none }
+.sh-loss-item strong { min-width:0; overflow-wrap:anywhere }
 .sh-loss-missing { display:block; margin-top:6px }
