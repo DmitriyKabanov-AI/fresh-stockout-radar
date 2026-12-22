@@ -233,3 +233,52 @@
 .aw-forecast .aw-monthly-availability .aw-day-plot{margin-top:24px;margin-bottom:50px}
 .aw-day-plot .tick{top:calc(100% + 13px)}
 .aw-period-pending{margin-top:8px;color:var(--muted);font-size:11px}
+
+/* График наличия: компактный инспектор вместо перекрывающих линии подписей. */
+.aw-monthly-availability .aw-period-mode{border-radius:11px;padding:3px;margin-bottom:12px}
+.aw-monthly-availability .aw-period-mode button{min-height:36px;border-radius:8px;font-size:12px}
+.aw-chart-shell{min-width:0;border:1px solid var(--line);border-radius:12px;padding:12px;background:color-mix(in srgb,var(--surface) 93%,#000)}
+.aw-chart-readout{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,var(--line) 75%,transparent)}
+.aw-monthly-availability .aw-chart-readout .aw-month-detail{margin:0;gap:8px;align-items:center;font-size:12px}
+.aw-chart-readout .aw-month-detail b{font-size:14px;letter-spacing:-.02em;color:var(--ink);font-weight:650}
+.aw-chart-readout .aw-hour-legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:0}
+.aw-chart-readout .aw-series{display:grid;grid-template-columns:17px minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0;background:color-mix(in srgb,var(--sunken) 65%,var(--surface));border:1px solid color-mix(in srgb,var(--line) 72%,transparent);border-radius:8px;padding:8px 10px}
+.aw-chart-readout .aw-series span{font-size:11px;line-height:1.3;white-space:normal;display:block}
+.aw-chart-readout .aw-series i{width:17px;border-width:2px;align-self:center}
+.aw-chart-readout .aw-series strong{font-size:16px;line-height:1.2;font-weight:650;letter-spacing:-.025em;white-space:nowrap}
+.aw-chart-readout .aw-series-base strong{color:var(--hour-bad)}
+.aw-chart-readout .aw-series-scenario strong{color:var(--hour-ok)}
+.aw-chart-meta{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;color:var(--muted);font-size:10px;line-height:1.3}
+.aw-chart-supply-key{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.aw-chart-supply-key i{width:7px;height:7px;background:var(--hour-supply);border-radius:2px;transform:rotate(45deg)}
+.aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:clamp(220px,29vw,320px);min-height:0;flex:none;margin:17px 9px 48px 45px;cursor:crosshair}
+.aw-chart-shell .aw-supply-plot .gridline{border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+.aw-chart-shell .aw-supply-plot .gridline[data-zero=true]{border-color:var(--line)}
+.aw-chart-shell .gridline span{right:calc(100% + 9px);font-size:10px;white-space:nowrap}
+.aw-chart-shell .aw-chart-vguide{position:absolute;inset-block:0;width:1px;background:color-mix(in srgb,var(--line) 35%,transparent);pointer-events:none}
+.aw-chart-shell .aw-month-selected{background:color-mix(in srgb,var(--hour-ok) 7%,transparent);border:0}
+.aw-chart-shell .aw-dual-marker{border-left:1px solid color-mix(in srgb,var(--ink) 45%,transparent)}
+.aw-chart-shell .aw-dual-marker i{width:9px;height:9px;border-width:1.5px;background:var(--surface);box-shadow:0 0 0 2px var(--surface)}
+.aw-chart-shell .aw-supply-plot .tick{top:calc(100% + 11px);font-size:10px}
+.aw-chart-shell .tick[data-edge=start]{transform:none}
+.aw-chart-shell .tick[data-edge=end]{transform:translateX(-100%)}
+.aw-chart-shell .aw-month-axis-label{top:calc(100% + 27px);font-size:10px}
+.aw-chart-shell .aw-month-supply-dot{pointer-events:auto}
+.aw-chart-shell[data-mode=month] .aw-month-supply-dot{bottom:-2px;width:2px;height:6px;border-radius:1px;transform:translateX(-50%)}
+.aw-chart-scrubber{padding:9px 0 0;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
+.aw-monthly-availability .aw-chart-scrubber .shelf-range{margin:0 9px 0 45px;width:calc(100% - 54px);height:22px;border-radius:3px}
+.aw-chart-scrubber .shelf-range::-webkit-slider-thumb{width:14px;height:14px;border:2px solid var(--surface);background:var(--hour-ok);box-shadow:0 0 0 1px var(--hour-ok)}
+.aw-chart-scrubber .shelf-range::-moz-range-thumb{width:12px;height:12px;border:2px solid var(--surface);background:var(--hour-ok);box-shadow:0 0 0 1px var(--hour-ok)}
+.aw-monthly-availability .aw-chart-scrubber .aw-month-hour-ticks{margin:2px 9px 0 45px;font-size:10px}
+.aw-chart-shell .aw-month-feedback{margin-block:18px;min-height:180px}
+@media(min-width:1051px){.aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:clamp(260px,27vw,350px)}}
+@media(max-width:600px){
+  .aw-chart-shell{padding:9px}
+  .aw-chart-readout .aw-series{grid-template-columns:13px minmax(0,1fr);gap:4px 6px;padding:7px 8px}
+  .aw-chart-readout .aw-series i{width:13px}
+  .aw-chart-readout .aw-series strong{grid-column:2;font-size:14px}
+  .aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:230px;margin-left:35px;margin-right:5px}
+  .aw-chart-shell .gridline span{right:calc(100% + 6px);font-size:9px}
+  .aw-monthly-availability .aw-chart-scrubber .shelf-range{margin-inline:35px 5px;width:calc(100% - 40px)}
+  .aw-monthly-availability .aw-chart-scrubber .aw-month-hour-ticks{margin-inline:35px 5px}
+}
