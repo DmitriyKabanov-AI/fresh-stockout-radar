@@ -1,8 +1,8 @@
 import { Download, RotateCcw } from 'lucide-react';
-import { downloadCsv } from '../monitoring/ReportTools';
+import { downloadRiskExcel, parseRiskCsv, riskHeaders } from './riskExcel';
 import { useEffect, useState } from 'react';
 import type { Report, PredictionPage } from '../../api/types';
-import { Button, Field, buttonClass, ripple } from '../../components/ui';
+import { Button, Field } from '../../components/ui';
 import { exportUrl, useAnalyticsParams } from '../../api/client';
 import type { PredictionQuery } from '../../api/types';
 import { categoryName, cityName, percent, slotTime } from '../../lib/format';
@@ -55,35 +55,30 @@ export function RiskFilters({
   const commitRisk = (value: number) => {
     onChange({ risk: value || undefined, alerts: false });
   };
-  async function exportMock() {
-    const { handle } = await import('../../mocks/handlers');
-    const page = (await handle('/predictions', { ...query, ...scope, offset: 0, limit: Infinity })) as PredictionPage;
-    downloadCsv('stockout_' + report.target_date, [
-      [
-        'Дата',
-        'Город',
-        'Магазин',
-        'Товар',
-        'Факт часов дефицита',
-        'Риск',
-        'Закончится около',
-        'Часов без товара',
-        'Потери спроса',
-        'Прогноз спроса',
-      ],
-      ...page.rows.map((r) => [
-        r.target_date,
-        r.city_id,
-        r.store_id,
-        r.product_id,
-        r.oos_today,
-        r.probability,
-        slotTime(r.onset_slot),
-        r.expected_hours,
-        r.lost_demand,
-        r.demand_forecast,
-      ]),
-    ]);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function exportExcel() {
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = { ...query, ...scope, limit: undefined, offset: undefined };
+      if (__MOCK__) {
+        const { handle } = await import('../../mocks/handlers');
+        const page = (await handle('/predictions', { ...params, offset: 0, limit: Infinity })) as PredictionPage;
+        downloadRiskExcel('stockout_' + report.target_date, [riskHeaders, ...page.rows.map(r => [
+          r.target_date, r.city_id, r.store_id, r.product_id, r.oos_today, r.probability,
+          slotTime(r.onset_slot), r.expected_hours, r.lost_demand, r.demand_forecast,
+        ])]);
+      } else {
+        const response = await fetch(exportUrl(params));
+        if (!response.ok) throw new Error('Не удалось получить выгрузку (HTTP ' + response.status + ').');
+        downloadRiskExcel('stockout_' + report.target_date, parseRiskCsv(await response.text()));
+      }
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Не удалось скачать Excel.');
+    } finally {
+      setExporting(false);
+    }
   }
   return (
     <div className="filters">
@@ -149,9 +144,7 @@ export function RiskFilters({
             }}
           />
         </Field>
-      </div>
-      <div className="filter-actions">
-        <label className="flex h-10 cursor-pointer items-center gap-2 text-sm">
+        <label className="risk-filter-check flex h-10 cursor-pointer items-center gap-2 text-sm">
           <input
             type="checkbox"
             className="plain-range size-4"
@@ -167,32 +160,22 @@ export function RiskFilters({
           />
           Только предупреждения от {percent(report.cost.threshold, 1)}
         </label>
-        <label className="flex h-10 cursor-pointer items-center gap-2 text-sm">
+        <label className="risk-filter-check flex h-10 cursor-pointer items-center gap-2 text-sm">
           <input type="checkbox" className="plain-range size-4" checked={!!query.observed_only} onChange={e=>onChange({observed:e.target.checked,sort:e.target.checked ? "oos_today" : undefined,order:undefined})}/>
           Только фактический дефицит
         </label>
-        <div className="flex flex-wrap gap-2">
+        <div className="risk-filter-buttons">
           <Button onClick={onReset}>
             <RotateCcw size={15} />
             Сбросить
           </Button>
-          {__MOCK__ ? (
-            <Button variant="primary" onClick={exportMock}>
-              <Download size={15} />
-              CSV
-            </Button>
-          ) : (
-            <a
-              href={exportUrl({ ...query, ...scope, limit: undefined, offset: undefined })}
-              onPointerDown={ripple}
-              className={buttonClass('primary')}
-            >
-              <Download size={15} />
-              CSV
-            </a>
-          )}
+          <Button variant="primary" onClick={exportExcel} disabled={exporting} title="Скачать отфильтрованные позиции в Excel (.xlsx)">
+            <Download size={15} />
+            {exporting ? 'Загрузка…' : 'Excel'}
+          </Button>
         </div>
       </div>
+      {exportError && <p role="alert" className="mt-2 text-sm text-beet">{exportError}</p>}
     </div>
   );
 }

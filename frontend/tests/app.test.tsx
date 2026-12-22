@@ -730,3 +730,45 @@ it('ручной риск с точностью 0,1 п.п. и предупреж
     expect(q.get('observed_only')).toBe('true');
   });
 });
+
+it('фильтры и Excel в одной сетке, скачивание использует всю отфильтрованную выборку', async () => {
+  const user = userEvent.setup();
+  open('/risks?risk=0.431&observed=1&city=0');
+  const button = await screen.findByRole('button', {name:'Excel'});
+  const grid = button.closest('.filter-fields');
+  expect(grid).toContainElement(screen.getByRole('checkbox', {name:'Только фактический дефицит'}));
+  expect(grid).toContainElement(screen.getByRole('button', {name:'Сбросить'}));
+  const {riskHeaders} = await import('../src/features/risks/riskExcel');
+  const originalFetch=globalThis.fetch;
+  const fetchMock=vi.fn((url: string, init?:RequestInit) => {
+    if(url.includes('/predictions.csv?')){
+      requests.push(url);
+      return Promise.resolve(new Response(riskHeaders.join(';')+'\n2025-05-28;0;2;3;2;0,4310;12:00;1,5000;0,5000;3,0000\n'));
+    }
+    return originalFetch(url,init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const oldCreate=Object.getOwnPropertyDescriptor(URL,'createObjectURL');
+  const oldRevoke=Object.getOwnPropertyDescriptor(URL,'revokeObjectURL');
+  const create=vi.fn(()=> 'blob:excel-test');
+  Object.defineProperty(URL,'createObjectURL',{configurable:true,value:create});
+  Object.defineProperty(URL,'revokeObjectURL',{configurable:true,value:vi.fn()});
+  let name='';
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(function(this:HTMLAnchorElement){name=this.download;});
+  try {
+    await user.click(button);
+    await waitFor(()=>expect(create).toHaveBeenCalledOnce());
+    expect(name).toMatch(/^stockout_.*\.xlsx$/);
+    const q=new URL(requests.find(r=>r.includes('/predictions.csv?'))!,'http://x').searchParams;
+    expect(q.get('min_risk')).toBe('0.431');
+    expect(q.get('observed_only')).toBe('true');
+    expect(q.get('city')).toBe('0');
+    expect(q.has('limit')).toBe(false);
+    expect(q.has('offset')).toBe(false);
+  } finally {
+    click.mockRestore();
+    if(oldCreate) Object.defineProperty(URL,'createObjectURL',oldCreate); else Reflect.deleteProperty(URL,'createObjectURL');
+    if(oldRevoke) Object.defineProperty(URL,'revokeObjectURL',oldRevoke); else Reflect.deleteProperty(URL,'revokeObjectURL');
+    vi.stubGlobal('fetch',originalFetch);
+  }
+});
