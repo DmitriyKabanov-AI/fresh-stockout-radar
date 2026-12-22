@@ -1,5 +1,5 @@
 import { expect,it } from 'vitest';
-import { allocateOrders,planOrders,summarize } from '../src/features/forecast/procurement';
+import { allocateOrders,allocateScenarioOrders,baseOrderAmount,orderAmountForPercent,orderPercentForAmount,planOrders,summarize } from '../src/features/forecast/procurement';
 const source={date:'2025-05-22',city:0,store:4,product:8,risk:.4,onset:'12:00',demand:10,loss:3.25};
 it('заказ на основе уже взвешенных потерь, с резервом и подтверждённым пополнением',()=>{
   const [r]=planOrders([source],20,{'2025-05-22:4:8':1});
@@ -33,4 +33,21 @@ it('излишек одного товара не закрывает дефиц�
   const result=allocateOrders(rows,0);
   expect(result[0].reserveAfter).toBe(95.75);
   expect(result[1].after).toBe(3.25);
+});
+
+it('сценарный объём и отклонение взаимно переводятся без потери заказа',()=>{
+  const rows=planOrders([source,{...source,product:9}],0,{'2025-05-22:4:8':1});
+  const base=baseOrderAmount(rows);
+  expect(base).toBe(5.5);
+  expect(orderAmountForPercent(base,-50)).toBe(2.75);
+  expect(orderPercentForAmount(base,2.75)).toBe(-50);
+  expect(orderAmountForPercent(base,100)).toBe(11);
+  const low=allocateScenarioOrders(rows,2.75);
+  expect(low.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(2.75);
+  expect(low.reduce((a,r)=>a+r.after,0)).toBeCloseTo(2.75);
+  const high=allocateScenarioOrders(rows,11);
+  expect(high.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(11);
+  expect(high.reduce((a,r)=>a+r.after,0)).toBe(0);
+  expect(high.reduce((a,r)=>a+r.reserveAfter,0)).toBeCloseTo(5.5);
+  expect(orderAmountForPercent(0,50)).toBe(0);
 });

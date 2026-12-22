@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowDown, Download, PackagePlus, Search, Store, Target, TrendingDown } from 'lucide-react';
+import { ArrowDown, Download, PackagePlus, Search, Store, Target, TrendingDown } from 'lucide-react';
 import type { ProcurementRow } from './procurement';
-import { allocateOrders, planOrders, summarize } from './procurement';
+import { allocateScenarioOrders, baseOrderAmount, orderAmountForPercent, orderPercentForAmount, planOrders, summarize } from './procurement';
 import type { Report, ScenarioResult } from '../../api/types';
 import { Button, Field, Panel } from '../../components/ui';
 import { cityName, formatFull, number, percent } from '../../lib/format';
@@ -26,12 +26,18 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
   const [sort,setSort]=useState<Sort>('suggested');
   const [store,setStore]=useState<number|undefined>();
   const [page,setPage]=useState(0);
-  const [orderLimit,setOrderLimit]=useState<number|undefined>();
-  const planned=useMemo(()=>planOrders(rows,reserve,confirmed),[rows,reserve,confirmed]);
+  const [orderDraft,setOrderDraft]=useState<string|undefined>();
+  const planned=useMemo(()=>planOrders(rows,0,confirmed),[rows,confirmed]);
   // The dropdown includes every store in the applied ML scope, even if a local risk filter excludes it.
   const stores=useMemo(()=>[...new Set(rows.map(r=>r.store))].sort((a,b)=>a-b),[rows]);
   const selection=useMemo(()=>planned.filter(r=>r.risk>=minRisk && (store===undefined||store===r.store)&&(!search.trim()||[String(r.store),String(r.product), 'магазин '+r.store,'товар '+r.product].some(s=>s.includes(search.trim().toLowerCase())))),[planned,minRisk,store,search]);
-  const filtered=useMemo(()=>allocateOrders(selection,orderLimit).sort((a,b)=>(sort==='suggested'?b.ordered-a.ordered:b[sort]-a[sort])||a.store-b.store||a.product-b.product),[selection,orderLimit,sort]);
+  const base=useMemo(()=>baseOrderAmount(selection),[selection]);
+  const automaticOrder=orderAmountForPercent(base,reserve);
+  const orderAmount=base>0?(orderDraft===undefined||orderDraft===''?automaticOrder:Math.round(Math.max(0,Number(orderDraft)||0)*100)/100):0;
+  const effectiveReserve=base?orderPercentForAmount(base,orderAmount):0;
+  const rangeMax=Math.max(50,Math.ceil((Math.max(effectiveReserve,reserve)-1e-8)/50)*50);
+  const reserveText=(effectiveReserve>0.005?'+':'')+number(effectiveReserve,2)+'%';
+  const filtered=useMemo(()=>allocateScenarioOrders(selection,orderAmount).sort((a,b)=>(sort==='suggested'?b.ordered-a.ordered:b[sort]-a[sort])||a.store-b.store||a.product-b.product),[selection,orderAmount,sort]);
   // One selection for the KPI, coverage, calculation, table and Excel, before pagination.
   const totals=useMemo(()=>summarize(filtered),[filtered]);
   const scenario=useMemo(()=>filtered.reduce((a,r)=>({
@@ -42,7 +48,7 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
   const orderStores=useMemo(()=>new Set(filtered.filter(r=>r.ordered>0).map(r=>r.store)).size,[filtered]);
   const maxPage=Math.max(0,Math.ceil(filtered.length/PAGE)-1);
   const safePage=Math.min(page,maxPage);
-  const exportPlan=()=>downloadRiskExcel('purchase-plan_'+result.target_date+'_reserve-'+reserve+'pct',[
+  const exportPlan=()=>downloadRiskExcel('purchase-plan_'+result.target_date+'_reserve-'+effectiveReserve.toFixed(2)+'pct',[
     ['Дата','Город ID','Магазин ID','Товар ID','Учтено, норм. ед.','Риск','Ориентир начала','Спрос, норм. ед.','Потери, норм. ед.','Доп. заказ, норм. ед.'],
     ...filtered.map(r=>[r.date,r.city,r.store,r.product,r.confirmed,r.risk,r.risk>=result.threshold?r.onset:null,r.demand,r.loss,r.ordered])
   ]);
@@ -65,30 +71,33 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
       </div>
       <div className="fp-order-kpis num" aria-live="polite">
         <div><span><PackagePlus size={16}/> Планируемый заказ</span><strong className="text-leaf">{number(scenario.ordered,2)}</strong><small>норм. ед. · {number(scenario.count)} позиций</small></div>
-        <div><span><TrendingDown size={16}/> Исходный дефицит ML</span><strong className="text-beet">{number(totals.loss,2)}</strong><small>до доп. пополнений · норм. ед.</small></div>
+        <div><span><TrendingDown size={16}/> Остаточный дефицит</span><strong className={scenario.after>1e-8?'text-beet':'text-leaf'}>{number(scenario.after,2)}</strong><small>из {number(totals.loss,2)} норм. ед. по ML</small></div>
         <div><span><Target size={16}/> Спрос на дату</span><strong>{number(totals.demand,2)}</strong><small>норм. ед. · {number(filtered.length)} пар</small></div>
         <div><span><Store size={16}/> Магазины к пополнению</span><strong>{number(orderStores)}</strong><small>из {number(selectedStores)} в выборке</small></div>
       </div>
       <div className="fp-order-body">
         <section className="fp-order-controls" aria-label="Условия заказа">
           <h3>Условия заказа</h3>
-          <Field label={'Резерв сверх ожидаемых потерь · '+reserve+'%'}>
-            <input type="range" min="0" max="50" step="5" className="plain-range" value={reserve} onChange={e=>setReserve(Number(e.target.value))}/>
+          <Field label={'Отклонение от заказа без резерва · '+reserveText}>
+            <input type="range" min="-100" max={rangeMax} step="any" className="plain-range" value={effectiveReserve} disabled={!base}
+              onChange={e=>{setOrderDraft(undefined);setReserve(Number(e.target.value));}}/>
           </Field>
-          <div className="fp-scale"><span>Без резерва</span><span>+50%</span></div>
+          <div className="fp-scale" style={{position:'relative'}}><span>−100%</span>{rangeMax<=400&&<span style={{position:'absolute',left:10000/(100+rangeMax)+'%',transform:'translateX(-50%)'}}>0%</span>}<span>+{rangeMax}%</span></div>
           <div className="fp-plan-volume">
             <label htmlFor="fp-order-limit">Лимит нового заказа, норм. ед.</label>
             <div className="fp-order-limit-row">
-              <input id="fp-order-limit" className="field num" type="number" min="0" step="0.01" value={orderLimit??''}
-                placeholder={String(Math.round(totals.suggested*100)/100)} onChange={e=>setOrderLimit(e.target.value===''?undefined:Math.max(0,e.target.valueAsNumber||0))}/>
-              <Button onClick={()=>setOrderLimit(undefined)} disabled={orderLimit===undefined}>Авто</Button>
+              <input id="fp-order-limit" className="field num" type="number" min="0" step="0.01" disabled={!base}
+                value={orderDraft!==undefined&&base?orderDraft:String(orderAmount)}
+                onChange={e=>{const v=e.target.value;if(v===''||Number.isFinite(Number(v))&&Number(v)>=0)setOrderDraft(v);}}
+                onBlur={()=>{if(orderDraft!==undefined)setOrderDraft(orderDraft===''?undefined:String(orderAmount));}}/>
+              <Button onClick={()=>{setOrderDraft(undefined);setReserve(0);}} disabled={!base||orderDraft===undefined&&Math.abs(reserve)<1e-8}>Авто</Button>
             </div>
-            <small>{orderLimit===undefined?'Авто: заказ покрывает дефицит и выбранный резерв.':'Заказ ограничен введённым объёмом, сначала закрывается дефицит.'}</small>
+            <small>{!base?'Нет незакрытого дефицита для расчёта процента.':effectiveReserve<-.005?'Отрицательный процент — заказ меньше объёма для покрытия дефицита.':'Положительный процент — резерв сверх заказа без резерва.'}</small>
           </div>
           <div className="fp-math num" aria-live="polite">
             <div><span>Уже учтено пополнений</span><b>{number(totals.confirmed,2)}</b></div>
             <div><span>Дефицит до нового заказа</span><b>{number(totals.remaining,2)}</b></div>
-            <div className="fp-math-total"><span>Рекомендовано с резервом</span><b>{number(totals.suggested,2)}</b></div>
+            <div className="fp-math-total"><span>Заказ без резерва (0%)</span><b>{number(base,2)}</b></div>
           </div>
         </section>
         <section className="fp-order-effect" aria-label="Эффект планируемого заказа" aria-live="polite">
@@ -106,11 +115,10 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
           <div className="fp-effect-status" data-short={scenario.after>1e-8}>
             {!filtered.length?'Нет позиций в выборке.':scenario.after>1e-8?<>Для закрытия ожидаемого дефицита требуется ещё <b>{number(scenario.after,2)} норм. ед.</b></>:<>Ожидаемый дефицит закрывается. {scenario.reserve>1e-8?<>Резерв сверх спроса — <b>{number(scenario.reserve,2)} норм. ед.</b></>:'Дополнительного резерва нет.'}</>}
           </div>
-          <p className="fp-effect-note">Недостача до рекомендованного заказа с резервом: <b className="num">{number(Math.max(0,totals.suggested-scenario.ordered),2)} норм. ед.</b></p>
+          <p className="fp-effect-note">Недостача до заказа без резерва: <b className="num">{number(Math.max(0,base-scenario.ordered),2)} норм. ед.</b></p>
         </section>
       </div>
       <div className="fp-order-notes">
-        <p className="fp-unit-note"><AlertTriangle size={16}/><span>Сценарная оценка при своевременном пополнении. Единицы нормализованы, фактические остатки и упаковки неизвестны. Введённые пополнения сохраняются только до выхода со вкладки.</span></p>
         <details className="fp-formula"><summary>Как рассчитывается объём?</summary><p>Для каждой пары: ожидаемые потери × (1 + резерв) минус учтённое пополнение, не ниже нуля, с округлением вверх до 0,01 норм. ед. При ограничении объёма сначала пропорционально закрывается дефицит каждой пары, затем формируется резерв. Остаток одной пары не закрывает дефицит другой. Прогноз ML не меняется; результат не гарантирует предотвращения потерь.</p></details>
       </div>
     </section>
