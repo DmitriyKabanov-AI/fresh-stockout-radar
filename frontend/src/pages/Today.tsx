@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, RecoveryProfile } from '../api/types';
 import { useAnalyticsParams, useAvailabilityMonth } from '../api/client';
 import { useReportData } from '../app/ReportContext';
+import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
@@ -14,9 +15,16 @@ export default function Today({ categories, recovery, category, onCategory, topT
 }) {
   const report = useReportData();
   const horizon = useAnalyticsParams().horizon ?? 1;
+  const {draft, patch, maxDays, targetDate} = useForecastSelection();
   const monthly = useAvailabilityMonth(report.run_id);
   const [chosenSlot, setSlot] = useState(() => Math.min(21, report.day_curve.length - 1));
   const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
+  // Общая шкала меняет ту же дату, что и ползунок горизонта.
+  // Запрос дневных срезов остаётся в Analytics (с прежним debounce).
+  function selectPeriod(day:number, hour:number) {
+    setSlot(hour);
+    if(day!==draft.days)patch({days:day});
+  }
   const length=CYCLE_SLOTS;
   const modelSlots=report.day_curve.length;
   const validProfile=recovery?.run_id===report.run_id?recovery:null;
@@ -62,7 +70,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
         scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} supplies={supplies} scope={scope} night={night}
-          month={month} horizon={horizon} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
+          month={month} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}
   </div>;

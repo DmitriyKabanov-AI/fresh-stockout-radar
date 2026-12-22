@@ -227,3 +227,9 @@
 .aw-month-hour-ticks{margin-top:3px}
 .aw-month-feedback{flex:1;min-height:180px;margin-block:20px}
 @media(max-width:600px){.aw-monthly-availability .aw-month-detail,.aw-monthly-availability .aw-month-hour-ticks{margin-inline:35px 11px}}
+
+.aw-monthly-availability .aw-period-mode{display:flex;flex:0 0 auto;align-self:stretch;width:100%;margin-bottom:6px;min-width:0}
+.aw-monthly-availability .aw-period-mode button{flex:1;min-width:0;white-space:nowrap;padding-inline:8px}
+.aw-forecast .aw-monthly-availability .aw-day-plot{margin-top:24px;margin-bottom:50px}
+.aw-day-plot .tick{top:calc(100% + 13px)}
+.aw-period-pending{margin-top:8px;color:var(--muted);font-size:11px}

@@ -41,8 +41,9 @@ beforeEach(() => {
 it('почасовой график, кольцо и категории синхронны; сегменты интерактивны', async () => {
   const user = userEvent.setup();
   open('/analytics');
-  const slider = await screen.findByRole('slider', { name: 'Время' });
   const avail = await screen.findByRole('region',{name:'Наличие на полках'});
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  const slider = within(avail).getByRole('slider', { name: 'Время' });
   const data = await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
   const { number, percent } = await import('../src/lib/format');
   const counts = (slot:number) => data.dashboard.categories.reduce((a,c)=>a.map((v,i)=>v+c.forecast[slot][i]),[0,0,0,0]);
@@ -76,6 +77,7 @@ it('поставки меняют сценарий и кольцо только 
   const user=userEvent.setup();
   open('/analytics');
   const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
   const slider=within(avail).getByRole('slider',{name:'Время'});
   const sw=within(avail).getByRole('switch',{name:'Учитывать поставку в 06:00'});
   const {number}=await import('../src/lib/format');
@@ -116,8 +118,8 @@ it('поставки меняют сценарий и кольцо только 
   expect(nightCurve[23]).toBeGreaterThan(nightCurve[15]);
   expect(number(nightCurve[23])).toBe(number(data.day_curve[23].pairs));
   const midnight=within(avail).getByRole('switch',{name:'Учитывать поставку в 00:00'});
-  await waitFor(()=>expect(avail.querySelector('.aw-month-plot')).toHaveAttribute('data-points','720'));
-  expect([...avail.querySelectorAll('.aw-supply-plot .tick')].map(e=>e.textContent)).toEqual(['1','5','10','15','20','25','30']);
+  expect(avail.querySelector('.aw-day-plot')).toHaveAttribute('data-points','24');
+  expect([...avail.querySelectorAll('.aw-supply-plot .tick')].map(e=>e.textContent)).toEqual(['00:00','03:00','06:00','09:00','12:00','15:00','18:00','21:00','23:00']);
   expect([...avail.querySelectorAll('.aw-month-hour-ticks span')].map(e=>e.textContent)).toEqual(['00:00','06:00','12:00','18:00','23:00']);
   fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 00:00'}),{target:{value:'20'}});
   await user.click(midnight);
@@ -136,6 +138,64 @@ it('поставки меняют сценарий и кольцо только 
   const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));
   expect(shares).toEqual([...shares].sort((a,b)=>a-b));
   expect(document.querySelector('.radar-brand-logo svg')).toBeInTheDocument();
+});
+
+it('масштабы графика: весь месяц и часы выбранного дня синхронизированы с горизонтом', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  const panel=within(avail).getByRole('region',{name:'Наличие по часам'});
+  const controls=within(panel);
+  const horizon=within(avail).getByRole('slider',{name:'Дней до прогноза'});
+  const whole=controls.getByRole('button',{name:'Весь период'});
+  const day=controls.getByRole('button',{name:'Выбранный день'});
+  await waitFor(()=>expect(panel.querySelector('.aw-month-plot')).toHaveAttribute('data-points','720'));
+  expect(whole).toHaveAttribute('aria-pressed','true');
+  const period=controls.getByRole('slider',{name:'Час периода'});
+  expect(period).toHaveAttribute('max','719');
+  expect(period).toHaveValue('165'); // день 7, 21:00
+  const path=()=>panel.querySelector('[data-series="baseline"]')?.getAttribute('d');
+  const monthPath=path();
+  fireEvent.change(period,{target:{value:'719'}});
+  expect(horizon).toHaveValue('30');
+  expect(period).toHaveAttribute('aria-valuetext',expect.stringContaining('23:00'));
+  expect(controls.getByRole('button',{name:'На час позже'})).toBeDisabled();
+  expect(panel.querySelector('.aw-month-selected')).toHaveAttribute('data-horizon','30');
+  await screen.findByRole('heading',{name:'Факт и прогноз на 20 июня 2025'});
+  expect(path()).toEqual(monthPath);
+  const lastDay=await handle('/analytics',{horizon:30}) as import('../src/api/types').AnalyticsSnapshot;
+  const {number}=await import('../src/lib/format');
+  const sumAvailable=(h:number)=>number(lastDay.dashboard.categories.reduce((v,c)=>v+c.forecast[h][0],0));
+  expect(panel.querySelector('.aw-hour-ok-val')).toHaveTextContent(sumAvailable(23));
+
+  await user.click(day);
+  expect(day).toHaveAttribute('aria-pressed','true');
+  expect(panel.querySelector('.aw-day-plot')).toHaveAttribute('data-points','24');
+  expect(path()?.match(/M/g)).toHaveLength(1);
+  const hours=controls.getByRole('slider',{name:'Время'});
+  expect(hours).toHaveValue('23');
+  expect(hours).toHaveAttribute('max','23');
+  const requestCount=requests.filter(r=>r.includes('/analytics?')).length;
+  fireEvent.change(hours,{target:{value:'0'}});
+  expect(horizon).toHaveValue('30');
+  expect(controls.getByRole('button',{name:'На час раньше'})).toBeDisabled();
+  expect(panel.querySelector('.aw-hour-ok-val')).toHaveTextContent(sumAvailable(0));
+  expect(requests.filter(r=>r.includes('/analytics?'))).toHaveLength(requestCount);
+  await user.click(whole);
+  expect(controls.getByRole('slider',{name:'Час периода'})).toHaveValue('696');
+  expect(path()).toEqual(monthPath);
+  await user.click(controls.getByRole('button',{name:'На час раньше'}));
+  expect(horizon).toHaveValue('29');
+  expect(controls.getByRole('slider',{name:'Час периода'})).toHaveValue('695');
+  expect(controls.getByRole('slider',{name:'Час периода'})).toHaveAttribute('aria-valuetext',expect.stringContaining('23:00'));
+  await screen.findByRole('heading',{name:'Факт и прогноз на 19 июня 2025'});
+  // Верхний ползунок тоже меняет день, сохраняя час и режим.
+  fireEvent.change(horizon,{target:{value:'1'}});
+  expect(controls.getByRole('slider',{name:'Час периода'})).toHaveValue('23');
+  await screen.findByRole('heading',{name:'Факт и прогноз на 22 мая 2025'});
+  fireEvent.change(controls.getByRole('slider',{name:'Час периода'}),{target:{value:'0'}});
+  expect(controls.getByRole('button',{name:'На час раньше'})).toBeDisabled();
+  expect(requests.filter(r=>r.includes('/analytics/availability-month'))).toHaveLength(1);
 });
 
 it('горизонт аналитики сохраняет ползунок и обновляет все срезы и дату сценария', async () => {
