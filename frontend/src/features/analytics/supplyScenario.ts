@@ -80,5 +80,5 @@ export function applySupplyScenario(categories: AvailabilityCategory[], supplies
   }));
 }
 
-export const scenarioCurve = (categories: AvailabilityCategory[], slots: number) =>
-  Array.from({length:slots},(_,i)=>categories.reduce((n,c)=>n+(c.forecast[i]?.[2] ?? 0),0));
+export const scenarioCurve = (categories: AvailabilityCategory[], slots: number, segment: 0 | 2 = 2) =>
+  Array.from({length:slots},(_,i)=>categories.reduce((n,c)=>n+(c.forecast[i]?.[segment] ?? 0),0));

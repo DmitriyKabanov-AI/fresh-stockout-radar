@@ -6,15 +6,15 @@ import { number, slotTime } from '../../lib/format';
 import { Button, Panel } from '../ui';
 
 /** Сравнение базового ML-прогноза и условного сценария доп. поставок. */
-export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies, scope, night }: {
+export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, supplies, scope, night }: {
   report: Report; slot: number; onChange: (slot: number) => void;
-  baseline: number[]; scenario: number[]; supplies: Supply[]; scope: string; night:NightCoverage;
+  baseline: number[]; scenario: number[]; covered: number; supplies: Supply[]; scope: string; night:NightCoverage;
 }) {
   const id = useId().replaceAll(':', '');
   const modelSlots=report.day_curve.length;
   const last=CYCLE_SLOTS-1;
   const curve=Array.from({length:CYCLE_SLOTS},(_,slot)=>({slot,label:slotTime(slot)}));
-  const peak = Math.max(4, ...baseline);
+  const peak = Math.max(4, ...baseline, ...scenario);
   const step = Math.pow(10, Math.floor(Math.log10(peak / 4)));
   const top = Math.ceil(peak / (4 * step)) * 4 * step;
   const x = (i: number) => last>0 ? (i * 100) / last : 0;
@@ -22,7 +22,6 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
   const line = (values:number[]) => values.map((v, i) => (i ? 'L' : 'M') + x(i) + ' ' + y(v)).join(' ');
   const base=baseline[slot]??0, adjusted=scenario[slot]??0;
   const different=Math.round(base)!==Math.round(adjusted);
-  const covered=Math.max(0,Math.round(base)-Math.round(adjusted));
   const enabled=supplies.filter(s=>s.enabled&&s.qty>0).sort((a,b)=>a.slot-b.slot);
   const next=enabled.find(s=>s.slot>slot);
   const capacity=enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
@@ -41,16 +40,16 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
     onChange(Math.max(0, Math.min(last, Math.round(((e.clientX - rect.left) / rect.width) * last))));
   }
   return (
-    <Panel className="shelf aw-hourly-supply" title="Дефицит по часам"
-      note={'Цикл 00:00–23:00, в позициях · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':night==='model'?' · ML на 24 часа':'')}
+    <Panel className="shelf aw-hourly-supply" title="Наличие по часам"
+      note={'Цикл 00:00–23:00 · В наличии (без группы риска) · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':night==='model'?' · ML на 24 часа':'')}
       action={<div className="time-nav num">
         <Button icon disabled={!slot} aria-label="На час раньше" onClick={()=>onChange(slot-1)}><ChevronLeft size={16}/></Button>
         <b>{slotTime(slot)}</b>
         <Button icon disabled={slot===last} aria-label="На час позже" onClick={()=>onChange(slot+1)}><ChevronRight size={16}/></Button>
       </div>}>
       <div className="aw-hour-legend">
-        <span><i className="aw-hour-base"/>Прогноз без поставок</span>
-        <span><i className="aw-hour-adjusted"/>Прогноз с поставками</span>
+        <span><i className="aw-hour-base"/>Наличие без поставок</span>
+        <span><i className="aw-hour-adjusted"/>Наличие с поставками</span>
         <span><i className="aw-hour-delivery"/>Объём пополнения</span>
       </div>
       <div className="plot num aw-supply-plot" style={{'--flag-lanes':Math.max(1,lanes.length)} as CSSProperties}
@@ -68,14 +67,14 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, supplies,
           <span title={'Сценарное пополнение в '+slotTime(s.slot)+' · '+number(s.qty)+' поз.'}>+{number(s.qty)}</span><i/>
         </div>)}
         <div className="plot-marker aw-dual-marker" data-edge={edge(slot)} style={{left:x(slot)+'%'}}>
-          {different&&<><i className="aw-dot-base" style={{top:y(base)+'%'}}/><b className="aw-label-base" style={{top:y(base)+'%'}}>{number(base)}</b></>}
+          {different&&<><i className="aw-dot-base" style={{top:y(base)+'%'}}/><b className="aw-label-base" data-separated="true" style={{top:y(base)+'%'}}>{number(base)}</b></>}
           <i className="aw-dot-scenario" style={{top:y(adjusted)+'%'}}/>
-          <b className="aw-label-scenario" data-separated={different} data-low={y(adjusted)>91} style={{top:y(adjusted)+'%'}}>{number(adjusted)}</b>
+          <b className="aw-label-scenario" style={{top:y(adjusted)+'%'}}>{number(adjusted)}</b>
         </div>
         {curve.map((p,i)=>((i%3===0&&last-i>2)||i===last)&&<span key={i} className={'tick '+(i%6&&i!==last?'hidden sm:inline':'')} style={{left:x(i)+'%'}}>{p.label}</span>)}
       </div>
       <input type="range" min={0} max={Math.max(0,last)} value={slot} onChange={e=>onChange(Number(e.target.value))}
-        aria-label="Время" aria-valuetext={slotTime(slot)+(slot>=modelSlots?(night==='missing'?', ночной профиль недоступен':', ночная историческая оценка'):', прогноз')+' дефицита по '+number(adjusted)+' позициям'} className="shelf-range"
+        aria-label="Время" aria-valuetext={slotTime(slot)+(slot>=modelSlots?(night==='missing'?', ночной профиль недоступен':', ночная историческая оценка'):', прогноз')+' наличия '+number(adjusted)+' позиций без группы риска'} className="shelf-range"
         style={{backgroundSize:x(slot)+'% 5px, 100% 5px'}}/>
       <div className="aw-hour-stats num" aria-live="polite">
         <div><small>Без поставок</small><strong className="aw-hour-bad-val">{number(base)}</strong></div>

@@ -37,13 +37,16 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const changed=applySupplyScenario(scoped,supplies);
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
   const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
-  const baseline=scenarioCurve(scoped,length), scenario=scenarioCurve(changed,length);
+  // Кривая наличия использует тот же зелёный сегмент, что и кольцо.
+  const baseline=scenarioCurve(scoped,length,0), scenario=scenarioCurve(changed,length,0);
+  const deficit=scenarioCurve(scoped,length), remaining=scenarioCurve(changed,length);
+  const covered=Math.max(0,Math.round(deficit[slot]??0)-Math.round(remaining[slot]??0));
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
       scenarioActive={supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={Math.max(0,Math.round(baseline[slot]??0)-Math.round(scenario[slot]??0))} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} supplies={supplies} scope={scope} night={night}/>
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} supplies={supplies} scope={scope} night={night}/>
       </div>}/>
     {topTable}
   </div>;

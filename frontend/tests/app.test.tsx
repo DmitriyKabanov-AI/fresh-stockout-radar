@@ -53,6 +53,8 @@ it('почасовой график, кольцо и категории синх
   expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('05:00'));
   expect(legend()).toEqual(counts(5).slice(0,3).map(v=>number(v)));
   expect(legend()[2]).toBe(number(data.day_curve[5].pairs));
+  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(legend()[0]!);
+  expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('наличия '+legend()[0]+' позиций'));
   const out=within(avail).getByRole('button',{name:/Нет в наличии/});
   await user.hover(out);
   expect(center().querySelector('b')).toHaveTextContent(percent(counts(5)[2]/data.summary.pairs,1));
@@ -79,6 +81,8 @@ it('поставки меняют сценарий и кольцо только 
   const {number}=await import('../src/lib/format');
   const data=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
   const out=()=>avail.querySelectorAll('.av-legend-row b')[2].textContent;
+  const available=()=>avail.querySelectorAll('.av-legend-row b')[0].textContent;
+  const availableBase=(slot:number)=>number(data.dashboard.categories.reduce((n,c)=>n+c.forecast[slot][0],0));
   const base=()=>avail.querySelector('.aw-hour-bad-val')!.textContent;
   const actual=document.querySelector('.analytics-kpis')!.textContent;
   expect(sw).toHaveAttribute('aria-checked','false');
@@ -93,18 +97,18 @@ it('поставки меняют сценарий и кольцо только 
   expect(out()).toBe(number(Math.max(0,data.day_curve[6].pairs-covered)));
   fireEvent.change(slider,{target:{value:'15'}});
   expect(avail.querySelector('.aw-night-zone, .aw-night-note')).toBeNull();
-  expect(base()).toBe(number(data.day_curve[15].pairs));
+  expect(base()).toBe(availableBase(15));
   expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-20)));
-  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
+  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(available()!);
   fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 06:00'}),{target:{value:'40'}});
   expect(out()).toBe(number(Math.max(0,data.day_curve[15].pairs-40)));
   expect(avail.querySelector('.aw-hour-supply-val')).toHaveTextContent(number(Math.round(data.day_curve[15].pairs)-Math.round(Math.max(0,data.day_curve[15].pairs-40))));
-  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(out()!);
+  expect(avail.querySelector('.aw-hour-ok-val')).toHaveTextContent(available()!);
   expect(avail.querySelector('.aw-hour-reserve')).toHaveTextContent('пополнение 40');
 
   expect(document.querySelector('.analytics-kpis')!.textContent).toBe(actual);
   await user.click(sw);
-  expect(out()).toBe(base());
+  expect(available()).toBe(base());
   expect(slider).toHaveAttribute('max','23');
   const {extendForecastCycle,scenarioCurve}=await import('../src/features/analytics/supplyScenario');
   const nightCurve=scenarioCurve(extendForecastCycle(data.dashboard.categories,data.dashboard.recovery),24);
@@ -116,7 +120,7 @@ it('поставки меняют сценарий и кольцо только 
   fireEvent.change(within(avail).getByRole('spinbutton',{name:'Объём поставки в 00:00'}),{target:{value:'20'}});
   await user.click(midnight);
   fireEvent.change(slider,{target:{value:'0'}});
-  expect(base()).toBe(number(nightCurve[0]));
+  expect(base()).toBe(availableBase(0));
   expect(out()).toBe(number(Math.max(0,nightCurve[0]-20)));
   expect(slider).toHaveAttribute('aria-valuetext',expect.stringContaining('00:00'));
   fireEvent.change(slider,{target:{value:'23'}});
@@ -425,8 +429,12 @@ it('топ-10 фактических дефицитов отсортирован
   expect(within(drawer).getByRole('heading',{name:'Прогноз на 28 мая 2025'})).toBeInTheDocument();
   expect(within(drawer).getByText('Позиций с известным фактом')).toBeInTheDocument();
   expect(within(drawer).getByText('Позиций с дефицитом')).toBeInTheDocument();
-  expect(within(drawer).getByRole('table',{name:'Товары магазина с дефицитом'})).toBeInTheDocument();
-  expect(requests.some(r=>r.includes('store='+store+'&') && r.includes('limit=10') && !r.includes('observed_only=true'))).toBe(true);
+  const products = await within(drawer).findByRole('table',{name:'Товары магазина с дефицитом'});
+  const productRows = await handle('/predictions',{store:Number(store), observed_only:true, sort:'probability', descending:true, limit:10, horizon:7}) as import('../src/api/types').PredictionPage;
+  expect([...products.querySelectorAll('tbody tr td:first-child b')].map(e=>e.textContent)).toEqual(productRows.rows.map(r=>'Товар '+r.product_id));
+  expect(productRows.rows.map(r=>r.probability)).toEqual(productRows.rows.map(r=>r.probability).sort((a,b)=>b-a));
+  expect(requests.some(r=>r.includes('store='+store+'&') && r.includes('limit=1') && !r.includes('observed_only=true'))).toBe(true);
+  expect(requests.some(r=>r.includes('store='+store+'&') && r.includes('limit=10') && r.includes('observed_only=true') && r.includes('sort=probability'))).toBe(true);
   await user.keyboard('{Escape}');
   await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Карточка магазина '+store})).not.toBeInTheDocument());
   expect(storeButton).toHaveFocus();

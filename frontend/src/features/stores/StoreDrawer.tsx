@@ -14,10 +14,16 @@ export function StoreDrawer({ report, selected, onClose }: {
   onClose: () => void;
 }) {
   const query = usePredictions(selected ? report.run_id : undefined, {
-    store: selected?.store_id, sort: 'oos_today', descending: true, limit: 10,
+    store: selected?.store_id, sort: 'oos_today', descending: true, limit: 1,
   });
   const data = !query.isPlaceholderData && query.data?.run_id === report.run_id ? query.data : undefined;
-  const rows = data?.rows.filter(r => (r.oos_today ?? 0) > 0) ?? [];
+  // Агрегаты выше относятся ко всему магазину, а список — только к дефицитам.
+  // Фильтруем и сортируем на сервере до ограничения топ-10.
+  const products = usePredictions(selected ? report.run_id : undefined, {
+    store: selected?.store_id, observed_only: true, sort: 'probability', descending: true, limit: 10,
+  });
+  const productData = !products.isPlaceholderData && products.data?.run_id === report.run_id ? products.data : undefined;
+  const rows = productData?.rows ?? [];
 
   return <Drawer open={!!selected} onClose={onClose} title={'Карточка магазина ' + selected?.store_id}>
     {selected && <>
@@ -50,8 +56,10 @@ export function StoreDrawer({ report, selected, onClose }: {
         </section>
         <section>
           <h3 className="mb-3 text-xl">Товары с дефицитом</h3>
-          {rows.length ? <table className="store-detail-table num" aria-label="Товары магазина с дефицитом">
-            <thead><tr><th scope="col">Товар</th><th scope="col">Без товара</th><th scope="col">Риск</th></tr></thead>
+          {products.error ? <Message title="Не удалось загрузить товары" action={<Button onClick={() => products.refetch()}>Повторить</Button>}>{products.error.message}</Message>
+          : !productData ? <div role="status" aria-label="Загрузка товаров с дефицитом"><Skeleton className="h-40"/></div>
+          : rows.length ? <table className="store-detail-table num" aria-label="Товары магазина с дефицитом">
+            <thead><tr><th scope="col">Товар</th><th scope="col">Без товара</th><th scope="col" aria-sort="descending">Риск ↓</th></tr></thead>
             <tbody>{rows.map(r => <tr key={r.product_id}>
               <td><b>Товар {r.product_id}</b><small>{categoryName(r.first_category_id, report.labels.categories)}</small></td>
               <td className="text-beet font-semibold">{number(r.oos_today)} ч</td>
