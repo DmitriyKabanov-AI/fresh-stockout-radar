@@ -25,6 +25,33 @@ export function planOrders(rows: ProcurementRow[], reserve: number, confirmed: R
     return {...r, loss, key, confirmed: existing, suggested, covered: Math.min(loss, existing), remaining: Math.max(0,loss-existing)};
   });
 }
+// A limited order is allocated to each store/SKU, not subtracted from the network total.
+// First cover the expected uncovered loss, then the safety reserve. All orders use cents.
+export function allocateOrders(rows: OrderRow[], limit?: number) {
+  const targets=rows.map(r=>Math.round(r.suggested*100));
+  const target=targets.reduce((a,b)=>a+b,0);
+  const available=limit===undefined?target:Math.min(target,Math.floor(nonnegative(limit)*100+1e-8));
+  const needs=rows.map((r,i)=>Math.min(targets[i],Math.ceil(r.remaining*100-1e-8)));
+  const allocate=(caps:number[], budget:number)=>{
+    const total=caps.reduce((a,b)=>a+b,0);
+    if(budget>=total) return caps;
+    if(!total || !budget) return caps.map(()=>0);
+    const exact=caps.map(n=>n*budget/total);
+    const units=exact.map(Math.floor);
+    const rank=exact.map((n,i)=>({i,f:n-units[i]})).sort((a,b)=>b.f-a.f||a.i-b.i);
+    let left=budget-units.reduce((a,b)=>a+b,0);
+    for(const {i} of rank) if(left>0 && units[i]<caps[i]) {units[i]++;left--;}
+    return units;
+  };
+  const first=allocate(needs,available);
+  const rest=allocate(targets.map((n,i)=>n-first[i]),available-first.reduce((a,b)=>a+b,0));
+  return rows.map((r,i)=>{
+    const ordered=(first[i]+rest[i])/100;
+    const closed=Math.min(r.remaining,ordered);
+    return {...r,ordered,closed,after:Math.max(0,r.remaining-closed),
+      reserveAfter:Math.max(0,r.confirmed+ordered-r.loss)};
+  });
+}
 export function summarize(rows: OrderRow[]) {
   return rows.reduce((a,r)=>({
     demand:a.demand+r.demand, loss:a.loss+r.loss, confirmed:a.confirmed+r.confirmed,

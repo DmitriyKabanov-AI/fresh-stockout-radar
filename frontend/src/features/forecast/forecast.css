@@ -76,3 +76,34 @@
 .forecast-planning .fp-risk-filter .fp-check input {flex-shrink:0;}
 @media(max-width:480px){.forecast-planning .fp-risk-filter{flex-direction:column;align-items:stretch;gap:4px;}.forecast-planning .fp-risk-filter>label:first-child{min-width:0;}}
 
+/* One purchase planning card: controls and the effect share the same selection. */
+.forecast-planning .fp-proc-grid {grid-template-columns:minmax(0,1fr);}
+.forecast-planning .fp-order-body {display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);border-top:1px solid var(--line);}
+.forecast-planning .fp-order-controls,.forecast-planning .fp-order-effect {padding:20px;min-width:0;}
+.forecast-planning .fp-order-controls {border-right:1px solid var(--line);}
+.forecast-planning .fp-order-body h3 {font-family:inherit;font-weight:650;font-size:15px;margin-bottom:16px;}
+.forecast-planning .fp-order-controls input[type=range] {width:100%;margin-top:5px;}
+.forecast-planning .fp-plan-volume {display:grid;gap:7px;margin-bottom:15px;}
+.forecast-planning .fp-plan-volume label,.forecast-planning .fp-plan-volume small {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-order-limit-row {display:flex;gap:8px;align-items:center;}
+.forecast-planning .fp-order-limit-row input {min-width:0;flex:1;width:100%;}
+.forecast-planning .fp-effect-kpis {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:20px;}
+.forecast-planning .fp-effect-kpis>div {min-width:0;background:var(--sunken);border:1px solid var(--line);border-radius:11px;padding:12px;display:grid;gap:5px;}
+.forecast-planning .fp-effect-kpis span,.forecast-planning .fp-effect-kpis small {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-effect-kpis strong {font-size:clamp(17px,2vw,24px);font-weight:650;letter-spacing:-.03em;overflow-wrap:anywhere;}
+.forecast-planning .fp-effect-status {font-size:13px;border-radius:10px;padding:12px;background:var(--leaf-soft);color:var(--leaf);}
+.forecast-planning .fp-effect-status[data-short=true] {background:var(--beet-soft);color:var(--beet);}
+.forecast-planning .fp-effect-note {margin-top:9px;color:var(--muted);font-size:12px;}
+.forecast-planning .fp-order-notes {padding:12px 20px 16px;border-top:1px solid var(--line);}
+.forecast-planning .fp-order-notes .fp-unit-note {margin:0 0 8px;}
+@media(max-width:850px){
+  .forecast-planning .fp-order-body {grid-template-columns:minmax(0,1fr);}
+  .forecast-planning .fp-order-controls {border-right:0;border-bottom:1px solid var(--line);}
+}
+@media(max-width:480px){
+  .forecast-planning .fp-order-controls,.forecast-planning .fp-order-effect,.forecast-planning .fp-order-notes {padding:14px;}
+  .forecast-planning .fp-effect-kpis {gap:5px;}
+  .forecast-planning .fp-effect-kpis>div {padding:8px;}
+  .forecast-planning .fp-effect-kpis span,.forecast-planning .fp-effect-kpis small {font-size:11px;}
+  .forecast-planning .fp-coverage-top strong {font-size:16px;}
+}
