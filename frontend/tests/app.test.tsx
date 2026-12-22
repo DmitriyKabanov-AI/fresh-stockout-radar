@@ -823,3 +823,48 @@ it('план закупок использует выбранную дату, р
   await waitFor(()=>expect(requests.some(r=>r.includes('/predictions.csv?')&&r.includes('horizon=1'))).toBe(true));
   expect(await screen.findByRole('region',{name:'Сводка закупок'})).toHaveTextContent('22 мая 2025');
 });
+
+it('фильтры плана закупок синхронно меняют сводку, покрытие и таблицу', async () => {
+  const user=userEvent.setup();
+  open('/forecast');
+  const table=await screen.findByRole('table',{name:'План закупок'});
+  const summary=screen.getByRole('region',{name:'Сводка закупок'});
+  const conditions=screen.getByRole('region',{name:'Условия заказа'});
+  const plan=screen.getByRole('region',{name:'План закупок по магазинам и товарам'});
+  const data=await handle('/predictions',{horizon:7,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+  const {number,percent}=await import('../src/lib/format');
+  const {planOrders,summarize}=await import('../src/features/forecast/procurement');
+  const {slotTime}=await import('../src/lib/format');
+  const model=await handle('/scenario',{horizon:7}) as import('../src/api/types').ScenarioResult;
+  const risk=within(plan).getByRole('slider',{name:/Риск от/});
+  const alerts=within(plan).getByRole('checkbox',{name:/Только предупреждения от/});
+  const kpis=()=>Array.from(summary.querySelectorAll('.fp-order-kpis strong')).map(n=>n.textContent);
+  const check=(min:number, store:number|undefined, reserve=0)=>{
+    const rows=data.rows.filter(r=>r.probability>=min&&(store===undefined||r.store_id===store));
+    const orders=planOrders(rows.map(r=>({date:r.target_date,city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:slotTime(r.onset_slot),loss:r.lost_demand,demand:r.demand_forecast})),reserve,{});
+    const totals=summarize(orders);
+    expect(kpis()).toEqual([number(totals.suggested,2),number(totals.loss,2),number(totals.demand,2),number(new Set(orders.filter(r=>r.suggested>0).map(r=>r.store)).size)]);
+    expect(conditions.querySelector('.fp-math-total b')).toHaveTextContent(number(totals.suggested,2));
+    expect(conditions.querySelector('.fp-coverage-top strong')).toHaveTextContent(totals.demand?percent(Math.max(0,totals.demand-totals.loss)/totals.demand,1):'—');
+    expect(within(table).queryAllByRole('row')).toHaveLength(Math.min(20,rows.length)+1);
+  };
+  expect(screen.queryByRole('region',{name:'Где нужно пополнение'})).not.toBeInTheDocument();
+  expect(within(plan).queryByRole('checkbox',{name:'К заказу'})).not.toBeInTheDocument();
+  expect(conditions.parentElement).toBe(plan.parentElement);
+  expect(risk).toHaveAttribute('step','0.001');
+  const store=data.rows[0].store_id;
+  await user.selectOptions(within(plan).getByRole('combobox',{name:'Магазин плана закупок'}),String(store));
+  check(0,store);
+  await user.click(alerts);
+  expect(risk).toHaveValue(String(Math.round(model.threshold*1000)/1000));
+  check(model.threshold,store);
+  fireEvent.change(risk,{target:{value:'0.7'}});
+  expect(alerts).not.toBeChecked();
+  check(.7,store);
+  fireEvent.change(within(conditions).getByRole('slider',{name:/Резерв сверх ожидаемых потерь/}),{target:{value:'20'}});
+  check(.7,store,20);
+  fireEvent.change(risk,{target:{value:'1'}});
+  check(1,store,20);
+  fireEvent.change(risk,{target:{value:'0'}});
+  check(0,store,20);
+});
