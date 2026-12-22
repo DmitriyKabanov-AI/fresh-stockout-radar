@@ -489,7 +489,7 @@ export const useScenario = (runId: string, q: ScenarioQuery) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\types.ts
-### SIZE: 10393 B   MODIFIED: 2026-12-22 15:52:04
+### SIZE: 10687 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
 export interface ModelMetrics {
@@ -704,9 +704,15 @@ export interface RecoveryScope {
   mean_wait_hours: number | null; complete_episodes: number;
   night_onset?: NightOnsetHour[];
 }
+export interface CategoryDemandProfile {
+  version: number; origin: string; start: string; unit: string; method: string;
+  observations: number; validation_mae: number | null;
+  categories: { id: number; observations: number; rates: number[][] }[];
+}
 export interface RecoveryProfile {
   version: number; run_id: string; start: string; end: string; source: string; lookback: number;
   network: RecoveryScope; categories: RecoveryScope[];
+  category_demand?: CategoryDemandProfile;
 }
 export interface AnalyticsDashboard {
   trend: AnalyticsTrend[]; categories: AvailabilityCategory[]; stores: AnalyticsStore[];
@@ -1885,17 +1891,17 @@ export function RankList({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\ShelfDay.tsx
-### SIZE: 20464 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 22465 B   MODIFIED: 2026-12-22 20:45:28
 ════════════════════════════════════════════════════════════════════════
 
 import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
-import { CYCLE_SLOTS, type Supply, type NightCoverage } from '../../features/analytics/supplyScenario';
+import { CYCLE_SLOTS, type Supply, type NightCoverage, type ImpactDay } from '../../features/analytics/supplyScenario';
 import { formatDay, formatFull, number, percent, slotTime } from '../../lib/format';
 import { Button, Message, Skeleton } from '../ui';
 
-type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[] };
+type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; impact?: ImpactDay };
 type Series = 'baseline' | 'scenario';
 type Layers = Record<Series | 'ribbon' | 'events', boolean>;
 const last = CYCLE_SLOTS - 1;
@@ -2050,10 +2056,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
 }
 
 export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
-  month, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
+  month, impact, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
   baseline: number[]; scenario: number[]; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
-  month?:MonthDay[]; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
+  month?:MonthDay[]; impact?:ImpactDay; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
   const title = useId();
@@ -2067,7 +2073,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   const date = whole ? requestedDate : report.target_date;
   const sliderMax = whole ? maxDays*CYCLE_SLOTS-1 : last;
   const sliderValue = whole ? (day-1)*CYCLE_SLOTS+slot : slot;
-  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario};
+  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact};
   const first = clamp(start, Math.max(0,day-zoom), Math.min(day-1,Math.max(0,maxDays-zoom)));
   const days = whole ? (month??[]).filter(d => d.horizon>first && d.horizon<=first+zoom)
     : [{horizon, targetDate:report.target_date, baseline, scenario}];
@@ -2139,6 +2145,23 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
       <button type="button" className="sh-adjusted" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}>
         <span><i/>С поставками</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
       </button>
+    </div>
+    <div className="sh-loss" aria-label="Ожидаемые потери продаж" aria-live={playing?'off':'polite'}>
+      <div className="sh-loss-heading" title="Ожидаемый спрос по категории при наличии × число отсутствующих позиций. В нормализованных единицах датасета.">
+        <span>Потери продаж</span><small>{whole?'С начала периода':'С начала суток'} · норм. ед.</small>
+      </div>
+      {selected?.impact && (whole?selected.impact.periodBaselineLoss[slot]:selected.impact.baselineLoss[slot])!=null && !waitingForPeriod
+        ? <div className="sh-legend sh-loss-values" role="group" aria-label="Сценарии потерь продаж">
+          <button type="button" className="sh-base sh-loss-item" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}
+            title="Показать или скрыть линию без поставок на графике">
+            <span><i aria-hidden="true"/>Без поставок</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
+          </button>
+          <button type="button" className="sh-adjusted sh-loss-item" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}
+            title="Показать или скрыть линию с поставками на графике">
+            <span><i aria-hidden="true"/>С поставками</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
+          </button>
+        </div>
+        : <small className="sh-loss-missing">{!selected?.impact || waitingForPeriod ? 'Ожидание расчёта периода' : 'Модель спроса недоступна · обновите recovery'}</small>}
     </div>
     <div className="sh-toolbar">
       <span>Позиций в наличии</span>
@@ -2350,14 +2373,13 @@ export function AnalyticsKpis({data,threshold}:{data:AnalyticsSnapshot;threshold
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\AvailabilityCard.tsx
-### SIZE: 8450 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 7352 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
 import { Layers3, Search, X, ChevronDown } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { AvailabilityCategory, AvailabilityCounts, Report } from '../../api/types';
 import { Panel } from '../../components/ui';
-import type { NightCoverage } from './supplyScenario';
 import { AnalyticsHorizon } from './AnalyticsHorizon';
 import { categoryName, formatFull, number, percent, slotTime } from '../../lib/format';
 
@@ -2395,9 +2417,9 @@ function Donut({counts,active,slot,onHover,onSelect}:{counts:AvailabilityCounts;
   </div>;
 }
 
-export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,scenarioActive,modelSlots,night}:{
+export function AvailabilityCard({report,categories,category,onCategory,forecastView,slot,supplyView,modelSlots}:{
   report:Report;categories:AvailabilityCategory[];category:number|null;onCategory:(id:number|null)=>void;
-  forecastView:ReactNode;slot:number;modelSlots:number;night:NightCoverage;supplyView:ReactNode;scenarioActive:boolean;
+  forecastView:ReactNode;slot:number;modelSlots:number;supplyView:ReactNode;
 }) {
   const [expanded,setExpanded]=useState(false);
   const [search,setSearch]=useState('');
@@ -2430,7 +2452,6 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
         </button>)}
       </div>
     </div>
-    <p className="av-definition">{slot>=modelSlots?(night==='missing'?'Ночной профиль недоступен':'Ночная историческая оценка'):scenarioActive?'Сценарий с доп. поставками':'Базовый ML-прогноз'} к {slotTime(slot)}: накопленный дефицит и оставшиеся позиции (риск от 50% на день). Значения — математическое ожидание, округлено до целых. Факт за день — в KPI и таблице.{slot>=modelSlots&&(night==='missing'?' Для расчёта ночного профиля выполните в engine: python -m scripts.engine recovery.':night==='partial'?' Для часов без наблюдений прирост не оценивается.':' Прирост рассчитан по истории до закрытого месяца, не отдельной ML-моделью.')}</p>
     {supplyView}
     </div>{forecastView}</div>
     <div className="aw-category-header">
@@ -2457,15 +2478,15 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\SupplyControls.tsx
-### SIZE: 5364 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 4246 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
-import type { RecoveryHour, RecoveryProfile, RecoveryScope } from '../../api/types';
+import type { RecoveryProfile, RecoveryScope } from '../../api/types';
 import type { Supply } from './supplyScenario';
-import { formatShort, number, percent, slotTime } from '../../lib/format';
+import { formatShort, number, slotTime } from '../../lib/format';
 
-export function SupplyControls({supplies, typical, profile, recovery, scope, slot, maxPairs, covered, reserve, carryIn, waitingForPeriod, onChange}:{
-  supplies:Supply[]; typical:(RecoveryHour|undefined)[]; profile?:RecoveryScope; recovery:RecoveryProfile|null;
+export function SupplyControls({supplies, meanWait, profile, recovery, scope, slot, maxPairs, covered, reserve, carryIn, waitingForPeriod, onChange}:{
+  supplies:Supply[]; meanWait:number|null; profile?:RecoveryScope; recovery:RecoveryProfile|null;
   scope:string;slot:number;maxPairs:number;covered:number;reserve:number;carryIn:number;waitingForPeriod:boolean;onChange:(rows:Supply[])=>void;
 }) {
   const count=supplies.filter(s=>s.enabled).length;
@@ -2474,42 +2495,40 @@ export function SupplyControls({supplies, typical, profile, recovery, scope, slo
   const update=(i:number,patch:Partial<Supply>)=>onChange(supplies.map((s,j)=>i===j?{...s,...patch}:s));
   return <section className="aw-supplies" aria-label="Сценарные поставки">
     <div className="aw-supply-head">
-      <div><h3>Восстановление наличия</h3>
+      <div><h3 title="Ежедневные сценарные пополнения в позициях. Резерв переносится между сутками.">Восстановление наличия</h3>
         <p>{scope}{recovery?' · '+formatShort(recovery.start)+'–'+formatShort(recovery.end):''}{recovery&&recovery.source!=='real'?' · демо':''}</p></div>
       {supplies.length>0&&<button type="button" className="aw-supply-all" onClick={()=>onChange(supplies.map(s=>({...s,enabled:count!==supplies.length})))}>
         {count===supplies.length?'Отключить все':'Включить все'}
       </button>}
     </div>
-    {(!recovery || !profile || !typical[3])&&<p className="aw-supply-note">История для некоторых окон недоступна. Для обновления профиля выполните в engine: <code>python -m scripts.engine recovery</code>. Объём можно задать вручную.</p>}
-    {profile&&<div className="aw-recovery-summary num">
-        <span><b>{number(profile.days)}</b> дн. истории</span>
-        <span><b>{number(profile.pair_days)}</b> наблюдений</span>
-        {profile.mean_wait_hours!==null&&<span title={'Завершённых эпизодов с известным началом: '+number(profile.complete_episodes)}><b>{number(profile.mean_wait_hours,1)} ч</b> среднее ожидание</span>}
-      </div>}
+    {(!recovery || !profile || !profile.hours.some(h=>h.slot===18))&&<p className="aw-supply-note">История для некоторых окон недоступна. Для обновления профиля выполните в engine: <code>python -m scripts.engine recovery</code>. Объём можно задать вручную.</p>}
+    <div className="aw-recovery-summary num">
+        {profile&&<><span><b>{number(profile.days)}</b> дн. истории</span>
+        <span><b>{number(profile.pair_days)}</b> наблюдений</span></>}
+        <span title={'Прогноз с начала месяца до выбранного часа: позиция-часы дефицита на ожидаемый эпизод, включая предотвращённые и незавершённые. '+(profile?.mean_wait_hours!=null?'Историческое среднее завершённых эпизодов: '+number(profile.mean_wait_hours,1)+' ч.':'')}>
+          <b>{meanWait===null?'—':number(meanWait,1)+' ч'}</b> среднее ожидание · сценарий</span>
+      </div>
       <div className="aw-supply-list">
-        {supplies.map((s,i)=>{const h=typical[i];return <div key={s.slot} className="aw-supply-row" data-enabled={s.enabled}>
+        {supplies.map((s,i)=><div key={s.slot} className="aw-supply-row" data-enabled={s.enabled}>
           <button type="button" role="switch" aria-checked={s.enabled} aria-label={'Учитывать поставку в '+slotTime(s.slot)} className="aw-supply-switch"
             onClick={()=>update(i,{enabled:!s.enabled})}/>
           <div className="aw-supply-info"><b className="num">{slotTime(s.slot)}</b><small>{!s.enabled?'Отключена':s.slot<=slot?'Учтена в сценарии':'Ожидается'}</small></div>
-          <div className="aw-recovery-fact num" title={h&&h.observed>0?number(h.restored)+' переходов 1→0 из '+number(h.previous_deficit)+' случаев предыдущего дефицита':undefined}>
-            {h&&h.observed>0?<><b>{number(h.mean_restored,1)} поз./день</b><span>{h.probability===null?'—':percent(h.probability,1)} восстановлений*</span></>:<><b>— поз./день</b><span>Нет наблюдений</span></>}
-          </div>
           <label className="aw-supply-qty"><span>Пополнение, поз.</span><input type="number" step={1} min={0} max={maxPairs} value={s.qty} aria-label={'Объём поставки в '+slotTime(s.slot)}
             onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
-        </div>})}
+        </div>)}
       </div>
       <p className="aw-supply-note"><span className="num">{waitingForPeriod ? 'Для переноса резерва необходим месячный прогноз. Пока показан базовый срез.' : <>К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. за день. Перенос с прошлых дней {number(carryIn)} · закрыто {number(covered)} · резерв {number(reserve)} поз.</>}</span>
-        * Доля восстановлений среди позиций с дефицитом в предыдущий час. Объём по умолчанию — среднее число переходов 1→0 в указанный час за наблюдавшийся день. Это не подтверждённые поставки; переключатели моделируют дополнительное восстановление сверх базового ML-прогноза. Пополнения повторяются ежедневно. Свободный резерв переносится на следующие сутки, покрытие сохраняется в пределах дефицита той же категории. Если дефицит уменьшается, использованный объём не возвращается в резерв. Это оценка в позициях, фактические остатки и расход в штуках неизвестны.</p>
+</p>
   </section>;
 }
 
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\supplyScenario.ts
-### SIZE: 5751 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 8258 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
-import type { AvailabilityCategory, AvailabilityCounts, RecoveryProfile } from '../../api/types';
+import type { AvailabilityCategory, AvailabilityCounts, RecoveryProfile, CategoryDemandProfile } from '../../api/types';
 
 export const CYCLE_SLOTS = 24;
 export const SUPPLY_SLOTS = [0,6,12,18] as const;
@@ -2615,6 +2634,52 @@ export function applySupplyScenario(categories: AvailabilityCategory[], supplies
 
 export const scenarioCurve = (categories: AvailabilityCategory[], slots: number, segment: 0 | 2 = 2) =>
   Array.from({length:slots},(_,i)=>categories.reduce((n,c)=>n+(c.forecast[i]?.[segment] ?? 0),0));
+
+export type ImpactDay = {
+  baselineLoss: (number|null)[]; scenarioLoss: (number|null)[];
+  periodBaselineLoss: (number|null)[]; periodScenarioLoss: (number|null)[];
+  meanWait: (number|null)[];
+};
+
+/** Нормализованный спрос на отсутствующую позицию × прогноз числа
+ * отсутствующих позиций. Спрос не зависит от того, есть ли остаток.
+ * Ожидание: накопленные позиция-часы / ожидаемые новые эпизоды,
+ * включая предотвращённые пополнением и незавершённые к выбранному часу.
+ */
+export function scenarioImpact(days: {targetDate:string; rows:AvailabilityCategory[]}[],
+  adjusted: AvailabilityCategory[][], profile?: CategoryDemandProfile): ImpactDay[] {
+  const prior = new Map<number,number>();
+  const rates = new Map(profile?.categories.map(c=>[c.id,c.rates]));
+  let entries=0, exposure=0, periodBase=0, periodScenario=0, periodKnown=true;
+  return days.map((day,d)=>{
+    const weekday=(new Date(day.targetDate+'T00:00:00Z').getUTCDay()+6)%7;
+    const after = new Map(adjusted[d].map(c=>[c.category_id,c]));
+    const result:ImpactDay={baselineLoss:[],scenarioLoss:[],periodBaselineLoss:[],periodScenarioLoss:[],meanWait:[]};
+    let baseLoss=0, scenarioLoss=0, known=true;
+    for(let h=0;h<CYCLE_SLOTS;h++){
+      for(const row of day.rows){
+        const base=row.forecast[h]?.[2]??0;
+        const out=after.get(row.category_id)?.forecast[h]?.[2]??base;
+        entries+=Math.max(0,base-(prior.get(row.category_id)??0));
+        prior.set(row.category_id,base);
+        exposure+=out;
+        const rate=rates.get(row.category_id)?.[weekday]?.[h];
+        if(rate===undefined || !Number.isFinite(rate) || rate<0) {
+          known=false; periodKnown=false;
+        } else {
+          baseLoss+=base*rate; scenarioLoss+=out*rate;
+          periodBase+=base*rate; periodScenario+=out*rate;
+        }
+      }
+      result.baselineLoss.push(known && !!profile?.observations?baseLoss:null);
+      result.scenarioLoss.push(known && !!profile?.observations?scenarioLoss:null);
+      result.periodBaselineLoss.push(periodKnown && !!profile?.observations?periodBase:null);
+      result.periodScenarioLoss.push(periodKnown && !!profile?.observations?periodScenario:null);
+      result.meanWait.push(entries>0?exposure/entries:0);
+    }
+    return result;
+  });
+}
 
 
 ════════════════════════════════════════════════════════════════════════
@@ -4266,15 +4331,163 @@ export function PairDrawer({
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: src\features\risks\riskExcel.ts
+### SIZE: 9893 B   MODIFIED: 2026-12-22 21:10:11
+════════════════════════════════════════════════════════════════════════
+
+/** Экспорт текущей выборки в настоящий XLSX (Office Open XML). Без новых зависимостей. */
+type Cell = string | number | null | undefined;
+export const riskHeaders = [
+  'Дата', 'Город', 'Магазин', 'Товар', 'Факт часов дефицита', 'Риск',
+  'Закончится около', 'Часов без товара', 'Потери спроса', 'Прогноз спроса',
+];
+
+/** Читаем существующую серверную выгрузку полностью, без пагинации и с её точностью. */
+export function parseRiskCsv(source: string): Cell[][] {
+  const csv = source.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [], cell = '', quoted = false;
+  const finishCell = () => { row.push(cell); cell = ''; };
+  const finishRow = () => { finishCell(); if (row.some(Boolean)) rows.push(row); row = []; };
+  for (let i = 0; i < csv.length; i++) {
+    const char = csv[i];
+    if (char === '"') {
+      if (quoted && csv[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && char === ';') finishCell();
+    else if (!quoted && (char === '\r' || char === '\n')) {
+      if (char === '\r' && csv[i + 1] === '\n') i++;
+      finishRow();
+    } else cell += char;
+  }
+  if (cell || row.length) finishRow();
+  if (quoted || !rows.length || rows[0].length !== riskHeaders.length ||
+      rows[0].some((v, i) => v !== riskHeaders[i]) ||
+      rows.some(r => r.length !== riskHeaders.length)) {
+    throw new Error('Сервер вернул некорректную выгрузку позиций.');
+  }
+  return rows.map((r, i) => i === 0 ? r : r.map((v, j) => {
+    if (v === '') return null;
+    if (j === 0 || j === 6) return v;
+    const n = Number(v.replace(',', '.'));
+    if (!Number.isFinite(n)) throw new Error('В выгрузке обнаружено некорректное число.');
+    return n;
+  }));
+}
+
+const encoder = new TextEncoder();
+const xmlHead = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const pkgNs = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const esc = (s: string) => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+  let n = i;
+  for (let j = 0; j < 8; j++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(data: Uint8Array) {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** ZIP STORE — стандартный контейнер XLSX. Имена частей ASCII, контрольная сумма CRC32. */
+function zip(parts: Record<string, string>): Uint8Array<ArrayBuffer> {
+  const local: Uint8Array[] = [], central: Uint8Array[] = [];
+  let offset = 0, centralSize = 0;
+  for (const [path, content] of Object.entries(parts)) {
+    const name = encoder.encode(path), bytes = encoder.encode(content), crc = crc32(bytes);
+    const header = new Uint8Array(30 + name.length);
+    const h = new DataView(header.buffer);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true);
+    h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, bytes.length, true); h.setUint32(22, bytes.length, true);
+    h.setUint16(26, name.length, true); header.set(name, 30);
+    const record = new Uint8Array(46 + name.length);
+    const c = new DataView(record.buffer);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true);
+    c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, bytes.length, true); c.setUint32(24, bytes.length, true);
+    c.setUint16(28, name.length, true); c.setUint32(42, offset, true); record.set(name, 46);
+    local.push(header, bytes); central.push(record);
+    offset += header.length + bytes.length; centralSize += record.length;
+  }
+  const end = new Uint8Array(22), e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(8, central.length, true); e.setUint16(10, central.length, true);
+  e.setUint32(12, centralSize, true); e.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + centralSize + end.length);
+  let pos = 0;
+  for (const chunk of [...local, ...central, end]) { out.set(chunk, pos); pos += chunk.length; }
+  return out;
+}
+
+const styles = xmlHead + `<styleSheet xmlns="${ns}">
+<numFmts count="4"><numFmt numFmtId="164" formatCode="0.0000"/><numFmt numFmtId="165" formatCode="0.0%"/><numFmt numFmtId="166" formatCode="dd.mm.yyyy"/><numFmt numFmtId="167" formatCode="hh:mm"/></numFmts>
+<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF17634C"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${['left','right','top','bottom'].map(side=>`<${side} style="thin"><color rgb="FFD1DFD9"/></${side}>`).join('')}<diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>${[0,164,165,166,167].map(n=>`<xf numFmtId="${n}" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center"/></xf>`).join('')}</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+
+export function makeRiskWorkbook(rows: Cell[][]): Uint8Array<ArrayBuffer> {
+  if (!rows.length) rows = [riskHeaders];
+  const end = `J${rows.length}`;
+  function cell(value: Cell, c: number, r: number) {
+    const ref = String.fromCharCode(65 + c) + (r + 1);
+    let style = r === 0 ? 1 : 2;
+    let v = value;
+    if (r > 0) {
+      if (c === 0 && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        const serial = Date.parse(v + 'T00:00:00Z') / 86400000 + 25569;
+        if (Number.isFinite(serial)) { v = serial; style = 5; }
+      } else if (c === 6 && typeof v === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)) {
+        const [h,m] = v.split(':').map(Number); v = (h * 60 + m) / 1440; style = 6;
+      } else if (c === 5) style = 4;
+      else if (c >= 7) style = 3;
+    }
+    const base = `<c r="${ref}" s="${style}"`;
+    if (v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v))) return base + '/>';
+    if (typeof v === 'number') return base + `><v>${v}</v></c>`;
+    return base + ` t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+  }
+  const sheet = xmlHead + `<worksheet xmlns="${ns}"><dimension ref="A1:${end}"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="19"/><cols>${[15,12,12,12,24,13,23,23,20,20].map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.map((row,r)=>`<row r="${r+1}"${r===0?' ht="32" customHeight="1"':''}>${riskHeaders.map((_,c)=>cell(row[c],c,r)).join('')}</row>`).join('')}</sheetData><autoFilter ref="A1:${end}"/></worksheet>`;
+  return zip({
+    '[Content_Types].xml': xmlHead + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '_rels/.rels': xmlHead + `<Relationships xmlns="${pkgNs}"><Relationship Id="rId1" Type="${relNs}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': xmlHead + `<workbook xmlns="${ns}" xmlns:r="${relNs}"><bookViews><workbookView/></bookViews><sheets><sheet name="Позиции" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': xmlHead + `<Relationships xmlns="${pkgNs}"><Relationship Id="rId1" Type="${relNs}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${relNs}/styles" Target="styles.xml"/></Relationships>`,
+    'xl/styles.xml': styles,
+    'xl/worksheets/sheet1.xml': sheet,
+  });
+}
+export function downloadRiskExcel(name: string, rows: Cell[][]) {
+  const data = makeRiskWorkbook(rows);
+  const blob = new Blob([data.buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const revoke = URL.revokeObjectURL.bind(URL);
+  const link = document.createElement('a');
+  link.href = url; link.download = name + '.xlsx';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => revoke(url), 5000);
+}
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\risks\RiskFilters.tsx
-### SIZE: 6375 B   MODIFIED: 2026-12-22 01:22:13
+### SIZE: 7577 B   MODIFIED: 2026-12-22 21:17:27
 ════════════════════════════════════════════════════════════════════════
 
 import { Download, RotateCcw } from 'lucide-react';
-import { downloadCsv } from '../monitoring/ReportTools';
+import { downloadRiskExcel, parseRiskCsv, riskHeaders } from './riskExcel';
 import { useEffect, useState } from 'react';
 import type { Report, PredictionPage } from '../../api/types';
-import { Button, Field, buttonClass, ripple } from '../../components/ui';
+import { Button, Field } from '../../components/ui';
 import { exportUrl, useAnalyticsParams } from '../../api/client';
 import type { PredictionQuery } from '../../api/types';
 import { categoryName, cityName, percent, slotTime } from '../../lib/format';
@@ -4321,38 +4534,42 @@ export function RiskFilters({
   onReset: () => void;
 }) {
   const scope = useAnalyticsParams();
-  const [risk, setRisk] = useState(query.min_risk ?? 0);
-  useEffect(() => setRisk(query.min_risk ?? 0), [query.min_risk]);
+  // Show the model threshold at the slider's 0.1 percentage-point resolution.
+  // The alert filter itself still uses the exact server-side threshold.
+  const alertRisk = Math.round(report.cost.threshold * 1000) / 1000;
+  const filterRisk = query.alerts_only ? alertRisk : (query.min_risk ?? 0);
+  const [risk, setRisk] = useState(filterRisk);
+  useEffect(() => setRisk(filterRisk), [filterRisk, query.alerts_only]);
   const pick = (value: string) => (value === '' ? undefined : Number(value));
-  async function exportMock() {
-    const { handle } = await import('../../mocks/handlers');
-    const page = (await handle('/predictions', { ...query, ...scope, offset: 0, limit: Infinity })) as PredictionPage;
-    downloadCsv('stockout_' + report.target_date, [
-      [
-        'Дата',
-        'Город',
-        'Магазин',
-        'Товар',
-        'Факт часов дефицита',
-        'Риск',
-        'Закончится около',
-        'Часов без товара',
-        'Потери спроса',
-        'Прогноз спроса',
-      ],
-      ...page.rows.map((r) => [
-        r.target_date,
-        r.city_id,
-        r.store_id,
-        r.product_id,
-        r.oos_today,
-        r.probability,
-        slotTime(r.onset_slot),
-        r.expected_hours,
-        r.lost_demand,
-        r.demand_forecast,
-      ]),
-    ]);
+  const commitRisk = (value: number) => {
+    if (value !== filterRisk) {
+      onChange({ risk: value || undefined, alerts: false });
+    }
+  };
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function exportExcel() {
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = { ...query, ...scope, limit: undefined, offset: undefined };
+      if (__MOCK__) {
+        const { handle } = await import('../../mocks/handlers');
+        const page = (await handle('/predictions', { ...params, offset: 0, limit: Infinity })) as PredictionPage;
+        downloadRiskExcel('stockout_' + report.target_date, [riskHeaders, ...page.rows.map(r => [
+          r.target_date, r.city_id, r.store_id, r.product_id, r.oos_today, r.probability,
+          slotTime(r.onset_slot), r.expected_hours, r.lost_demand, r.demand_forecast,
+        ])]);
+      } else {
+        const response = await fetch(exportUrl(params));
+        if (!response.ok) throw new Error('Не удалось получить выгрузку (HTTP ' + response.status + ').');
+        downloadRiskExcel('stockout_' + report.target_date, parseRiskCsv(await response.text()));
+      }
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Не удалось скачать Excel.');
+    } finally {
+      setExporting(false);
+    }
   }
   return (
     <div className="filters">
@@ -4401,56 +4618,59 @@ export function RiskFilters({
             ))}
           </select>
         </Field>
-        <Field label={`Риск от ${percent(risk)}`}>
+        <Field label={`Риск от ${percent(risk, 1)}`}>
           <input
             type="range"
             min={0}
             max={1}
-            step={0.05}
+            step={0.001}
             value={risk}
             className="plain-range h-10 min-w-0"
-            onChange={(e) => setRisk(Number(e.target.value))}
-            onPointerUp={() => onChange({ risk: risk || undefined })}
-            onKeyUp={() => onChange({ risk: risk || undefined })}
+            onChange={(e) => {
+              const value = Number(e.target.value);
+              setRisk(value);
+              if (query.alerts_only) commitRisk(value);
+            }}
+            onPointerUp={(e) => commitRisk(Number(e.currentTarget.value))}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+                commitRisk(Number(e.currentTarget.value));
+              }
+            }}
           />
         </Field>
-      </div>
-      <div className="filter-actions">
-        <label className="flex h-10 cursor-pointer items-center gap-2 text-sm">
+        <label className="risk-filter-check flex h-10 cursor-pointer items-center gap-2 text-sm">
           <input
             type="checkbox"
             className="plain-range size-4"
             checked={!!query.alerts_only}
-            onChange={(e) => onChange({ alerts: e.target.checked })}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setRisk(alertRisk);
+                onChange({ alerts: true, risk: undefined });
+              } else {
+                onChange({ alerts: false });
+              }
+            }}
           />
           Только предупреждения от {percent(report.cost.threshold, 1)}
         </label>
-        <label className="flex h-10 cursor-pointer items-center gap-2 text-sm">
+        <label className="risk-filter-check flex h-10 cursor-pointer items-center gap-2 text-sm">
           <input type="checkbox" className="plain-range size-4" checked={!!query.observed_only} onChange={e=>onChange({observed:e.target.checked,sort:e.target.checked ? "oos_today" : undefined,order:undefined})}/>
           Только фактический дефицит
         </label>
-        <div className="flex flex-wrap gap-2">
+        <div className="risk-filter-buttons">
           <Button onClick={onReset}>
             <RotateCcw size={15} />
             Сбросить
           </Button>
-          {__MOCK__ ? (
-            <Button variant="primary" onClick={exportMock}>
-              <Download size={15} />
-              CSV
-            </Button>
-          ) : (
-            <a
-              href={exportUrl({ ...query, ...scope, limit: undefined, offset: undefined })}
-              onPointerDown={ripple}
-              className={buttonClass('primary')}
-            >
-              <Download size={15} />
-              CSV
-            </a>
-          )}
+          <Button variant="primary" onClick={exportExcel} disabled={exporting} title="Скачать отфильтрованные позиции в Excel (.xlsx)">
+            <Download size={15} />
+            {exporting ? 'Загрузка…' : 'Excel'}
+          </Button>
         </div>
       </div>
+      {exportError && <p role="alert" className="mt-2 text-sm text-beet">{exportError}</p>}
     </div>
   );
 }
@@ -5021,7 +5241,7 @@ export function useQueryState() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\mocks\handlers.ts
-### SIZE: 9955 B   MODIFIED: 2026-12-22 15:52:04
+### SIZE: 10682 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
 /** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
@@ -5082,6 +5302,18 @@ function availabilityCategories(all: PredictionFull[], report: Report): Availabi
   return [...cats.values()];
 }
 
+async function demoRecovery(rows:PredictionFull[],report:Report):Promise<RecoveryProfile>{
+  const recovery=await load.recovery();
+  const ids=[...new Set(rows.map(r=>r.first_category_id))];
+  const categories=ids.map(id=>{
+    const group=rows.filter(r=>r.first_category_id===id);
+    const rate=Array.from({length:24},(_,h)=>group.reduce((n,r)=>n+(r.profile[h]??0),0)/group.length);
+    return {id,observations:group.length,rates:Array.from({length:7},()=>rate)};
+  });
+  return {...recovery, category_demand:{version:1,origin:report.holdout?.origin??recovery.end,start:recovery.start,
+    unit:'normalized_sales_per_position_hour',method:'demo_profile',observations:rows.length,validation_mae:null,categories}};
+}
+
 async function dashboard(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsDashboard> {
   const cats = availabilityCategories(all, report);
   const stores = new Map<string, AnalyticsStore>();
@@ -5110,7 +5342,7 @@ async function dashboard(all: PredictionFull[], report: Report, params: Predicti
   }
   const known=all.filter(r=>r.oos_today!==null);
   return { trend, categories:cats, stores:[...stores.values()],
-    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await load.recovery() };
+    observed_stores:new Set(known.map(r=>r.store_id)).size, observed_categories:new Set(known.map(r=>r.first_category_id)).size, recovery:await demoRecovery(raw,report) };
 }
 async function snapshot(all: PredictionFull[], report: Report, params: PredictionQuery): Promise<AnalyticsSnapshot> {
   const sum = (fn: (r: PredictionFull) => number) => all.reduce((n,r) => n + fn(r), 0);
@@ -6245,7 +6477,7 @@ export default function Stores() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Today.tsx
-### SIZE: 5814 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 6290 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
 import { useState, type ReactNode } from 'react';
@@ -6256,7 +6488,7 @@ import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyPeriod, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
 import { categoryName } from '../lib/format';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
@@ -6306,6 +6538,13 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const selectedDay = calculated?.[horizon-1] ??
     applySupplyPeriod([scoped],horizon===1 ? supplies : [])[0];
   const waitingForPeriod = horizon>1 && !calculated && supplies.some(s=>s.enabled&&s.qty>0);
+  const demandProfile = validProfile?.category_demand;
+  const demand = demandProfile?.origin===report.holdout?.origin ? demandProfile : undefined;
+  const impact = period && calculated
+    ? scenarioImpact(period,calculated.map(d=>d.categories),demand)
+    : undefined;
+  const localImpact = impact?.[horizon-1] ?? (horizon===1
+    ? scenarioImpact([{targetDate:report.target_date,rows:scoped}],[selectedDay.categories],demand)[0] : undefined);
   const changed=selectedDay.categories;
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
   const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
@@ -6318,14 +6557,15 @@ export default function Today({ categories, recovery, category, onCategory, topT
     horizon:day.horizon, targetDate:day.targetDate,
     baseline:scenarioCurve(day.rows,length,0),
     scenario:scenarioCurve(calculated![i].categories,length,0),
+    impact:impact?.[i],
   }));
   return <div className="aw-network">
-    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots} night={night}
-      scenarioActive={!waitingForPeriod && supplies.some(s=>s.enabled)} supplyView={<SupplyControls supplies={supplies} typical={typical} profile={profile} recovery={validProfile}
+    <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
+      supplyView={<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
         scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
-          month={month} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
+          month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}
   </div>;
@@ -6334,7 +6574,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\analytics-workspace.css
-### SIZE: 25447 B   MODIFIED: 2026-12-22 17:02:06
+### SIZE: 27181 B   MODIFIED: 2026-12-22 20:45:28
 ════════════════════════════════════════════════════════════════════════
 
 /* Стили только рабочей области аналитики, KPI и другие страницы не меняются. */
@@ -6345,10 +6585,10 @@ export default function Today({ categories, recovery, category, onCategory, topT
 .aw-nav>a[aria-current=location]{background:var(--leaf-soft);color:var(--leaf)}
 .aw-nav svg{flex:none}
 .aw-content,.aw-content>section,.aw-network{min-width:0}
-.aw-network{display:grid;gap:16px}
-.aw-availability{min-width:0}
-.aw-visual-grid{display:grid;grid-template-columns:minmax(0, .85fr) minmax(0,1.15fr);align-items:stretch;gap:24px;padding-bottom:18px;border-bottom:1px solid var(--line)}
-.aw-distribution{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:0 12px 0 0}
+.aw-network{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.aw-availability{min-width:0;container:availability-panel / inline-size}
+.aw-visual-grid{display:grid;width:100%;grid-template-columns:minmax(0, .8fr) minmax(0,1.2fr);align-items:stretch;gap:clamp(16px,1.4vw,24px);padding-bottom:18px;border-bottom:1px solid var(--line)}
+.aw-distribution{min-width:0;display:flex;flex-direction:column;justify-content:center;container:distribution / inline-size}
 .aw-distribution .av-top{grid-template-columns:minmax(130px,.72fr) minmax(0,1.28fr);gap:16px}
 .aw-distribution .av-legend-row{display:grid;grid-template-columns:9px minmax(0,1fr) auto minmax(42px,auto);align-items:center;gap:8px;padding:12px 10px;background:var(--sunken);border:1px solid var(--line);border-radius:9px}
 .aw-distribution .av-legend-row i{width:9px;height:9px}
@@ -6361,7 +6601,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 .aw-distribution .av-legend{gap:7px}
 .aw-distribution .av-definition{border:0;padding:12px 0 0;margin:0;font-size:12px}
 .aw-distribution .av-scope{font-weight:550;margin-bottom:8px}
-.aw-forecast{min-width:0;display:flex;flex-direction:column;justify-content:space-between;border-left:1px solid var(--line);padding-left:24px}
+.aw-forecast{min-width:0;display:flex;flex-direction:column;justify-content:space-between}
 .aw-forecast .shelf.panel{border:none;background:none;box-shadow:none;padding:0;border-radius:0;min-width:0}
 .aw-forecast .shelf .panel-title{font-size:17px}
 .aw-forecast .shelf .plot{height:156px;min-height:0;margin-top:24px;margin-bottom:32px}
@@ -6396,8 +6636,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 .aw-history-plot{min-width:0}
 .aw-history-plot .category-list{max-height:520px;overflow:auto;scrollbar-width:thin;padding:3px}
 .aw-history-plot .heat-scroll{max-height:600px;overflow:auto}
-@media(min-width:1200px){.aw-visual-grid{gap:30px}.aw-forecast{padding-left:30px}}
-@media(max-width:1050px){.aw-visual-grid{grid-template-columns:1fr;gap:18px}.aw-distribution{padding:0}.aw-distribution .av-top{max-width:680px;margin:0 auto;width:100%}.aw-forecast{border-left:0;border-top:1px solid var(--line);padding:18px 0 0}.aw-forecast .shelf .plot{height:170px}.aw-cat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1050px){.aw-forecast .shelf .plot{height:170px}.aw-cat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.analytics-workspace{scroll-margin-top:136px}.aw-nav{gap:3px;margin-bottom:12px}.aw-nav>a{flex:1 1 90px;padding:9px 5px;flex-direction:column;gap:5px;font-size:11px}.aw-nav svg{width:16px;height:16px}.aw-network{gap:12px}.aw-category-header .store-search{width:100%;flex:auto}.aw-category-header .store-search input{width:100%}.aw-cat-grid{grid-template-columns:1fr}.aw-cat-expanded{max-height:330px}.aw-inline-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 0;padding:10px 0}.aw-inline-metrics>div{padding:0 10px}.aw-inline-metrics>div:nth-child(2){border:0}.aw-inline-metrics>div:nth-child(n+3){border-top:1px solid var(--line);padding-top:10px}.aw-inline-metrics dd{font-size:20px}.aw-forecast-footer{flex-wrap:wrap}}
 @media(max-width:420px){.aw-distribution .av-top{grid-template-columns:1fr;gap:8px}.aw-distribution .av-donut{width:142px}.aw-distribution .av-legend-row{grid-template-columns:8px minmax(0,1fr) auto auto}.aw-distribution .av-legend-row small{grid-column:auto}.aw-forecast .shelf .plot{height:148px;margin-left:43px}.aw-nav>a{flex-basis:82px}.aw-history-plot .heat-scroll{overflow-x:auto}.aw-history-plot .heat-scroll>div{min-width:540px}}
 @media(prefers-reduced-motion:reduce){.aw-nav>a{transition:none}}
@@ -6483,7 +6722,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 .aw-hourly-supply button { transition:background .15s, border-color .15s, color .15s }
 .aw-hourly-supply :is(button,input):focus-visible { outline:2px solid var(--hour-ok); outline-offset:3px }
 .aw-hourly-supply button:disabled { opacity:.45 }
-.sh-heading,.sh-date,.sh-legend button,.sh-tip-head,.sh-tip-foot,.aw-month-hour-ticks {
+.sh-heading,.sh-date,.sh-legend :is(button,.sh-loss-item),.sh-tip-head,.sh-tip-foot,.aw-month-hour-ticks {
   display:flex; justify-content:space-between; align-items:center; gap:8px;
 }
 .sh-heading h2 { font:650 18px/1.2 'Golos Text Variable',sans-serif; letter-spacing:-.03em }
@@ -6508,11 +6747,11 @@ export default function Today({ categories, recovery, category, onCategory, topT
   width:29px; height:29px; border-radius:8px; color:var(--muted); flex:none
 }
 .sh-legend { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
-.sh-legend button,.aw-hour-stats>div {
+.sh-legend :is(button,.sh-loss-item),.aw-hour-stats>div {
   min-width:0; border-radius:11px; background:var(--sunken); border:1px solid #203129;
   padding:11px 13px; color:var(--muted)
 }
-.sh-legend button { font-size:13px; font-weight:500 }
+.sh-legend :is(button,.sh-loss-item) { font-size:13px; font-weight:500 }
 .sh-legend button:hover { border-color:#385248; background:#15251d }
 .sh-legend button[aria-pressed=false] { opacity:.53; background:transparent }
 .sh-legend span { gap:9px }
@@ -6617,7 +6856,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   .aw-hour-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .aw-hour-stats>div { padding:10px 12px }
   .aw-hour-stats strong { font-size:21px; margin-block:3px }
-  .sh-legend button { padding:10px; font-size:12px }
+  .sh-legend :is(button,.sh-loss-item) { padding:10px; font-size:12px }
   .sh-legend strong { font-size:18px }
   .sh-toolbar>span { font-size:11px }
   .sh-toolbar button { padding-inline:6px }
@@ -6632,7 +6871,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   .sh-time { gap:6px }
   .sh-time b { font-size:15px }
   .sh-legend { gap:7px }
-  .sh-legend button { flex-direction:column; align-items:flex-start; gap:5px }
+  .sh-legend :is(button,.sh-loss-item) { flex-direction:column; align-items:flex-start; gap:5px }
   .sh-legend span { gap:6px; font-size:11px }
   .sh-legend i { width:14px }
   .sh-legend strong { font-size:20px }
@@ -6660,7 +6899,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   .sh-toolbar .sh-switch button { flex:1 }
   .sh-date i { display:none }
   .sh-date time { display:block; font-size:11px; color:var(--muted) }
-  .sh-legend button { padding:8px }
+  .sh-legend :is(button,.sh-loss-item) { padding:8px }
   .sh-legend i { width:10px }
   .sh-legend span { font-size:10.5px }
   .aw-supply-plot .tick[data-tiny=false] { display:none }
@@ -6668,6 +6907,40 @@ export default function Today({ categories, recovery, category, onCategory, topT
   .aw-hour-stats>div { padding:8px }
   .aw-hour-stats small { font-size:10px }
   .aw-hour-stats strong { font-size:19px }
+}
+
+/* Потери продаж под легендой, в масштабе текущего графика. */
+.sh-loss { margin-top:12px; min-width:0 }
+.sh-loss-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 10px; font-size:12px; font-weight:550 }
+.sh-loss-heading small,.sh-loss-missing { font-size:10.5px; font-weight:400; color:var(--quiet) }
+.sh-loss-values { margin-top:8px }
+.sh-loss-item { flex-wrap:wrap }
+.sh-loss-item i { flex:none }
+.sh-loss-item strong { min-width:0; overflow-wrap:anywhere }
+.sh-loss-missing { display:block; margin-top:6px }
+
+/* Полная доступная ширина только панели наличия, остальные панели не растягиваем. */
+@media (min-width:1501px) {
+  .aw-availability { width:calc(100vw - 2 * var(--edge)); justify-self:center }
+}
+@container availability-panel (max-width:980px) {
+  .aw-visual-grid { grid-template-columns:minmax(0,1fr); gap:18px }
+  .aw-distribution .av-top { width:100%; margin:0 }
+  .aw-forecast { border-top:1px solid var(--line); padding-top:18px }
+}
+@container availability-panel (min-width:700px) and (max-width:980px) {
+  .aw-distribution .aw-supply-list { grid-template-columns:repeat(4,minmax(0,1fr)) }
+}
+@container distribution (max-width:440px) {
+  .aw-distribution .av-top { grid-template-columns:minmax(0,1fr); gap:8px }
+  .aw-distribution .av-donut { width:min(100%,165px) }
+}
+@container availability-panel (min-width:981px) {
+  .aw-distribution .av-top { flex:1; min-height:200px }
+  .aw-distribution .av-donut { width:min(100%,230px) }
+  .aw-distribution .aw-supplies { flex:1.45; display:flex; flex-direction:column }
+  .aw-distribution .aw-supply-list { flex:1; grid-auto-rows:minmax(90px,1fr) }
+  .aw-distribution .aw-supply-row { align-content:center; row-gap:12px }
 }
 
 
@@ -7940,7 +8213,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\operations.css
-### SIZE: 20123 B   MODIFIED: 2026-12-21 17:38:59
+### SIZE: 20913 B   MODIFIED: 2026-12-22 21:10:12
 ════════════════════════════════════════════════════════════════════════
 
 .date-label,
@@ -8167,26 +8440,34 @@ button[aria-pressed='true'] .winner {
     font-size: 10px;
   }
 }
+.filters { container: risk-filters / inline-size; min-width: 0; }
 .filter-fields {
   display: grid;
-  grid-template-columns: 1.1fr 1.3fr 0.8fr 0.8fr 1.15fr 1fr;
-  gap: 13px;
+  grid-template-columns: minmax(95px,1fr) minmax(105px,1.1fr) minmax(80px,.8fr) minmax(80px,.8fr)
+    minmax(105px,1fr) minmax(105px,1fr) minmax(148px,1.3fr) minmax(138px,1.15fr) auto;
+  align-items: end;
+  gap: 10px;
 }
-.filter-fields label {
-  min-width: 0;
+.filter-fields label { min-width: 0; }
+.filter-fields .field { width: 100%; min-width: 0; }
+.risk-filter-check { line-height: 1.25; font-size: 13px; overflow-wrap: anywhere; }
+.risk-filter-check input { flex: none; }
+.risk-filter-buttons { display: flex; gap: 7px; align-items: center; justify-content: flex-end; min-width: 0; }
+.risk-filter-buttons .action { padding-inline: 10px; white-space: nowrap; }
+@container risk-filters (max-width: 1230px) {
+  .filter-fields { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px 12px; }
+  .risk-filter-check, .risk-filter-buttons { grid-column: span 2; }
 }
-.filter-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 15px;
-  border-top: var(--border);
-  padding-top: 13px;
+@container risk-filters (max-width: 800px) {
+  .filter-fields { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .risk-filter-check, .risk-filter-buttons { grid-column: span 1; }
+  .risk-filter-buttons { flex-wrap: wrap; }
 }
-.filter-actions input {
-  flex: none;
+@container risk-filters (max-width: 520px) {
+  .filter-fields { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .risk-filter-check { height: auto; min-height: 40px; }
+  .risk-filter-buttons { grid-column: 1/-1; justify-content: stretch; }
+  .risk-filter-buttons .action { flex: 1; }
 }
 .ledger {
   width: 100%;
@@ -8282,9 +8563,6 @@ button[aria-pressed='true'] .winner {
   padding-left: 0;
 }
 @media (max-width: 1060px) {
-  .filter-fields {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   .ledger :is(td, th) {
     padding: 10px 8px;
   }
@@ -8366,19 +8644,9 @@ button[aria-pressed='true'] .winner {
   }
 }
 @media (max-width: 620px) {
-  .filter-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
   .filter-fields .field {
     font-size: 13px;
     padding-inline: 8px;
-  }
-  .filter-actions label {
-    font-size: 13px;
-  }
-  .filter-actions .action {
-    padding-inline: 11px;
   }
 }
 .explorer-select {
@@ -8646,7 +8914,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\app.test.tsx
-### SIZE: 47073 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 53126 B   MODIFIED: 2026-12-22 21:17:27
 ════════════════════════════════════════════════════════════════════════
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -8785,7 +9053,8 @@ it('поставки меняют сценарий и кольцо только 
   expect(slider.getAttribute('aria-valuetext')).not.toContain('+1');
   expect(avail.querySelector('.aw-night-zone, .aw-night-note')).toBeNull();
   expect(out()).toBe(number(Math.max(0,nightCurve[23]-20)));
-  expect(avail.querySelector('.av-definition')).toHaveTextContent('Сценарий с доп. поставками');
+  expect(avail.querySelector('.av-definition, .aw-recovery-fact')).toBeNull();
+  expect(avail.querySelector('.sh-loss-values')).toBeInTheDocument();
   await user.click(midnight);
   fireEvent.change(slider,{target:{value:'15'}});
   const shares=[...avail.querySelectorAll('.av-cat-name strong')].map(e=>Number(e.textContent!.replace('%','').replace(',','.')));
@@ -8835,6 +9104,22 @@ it('масштабы графика: весь месяц и часы выбра�
   const day=controls.getByRole('button',{name:'Выбранный день'});
   await waitFor(()=>expect(panel.querySelector('.aw-month-plot')).toHaveAttribute('data-points','720'));
   expect(whole).toHaveAttribute('aria-pressed','true');
+  const lossControls=within(controls.getByRole('group',{name:'Сценарии потерь продаж'}));
+  const graphControls=within(controls.getByRole('group',{name:'Линии графика'}));
+  const lossBase=lossControls.getByRole('button',{name:/Без поставок/});
+  const lossAdjusted=lossControls.getByRole('button',{name:/С поставками/});
+  const graphBase=graphControls.getByRole('button',{name:/Без поставок/});
+  expect(lossBase).toHaveAttribute('aria-pressed','true');
+  await user.click(lossBase);
+  expect(graphBase).toHaveAttribute('aria-pressed','false');
+  expect(lossBase).toHaveAttribute('aria-pressed','false');
+  expect(panel.querySelector('[data-series="baseline"]')).toBeNull();
+  await user.click(lossAdjusted);
+  expect(lossBase).toHaveAttribute('aria-pressed','true');
+  expect(lossAdjusted).toHaveAttribute('aria-pressed','false');
+  expect(panel.querySelector('[data-series="scenario"]')).toBeNull();
+  await user.click(graphControls.getByRole('button',{name:/С поставками/}));
+  expect(lossAdjusted).toHaveAttribute('aria-pressed','true');
   const period=controls.getByRole('slider',{name:'Час периода'});
   expect(period).toHaveAttribute('max','719');
   expect(period).toHaveValue('165'); // день 7, 21:00
@@ -9332,6 +9617,101 @@ it('наличие определяется фактом и вероятност
   expect(counts.reduce((a,b)=>a+b,0)).toBe(allLow.summary.pairs);
 });
 
+it('предупреждения устанавливают порог на ползунке; ручной риск снимает галочку, факт независим', async () => {
+  const user = userEvent.setup();
+  open('/risks?risk=0.327&observed=1');
+  const risk = await screen.findByRole('slider', { name: /Риск от/ });
+  const alerts = screen.getByRole('checkbox', { name: /Только предупреждения от/ });
+  const observed = screen.getByRole('checkbox', { name: 'Только фактический дефицит' });
+  const predictionRequests = () => requests.filter(r => r.includes('/predictions?')).map(r => new URL(r, 'http://x').searchParams);
+  expect(risk).toHaveAttribute('step', '0.001');
+  expect(risk).toHaveAccessibleName('Риск от 32,7%');
+  expect(observed).toBeChecked();
+  await user.click(alerts);
+  expect(alerts).toBeChecked();
+  expect(risk).toHaveValue('0.167');
+  expect(risk).toHaveAccessibleName('Риск от 16,7%');
+  fireEvent.pointerUp(risk);
+  expect(alerts).toBeChecked();
+  await waitFor(() => {
+    const q = predictionRequests().at(-1)!;
+    expect(q.get('alerts_only')).toBe('true');
+    expect(q.has('min_risk')).toBe(false);
+    expect(q.get('observed_only')).toBe('true');
+  });
+  fireEvent.change(risk, { target: { value: '0.431' } });
+  expect(alerts).not.toBeChecked();
+  fireEvent.keyUp(risk, { key: 'ArrowRight' });
+  expect(risk).toHaveAccessibleName('Риск от 43,1%');
+  expect(alerts).not.toBeChecked();
+  expect(observed).toBeChecked();
+  await waitFor(() => {
+    const q = predictionRequests().at(-1)!;
+    expect(q.get('min_risk')).toBe('0.431');
+    expect(q.get('alerts_only')).not.toBe('true');
+    expect(q.get('observed_only')).toBe('true');
+  });
+});
+
+it('порог предупреждений отображается при открытии ссылки, отключается и сбрасывается', async () => {
+  const user = userEvent.setup();
+  open('/risks?alerts=1');
+  const risk = await screen.findByRole('slider', { name: /Риск от/ });
+  const alerts = screen.getByRole('checkbox', { name: /Только предупреждения от/ });
+  expect(alerts).toBeChecked();
+  expect(risk).toHaveValue('0.167');
+  await user.click(alerts);
+  expect(alerts).not.toBeChecked();
+  expect(risk).toHaveValue('0');
+  await user.click(alerts);
+  expect(risk).toHaveValue('0.167');
+  await user.click(screen.getByRole('button', { name: 'Сбросить' }));
+  expect(alerts).not.toBeChecked();
+  expect(risk).toHaveValue('0');
+});
+
+it('фильтры и Excel в одной сетке, скачивание использует всю отфильтрованную выборку', async () => {
+  const user = userEvent.setup();
+  open('/risks?risk=0.431&observed=1&city=0');
+  const button = await screen.findByRole('button', {name:'Excel'});
+  const grid = button.closest('.filter-fields');
+  expect(grid).toContainElement(screen.getByRole('checkbox', {name:'Только фактический дефицит'}));
+  expect(grid).toContainElement(screen.getByRole('button', {name:'Сбросить'}));
+  const {riskHeaders} = await import('../src/features/risks/riskExcel');
+  const originalFetch=globalThis.fetch;
+  const fetchMock=vi.fn((url: string, init?:RequestInit) => {
+    if(url.includes('/predictions.csv?')){
+      requests.push(url);
+      return Promise.resolve(new Response(riskHeaders.join(';')+'\n2025-05-28;0;2;3;2;0,4310;12:00;1,5000;0,5000;3,0000\n'));
+    }
+    return originalFetch(url,init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const oldCreate=Object.getOwnPropertyDescriptor(URL,'createObjectURL');
+  const oldRevoke=Object.getOwnPropertyDescriptor(URL,'revokeObjectURL');
+  const create=vi.fn(()=> 'blob:excel-test');
+  Object.defineProperty(URL,'createObjectURL',{configurable:true,value:create});
+  Object.defineProperty(URL,'revokeObjectURL',{configurable:true,value:vi.fn()});
+  let name='';
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(function(this:HTMLAnchorElement){name=this.download;});
+  try {
+    await user.click(button);
+    await waitFor(()=>expect(create).toHaveBeenCalledOnce());
+    expect(name).toMatch(/^stockout_.*\.xlsx$/);
+    const q=new URL(requests.find(r=>r.includes('/predictions.csv?'))!,'http://x').searchParams;
+    expect(q.get('min_risk')).toBe('0.431');
+    expect(q.get('observed_only')).toBe('true');
+    expect(q.get('city')).toBe('0');
+    expect(q.has('limit')).toBe(false);
+    expect(q.has('offset')).toBe(false);
+  } finally {
+    click.mockRestore();
+    if(oldCreate) Object.defineProperty(URL,'createObjectURL',oldCreate); else Reflect.deleteProperty(URL,'createObjectURL');
+    if(oldRevoke) Object.defineProperty(URL,'revokeObjectURL',oldRevoke); else Reflect.deleteProperty(URL,'revokeObjectURL');
+    vi.stubGlobal('fetch',originalFetch);
+  }
+});
+
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\format.test.ts
@@ -9511,6 +9891,51 @@ describe('Spark', () => {
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: tests\riskExcel.test.ts
+### SIZE: 2152 B   MODIFIED: 2026-12-22 21:10:11
+════════════════════════════════════════════════════════════════════════
+
+import { expect, it } from 'vitest';
+import { makeRiskWorkbook, parseRiskCsv, riskHeaders } from '../src/features/risks/riskExcel';
+
+function parts(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder(), files: Record<string,string> = {};
+  let offset = 0;
+  while (view.getUint32(offset, true) === 0x04034b50) {
+    const size = view.getUint32(offset+18,true);
+    const nameLength = view.getUint16(offset+26,true), extraLength = view.getUint16(offset+28,true);
+    const start = offset + 30 + nameLength + extraLength;
+    const name = dec.decode(bytes.subarray(offset+30,offset+30+nameLength));
+    files[name] = dec.decode(bytes.subarray(start,start+size));
+    offset = start + size;
+  }
+  expect(view.getUint32(offset,true)).toBe(0x02014b50);
+  return files;
+}
+
+it('xlsx содержит форматированные числовые ячейки, фильтр, закреплённую шапку и границы', () => {
+  const rows = parseRiskCsv('\ufeff'+riskHeaders.join(';')+'\r\n2025-06-20;1;2;3;;0,4310;12:00;2,5000;1,2345;5,0000\r\n');
+  expect(rows[1]).toEqual(['2025-06-20',1,2,3,null,.431,'12:00',2.5,1.2345,5]);
+  const files = parts(makeRiskWorkbook(rows));
+  expect(Object.keys(files)).toHaveLength(6);
+  const sheet = files['xl/worksheets/sheet1.xml'];
+  expect(sheet).toContain('<autoFilter ref="A1:J2"/>');
+  expect(sheet).toContain('state="frozen"');
+  expect(sheet).toContain('<c r="F2" s="4"><v>0.431</v></c>');
+  expect(sheet).toContain('<c r="E2" s="2"/>');
+  expect(sheet).toContain('<c r="G2" s="6"><v>0.5</v></c>');
+  expect(files['xl/styles.xml']).toContain('style="thin"');
+  expect(files['xl/styles.xml']).toContain('formatCode="0.0%"');
+});
+it('пустая выгрузка сохраняет таблицу с заголовками, ошибки CSV не маскируются', () => {
+  const empty = parts(makeRiskWorkbook(parseRiskCsv(riskHeaders.join(';')+'\r\n')));
+  expect(empty['xl/worksheets/sheet1.xml']).toContain('<autoFilter ref="A1:J1"/>');
+  expect(()=>parseRiskCsv('Ошибка сервера')).toThrow();
+});
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: tests\selection.test.tsx
 ### SIZE: 3535 B   MODIFIED: 2026-12-21 01:41:01
 ════════════════════════════════════════════════════════════════════════
@@ -9602,12 +10027,12 @@ vi.mock('../src/components/middle/Chart', () => ({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\supplyScenario.test.ts
-### SIZE: 5575 B   MODIFIED: 2026-12-22 17:20:02
+### SIZE: 6808 B   MODIFIED: 2026-12-22 20:27:38
 ════════════════════════════════════════════════════════════════════════
 
 import { expect, it } from 'vitest';
 import type { AvailabilityCategory, RecoveryProfile } from '../src/api/types';
-import { applySupplyPeriod, applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
+import { scenarioImpact, applySupplyPeriod, applySupplyScenario, scenarioCurve, extendForecastCycle, nightCoverage } from '../src/features/analytics/supplyScenario';
 
 it('сценарий ограничивает покрытие дефицитом и сохраняет число позиций и факт',()=>{
   const categories:AvailabilityCategory[]=[
@@ -9696,5 +10121,20 @@ it('при естественном уменьшении дефицита не �
   expect(result[1].carryIn).toBe(5);
   expect(result[1].reserve[0]).toBe(5);
   expect(result[1].categories[0].forecast[0]).toEqual([10,0,0,0]);
+});
+
+it('потенциальные продажи теряются даже при полном дефиците; пополнения снижают потери и ожидание',()=>{
+  const rows: AvailabilityCategory[] = [{category_id:1,fact:[0,0,10,0],forecast:Array.from({length:24},()=>[0,0,10,0])}];
+  const days = [{targetDate:'2025-05-22',rows},{targetDate:'2025-05-23',rows}];
+  const profile = {version:1,origin:'2025-05-21',start:'2025-03-01',unit:'normalized_sales_per_position_hour',method:'CatBoostRegressor',observations:10,validation_mae:0,categories:[{id:1,observations:10,rates:Array.from({length:7},()=>Array(24).fill(.5))}]};
+  const adjusted=applySupplyPeriod(days.map(d=>d.rows),[{slot:6,qty:5,enabled:true}]).map(d=>d.categories);
+  const impact=scenarioImpact(days,adjusted,profile);
+  expect(impact[0].baselineLoss[23]).toBe(120);
+  expect(impact[0].scenarioLoss[23]).toBe(75);
+  expect(impact[1].periodBaselineLoss[23]).toBe(240);
+  expect(impact[1].periodScenarioLoss[23]).toBe(90);
+  expect(impact[0].meanWait[23]).toBe(15);
+  expect(scenarioImpact(days,days.map(d=>d.rows),profile)[0].meanWait[23]).toBe(24);
+  expect(scenarioImpact(days,adjusted)[0].baselineLoss[23]).toBeNull();
 });
 

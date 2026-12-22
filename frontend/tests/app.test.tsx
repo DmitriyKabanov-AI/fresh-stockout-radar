@@ -33,6 +33,13 @@ beforeEach(() => {
           v === 'true' ? true : v === 'false' ? false : isNaN(Number(v)) ? v : Number(v),
         ]),
       );
+      if(pathname==='/api/predictions.csv'){
+        const {riskHeaders}=await import('../src/features/risks/riskExcel');
+        const {slotTime}=await import('../src/lib/format');
+        const page=await handle('/predictions',{...params,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+        const rows=page.rows.map(r=>[r.target_date,r.city_id,r.store_id,r.product_id,r.oos_today,r.probability,slotTime(r.onset_slot),r.expected_hours,r.lost_demand,r.demand_forecast]);
+        return new Response([riskHeaders,...rows].map(r=>r.join(';')).join('\n'));
+      }
       return json(await handle(pathname.replace('/api', ''), params));
     }),
   );
@@ -791,4 +798,28 @@ it('фильтры и Excel в одной сетке, скачивание ис�
     if(oldRevoke) Object.defineProperty(URL,'revokeObjectURL',oldRevoke); else Reflect.deleteProperty(URL,'revokeObjectURL');
     vi.stubGlobal('fetch',originalFetch);
   }
+});
+
+it('план закупок использует выбранную дату, реальные потери и учтённые пополнения', async () => {
+  const user=userEvent.setup();
+  open('/forecast');
+  const table=await screen.findByRole('table',{name:'План закупок'});
+  const data=await handle('/predictions',{horizon:7,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+  const {number}=await import('../src/lib/format');
+  const summary=await screen.findByRole('region',{name:'Сводка закупок'});
+  expect(summary).toHaveTextContent(number(data.rows.reduce((sum,r)=>sum+r.lost_demand,0),2));
+  expect(requests.some(r=>r.includes('/predictions.csv?')&&r.includes('horizon=7'))).toBe(true);
+  const kpi=summary.querySelector('.fp-order-kpis strong')!;
+  const before=kpi.textContent;
+  fireEvent.change(screen.getByRole('slider',{name:/Резерв сверх ожидаемых потерь/}),{target:{value:'20'}});
+  expect(kpi.textContent).not.toEqual(before);
+  const after=kpi.textContent;
+  const qty=within(table).getAllByRole('spinbutton')[0];
+  fireEvent.change(qty,{target:{value:'100000'}});
+  fireEvent.blur(qty);
+  expect(kpi.textContent).not.toEqual(after);
+  expect(screen.getByRole('button',{name:'Скачать Excel'})).toBeEnabled();
+  await user.click(screen.getByRole('button',{name:'День'}));
+  await waitFor(()=>expect(requests.some(r=>r.includes('/predictions.csv?')&&r.includes('horizon=1'))).toBe(true));
+  expect(await screen.findByRole('region',{name:'Сводка закупок'})).toHaveTextContent('22 мая 2025');
 });

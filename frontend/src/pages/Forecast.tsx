@@ -1,4 +1,7 @@
 import { useCallback, useState } from 'react';
+import { Procurement } from '../features/forecast/Procurement';
+import { useProcurement } from '../features/forecast/procurement';
+import '../features/forecast/forecast.css';
 import { CalendarDays, ChartNoAxesCombined, ChevronRight, Clock3, Filter, Layers3, Play, TriangleAlert } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useProducts, useScenario, useStores } from '../api/client';
@@ -43,10 +46,13 @@ export default function Forecast() {
   const [sort, setSort] = useState<'expected' | 'mean_risk' | 'expected_pair_days' | 'alerts'>('expected');
   const [onlyRisk, setOnlyRisk] = useState(false);
   const [limit, setLimit] = useState(20);
+  const [reserve,setReserve]=useState(0);
+  const [confirmed,setConfirmed]=useState<Record<string,number>>({});
   const stores = useStores(report.run_id, draft.city);
   const products = useProducts(report.run_id, draft.category);
   const scenario = useScenario(report.run_id, query);
   const result = scenario.data;
+  const procurement = useProcurement(report.run_id, query, result);
   const dirty = JSON.stringify(draft) !== JSON.stringify(query);
   const select = (s: string) => s === '' ? undefined : Number(s);
   const run = (q: ScenarioQuery) => { apply(q); setLimit(20); };
@@ -69,12 +75,15 @@ export default function Forecast() {
     if (result) p.set(result.group_by, String(g.id));
     return '/analytics?' + p + '#positions';
   };
-  return <>
+  return <div className="forecast-planning">
     <PageTitle title="Прогноз" action={<span className="date-label"><CalendarDays size={16}/>Обучение до {formatFull(cutoff)}</span>}>
-      Выберите товары, магазины и дату, чтобы оценить будущий риск дефицита.
+      Прогноз дефицита и план закупок на выбранную дату.
     </PageTitle>
+    <nav className="fp-nav" aria-label="Разделы прогноза">
+      <a href="#forecast-settings">Настройки</a><a href="#forecast-orders">План закупок</a><a href="#forecast-trend">Динамика</a><a href="#forecast-validation">Проверка модели</a>
+    </nav>
     <div className="space-y-5">
-      <Panel title="Настройки сценария">
+      <Panel id="forecast-settings" title="Настройки сценария" note="Выберите дату поставки и ассортимент. Горизонт определяет период сравнения с фактом.">
         {/* Точный порог модели может не совпадать с шагом ползунка 0,01.
             Значения управляются range/select, не блокируем расчёт из-за stepMismatch. */}
         <form noValidate onSubmit={e => { e.preventDefault(); run(draft); }} className="space-y-4">
@@ -113,14 +122,14 @@ export default function Forecast() {
               {groups.map(g => <option value={g.key} key={g.key}>{g.label}</option>)}
             </select></Field>
             <Field label={'Порог предупреждения · ' + percent(draft.threshold,1)}>
-              <input className="plain-range h-10" aria-label="Порог предупреждения" type="range" min="0" max="1" step=".01"
+              <input className="plain-range h-10" aria-label="Порог предупреждения" type="range" min="0" max="1" step=".001"
                 value={draft.threshold} onChange={e => patch({threshold:Number(e.target.value)})}/>
             </Field>
           </div>
           <div className="flex flex-wrap gap-3 justify-between items-center pt-3 border-t border-line">
             <p className="text-sm text-muted">{dirty ? 'Настройки изменены. Рассчитайте сценарий.' : 'Порог управляет предупреждениями. Вероятности остаются прежними.'}</p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => {run(initial); setSort("expected"); setOnlyRisk(false);}}><Filter size={15}/>Сбросить</Button>
+              <Button onClick={() => {run(initial); setSort("expected"); setOnlyRisk(false); setReserve(0); setConfirmed({});}}><Filter size={15}/>Сбросить</Button>
               <Button type="submit" variant="primary" disabled={scenario.isFetching && !dirty}><Play size={16}/>Рассчитать</Button>
             </div>
           </div>
@@ -132,26 +141,24 @@ export default function Forecast() {
         <div className="scenario-status">
           <div><span className="caption">Результат сценария</span><h2>{formatFull(result.target_date)}</h2>
             <p>Период {formatShort(forecastStart)}–{formatShort(result.target_date)} · порог {percent(result.threshold,1)}</p>
+            {dirty && <p className="text-beet">Показан предыдущий расчёт. Примените новые настройки.</p>}
             <p>{query.city != null ? cityName(query.city,report.labels.cities) : 'Все города'} · {query.category != null ? categoryName(query.category,report.labels.categories) : 'Все категории'}{query.store != null ? ' · Магазин '+query.store : ''}{query.product != null ? ' · Товар '+query.product : ''}</p>
           </div>
           <span className={'pill '+(result.method !== 'weekday_scenario' ? 'mint' : 'amber')}>{result.method === 'direct_ml' ? 'ML · закрытый месяц' : result.method === 'ml' ? 'ML · следующий цикл' : 'Статистический сценарий'}</span>
         </div>
         {!result.summary.pairs ? <Message title="Нет позиций для прогноза">Измените фильтры или сократите горизонт. Для длительного сценария необходимо не менее {result.min_history} завершённых циклов истории.</Message> :
         <>
+          {result.method === 'direct_ml' ? (
+            procurement.error ? <Message title="План закупок не загружен" action={<Button onClick={()=>procurement.refetch()}>Повторить</Button>}>{procurement.error.message}</Message>
+            : procurement.data ? <Procurement key={report.run_id+':'+result.target_date} rows={procurement.data} report={report} result={result} reserve={reserve} setReserve={setReserve} confirmed={confirmed} setConfirmed={setConfirmed}/>
+            : <Panel title="План закупок"><Skeleton className="h-52"/></Panel>
+          ) : <Message title="План закупок недоступен">Для объёмов пополнения необходим сохранённый прогноз спроса на выбранные сутки.</Message>}
           <Stats items={[
             ['Позиции в расчёте',number(result.summary.pairs),'Из '+number(result.summary.total)+' выбранных',Layers3,'sky'],
             ['Ожидается без товара',number(result.summary.expected,1),'Позиций на выбранную дату',ChartNoAxesCombined,'rose'],
             ['Предупреждения',number(result.summary.alerts),'На выбранную дату',TriangleAlert,'amber'],
             ['Позиции × дни',number(result.summary.expected_pair_days,1),'Ожидаемые случаи дефицита за период',Clock3,'mint'],
           ]}/>
-          {result.method === 'direct_ml' && <Panel title="Проверка прогноза на выбранную дату" note="Фактические данные закрытого месяца не используются в расчёте риска.">
-            <Stats items={[
-              ['Фактический дефицит',number(result.summary.actual),'Из '+number(result.summary.evaluated)+' наблюдений',Layers3,'sky'],
-              ['Прогноз на этих позициях',number(result.summary.matched_expected,1),'Сумма вероятностей',ChartNoAxesCombined,'mint'],
-              ['Верные решения',result.summary.evaluated ? percent((result.summary.correct ?? 0)/result.summary.evaluated,1):'—','При выбранном пороге',Clock3,'mint'],
-              ['Ошибки',number(result.summary.fp)+' / '+number(result.summary.fn),'Ложные тревоги / пропуски',TriangleAlert,'amber'],
-            ]}/>
-          </Panel>}
           {leader && <div className="scenario-leader">
             <div><span className="caption">Наибольший средний риск · {formatFull(result.target_date)}</span>
               <h3>{name(leader)} · {percent(leader.mean_risk,1)}</h3>
@@ -159,7 +166,7 @@ export default function Forecast() {
             </div>
             <Button onClick={()=>drill(leader)}>{result.group_by==='product'?'По магазинам':'По товарам'} <ChevronRight size={16}/></Button>
           </div>}
-          <Panel title="Динамика по дням" note="Количество пар «магазин и товар» с ожидаемым дефицитом и число предупреждений.">
+          <Panel id="forecast-trend" title="Динамика по дням" note="Количество пар «магазин и товар» с ожидаемым дефицитом и число предупреждений.">
             {result.summary.pairs < result.summary.total && <p className="pill amber mb-3">Исключено {number(result.summary.total-result.summary.pairs)} позиций с короткой историей</p>}
             {(result.days > 1 || result.method === 'direct_ml') ? <ScenarioChart result={result}/> : <div className="scenario-one">
               <div style={{width: 100*result.summary.expected/result.summary.pairs+'%'}}/><span>{percent(result.summary.expected/result.summary.pairs,1)} средний риск на цикл</span>
@@ -175,7 +182,7 @@ export default function Forecast() {
                 <option value="expected">По ожидаемому дефициту</option><option value="mean_risk">По среднему риску</option><option value="alerts">По предупреждениям</option><option value="expected_pair_days">По случаям за период</option>
               </select>
             </div>
-            <table className="ledger scenario-table num" aria-label="Рейтинг прогнозируемого дефицита" role="table">
+            <div className="fp-ranking-scroll"><table className="ledger scenario-table num" aria-label="Рейтинг прогнозируемого дефицита" role="table">
               <thead><tr><th>Группа</th><th>Позиции</th><th>Средний риск</th><th>Ожидание</th><th>Предупреждения</th>{result.method==='direct_ml' && <><th>Факт</th><th>Прогноз*</th><th>С фактом</th></>}<th>Позиции × дни</th><th>Действия</th></tr></thead>
               <tbody>{ranked.slice(0,limit).map(g=><tr key={g.id}>
                 <td><button type="button" onClick={()=>drill(g)} title="Уточнить сценарий">{name(g)} <ChevronRight className="inline" size={15}/></button></td>
@@ -187,15 +194,23 @@ export default function Forecast() {
                 <td data-label="Позиции × дни">{g.pairs ? number(g.expected_pair_days,1) : '—'}</td>
                 <td><Link className="text-leaf text-xs" to={link(g)}>Текущие позиции</Link></td>
               </tr>)}</tbody>
-            </table>
+            </table></div>
             {!ranked.length && <p className="text-sm text-muted py-4">Нет групп с предупреждениями при этом пороге.</p>}
             {ranked.length>limit && <Button className="mt-4" onClick={()=>setLimit(n=>n+40)}>Показать ещё ({number(ranked.length-limit)})</Button>}
           </Panel>
+          {result.method === 'direct_ml' && <Panel id="forecast-validation" title="Проверка прогноза на выбранную дату" note="Фактические данные закрытого месяца не используются в расчёте риска.">
+            <Stats items={[
+              ['Фактический дефицит',number(result.summary.actual),'Из '+number(result.summary.evaluated)+' наблюдений',Layers3,'sky'],
+              ['Прогноз на этих позициях',number(result.summary.matched_expected,1),'Сумма вероятностей',ChartNoAxesCombined,'mint'],
+              ['Верные решения',result.summary.evaluated ? percent((result.summary.correct ?? 0)/result.summary.evaluated,1):'—','При выбранном пороге',Clock3,'mint'],
+              ['Ошибки',number(result.summary.fp)+' / '+number(result.summary.fn),'Ложные тревоги / пропуски',TriangleAlert,'amber'],
+            ]}/>
+          </Panel>}
         </>}
         <Panel title="Как читать прогноз">
           <p className="text-sm text-muted">{result.method === 'direct_ml' ? 'Все горизонты от 1 до 30 дней рассчитаны одной калиброванной моделью по снимку на дату отсечения. Фактические значения скрытого месяца добавлены только для проверки. При отсутствии факта позиция не участвует в оценке. Изменение порога влияет только на предупреждения. Сценарий не является прогнозом в реальном времени.' : <>Первый цикл использует сохранённые вероятности рабочей ML-модели. Для следующих дней применяется частота дефицита по дням недели за последние {result.lookback} завершённых календарных дней. Влияние первого прогноза уменьшается с горизонтом. Условия ежедневного пополнения считаются неизменными. Оценки на неделю и месяц не прошли отдельную проверку точности и не учитывают будущие изменения запасов, цен или акций. Данные относятся к дате расчёта, а не к реальному времени.</>}</p>
         </Panel>
       </>}
     </div>
-  </>;
+  </div>;
 }
