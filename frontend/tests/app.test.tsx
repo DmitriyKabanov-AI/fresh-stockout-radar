@@ -185,6 +185,22 @@ it('масштабы графика: весь месяц и часы выбра�
   const day=controls.getByRole('button',{name:'Выбранный день'});
   await waitFor(()=>expect(panel.querySelector('.aw-month-plot')).toHaveAttribute('data-points','720'));
   expect(whole).toHaveAttribute('aria-pressed','true');
+  const lossControls=within(controls.getByRole('group',{name:'Сценарии потерь продаж'}));
+  const graphControls=within(controls.getByRole('group',{name:'Линии графика'}));
+  const lossBase=lossControls.getByRole('button',{name:/Без поставок/});
+  const lossAdjusted=lossControls.getByRole('button',{name:/С поставками/});
+  const graphBase=graphControls.getByRole('button',{name:/Без поставок/});
+  expect(lossBase).toHaveAttribute('aria-pressed','true');
+  await user.click(lossBase);
+  expect(graphBase).toHaveAttribute('aria-pressed','false');
+  expect(lossBase).toHaveAttribute('aria-pressed','false');
+  expect(panel.querySelector('[data-series="baseline"]')).toBeNull();
+  await user.click(lossAdjusted);
+  expect(lossBase).toHaveAttribute('aria-pressed','true');
+  expect(lossAdjusted).toHaveAttribute('aria-pressed','false');
+  expect(panel.querySelector('[data-series="scenario"]')).toBeNull();
+  await user.click(graphControls.getByRole('button',{name:/С поставками/}));
+  expect(lossAdjusted).toHaveAttribute('aria-pressed','true');
   const period=controls.getByRole('slider',{name:'Час периода'});
   expect(period).toHaveAttribute('max','719');
   expect(period).toHaveValue('165'); // день 7, 21:00

@@ -255,9 +255,15 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
         <span>Потери продаж</span><small>{whole?'С начала периода':'С начала суток'} · норм. ед.</small>
       </div>
       {selected?.impact && (whole?selected.impact.periodBaselineLoss[slot]:selected.impact.baselineLoss[slot])!=null && !waitingForPeriod
-        ? <div className="sh-legend sh-loss-values">
-          <div className="sh-base sh-loss-item"><span><i aria-hidden="true"/>Без поставок</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong></div>
-          <div className="sh-adjusted sh-loss-item"><span><i aria-hidden="true"/>С поставками</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong></div>
+        ? <div className="sh-legend sh-loss-values" role="group" aria-label="Сценарии потерь продаж">
+          <button type="button" className="sh-base sh-loss-item" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}
+            title="Показать или скрыть линию без поставок на графике">
+            <span><i aria-hidden="true"/>Без поставок</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
+          </button>
+          <button type="button" className="sh-adjusted sh-loss-item" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}
+            title="Показать или скрыть линию с поставками на графике">
+            <span><i aria-hidden="true"/>С поставками</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
+          </button>
         </div>
         : <small className="sh-loss-missing">{!selected?.impact || waitingForPeriod ? 'Ожидание расчёта периода' : 'Модель спроса недоступна · обновите recovery'}</small>}
     </div>
