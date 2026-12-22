@@ -41,11 +41,18 @@ function distributeCents(weights:number[], budget:number) {
 const cents=(n:number)=>Math.round(nonnegative(n)*100);
 const totalCents=(rows:OrderRow[])=>rows.reduce((sum,r)=>sum+cents(r.suggested),0);
 export const baseOrderAmount=(rows:OrderRow[])=>totalCents(rows)/100;
-// The percentage is relative to the zero-reserve order after confirmed replenishments.
-export const orderAmountForPercent=(base:number, percentage:number)=>
-  cents(base*Math.max(0,1+percentage/100))/100;
-export const orderPercentForAmount=(base:number, amount:number)=>
-  base>0?(nonnegative(amount)/base-1)*100:0;
+// The dataset has no ordinary purchase quantities. Demand already covered
+// by the baseline ML forecast is the proxy for ordinary replenishment.
+// Extra confirmed replenishments are not part of this reference.
+export const ordinaryOrderAmount=(rows:ProcurementRow[])=>{
+  const totals=rows.reduce((a,r)=>({demand:a.demand+r.demand,loss:a.loss+r.loss}),{demand:0,loss:0});
+  return cents(Math.max(0,totals.demand-totals.loss))/100;
+};
+// 0% means ordinary procurement only; +10% means an additional 10% of it.
+export const orderAmountForPercent=(ordinary:number, percentage:number)=>
+  cents(ordinary*nonnegative(percentage)/100)/100;
+export const orderPercentForAmount=(ordinary:number, amount:number)=>
+  ordinary>0?nonnegative(amount)/ordinary*100:0;
 function withAllocation(rows:OrderRow[], units:number[]) {
   return rows.map((r,i)=>{
     const ordered=units[i]/100;

@@ -1,5 +1,5 @@
 import { expect,it } from 'vitest';
-import { allocateOrders,allocateScenarioOrders,baseOrderAmount,orderAmountForPercent,orderPercentForAmount,planOrders,summarize } from '../src/features/forecast/procurement';
+import { allocateOrders,allocateScenarioOrders,baseOrderAmount,ordinaryOrderAmount,orderAmountForPercent,orderPercentForAmount,planOrders,summarize } from '../src/features/forecast/procurement';
 const source={date:'2025-05-22',city:0,store:4,product:8,risk:.4,onset:'12:00',demand:10,loss:3.25};
 it('заказ на основе уже взвешенных потерь, с резервом и подтверждённым пополнением',()=>{
   const [r]=planOrders([source],20,{'2025-05-22:4:8':1});
@@ -39,9 +39,11 @@ it('сценарный объём и отклонение взаимно пер�
   const rows=planOrders([source,{...source,product:9}],0,{'2025-05-22:4:8':1});
   const base=baseOrderAmount(rows);
   expect(base).toBe(5.5);
-  expect(orderAmountForPercent(base,-50)).toBe(2.75);
-  expect(orderPercentForAmount(base,2.75)).toBe(-50);
-  expect(orderAmountForPercent(base,100)).toBe(11);
+  const ordinary=ordinaryOrderAmount(rows);
+  expect(ordinary).toBe(13.5);
+  expect(orderAmountForPercent(ordinary,0)).toBe(0);
+  expect(orderAmountForPercent(ordinary,20)).toBe(2.7);
+  expect(orderPercentForAmount(ordinary,2.7)).toBe(20);
   const low=allocateScenarioOrders(rows,2.75);
   expect(low.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(2.75);
   expect(low.reduce((a,r)=>a+r.after,0)).toBeCloseTo(2.75);
@@ -50,4 +52,17 @@ it('сценарный объём и отклонение взаимно пер�
   expect(high.reduce((a,r)=>a+r.after,0)).toBe(0);
   expect(high.reduce((a,r)=>a+r.reserveAfter,0)).toBeCloseTo(5.5);
   expect(orderAmountForPercent(0,50)).toBe(0);
+});
+
+it('обычная закупка 100, потребность 110: увеличение на 10% закрывает дефицит',()=>{
+  const rows=planOrders([{...source,demand:110,loss:10}],0,{});
+  const ordinary=ordinaryOrderAmount(rows);
+  expect(ordinary).toBe(100);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,0))[0].after).toBe(10);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,5))[0].after).toBe(5);
+  const closed=allocateScenarioOrders(rows,orderAmountForPercent(ordinary,10))[0];
+  expect(closed.ordered).toBe(10);
+  expect(closed.after).toBe(0);
+  expect(orderPercentForAmount(ordinary,10)).toBe(10);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,20))[0].reserveAfter).toBe(10);
 });
