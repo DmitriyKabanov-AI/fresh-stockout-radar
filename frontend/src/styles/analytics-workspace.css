@@ -85,45 +85,6 @@
 @media(max-width:480px){.aw-horizon{grid-template-columns:1fr;padding:12px;gap:12px}.aw-horizon-date strong{font-size:14px}}
 @media(prefers-reduced-motion:reduce){.aw-distribution .av-arc,.aw-distribution .av-legend-row{transition:none}}
 
-/* Локальная тёмная панель сценария. Не меняет глобальную тему. */
-.aw-forecast .aw-hourly-supply.panel{
-  --surface:#111917;--sunken:#1b2723;--ink:#edf5f1;--muted:#a3b5ad;--line:#34443d;
-  --hour-ok:#35d39a;--hour-bad:#ff7587;--hour-supply:#83acf9;
-  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:15px;box-shadow:none
-}
-.aw-hourly-supply .panel-title,.aw-hourly-supply .time-nav b{color:var(--ink)}
-.aw-hourly-supply .text-muted{color:var(--muted)}
-.aw-hourly-supply .time-nav button{background:var(--sunken);border-color:var(--line);color:var(--ink)}
-.aw-hourly-supply .time-nav button:hover:not(:disabled){background:#2b3b34}
-.aw-hour-legend{display:flex;flex-wrap:wrap;gap:7px 15px;font-size:11px;color:var(--muted);margin:7px 0}
-.aw-hour-legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.aw-hour-legend i{width:17px;border-top:2px solid var(--hour-ok)}
-.aw-hour-legend .aw-hour-base{border-top:2px dashed var(--hour-bad)}
-.aw-hour-legend .aw-hour-delivery{width:8px;height:8px;background:var(--hour-supply);border:0;border-radius:2px}
-.aw-forecast .aw-hourly-supply .plot{height:184px;margin-top:35px;margin-bottom:34px;margin-right:10px;touch-action:pan-y}
-.aw-hourly-supply .gridline{border-color:var(--line)}
-.aw-hourly-supply .gridline span,.aw-hourly-supply .tick{color:var(--muted)}
-.aw-hourly-supply .plot-marker::before{border-color:var(--muted)}
-.aw-hourly-supply .aw-dual-marker i{background:var(--surface);border-color:var(--hour-ok)}
-.aw-hourly-supply .aw-dual-marker i.aw-dot-base{border-color:var(--hour-bad)}
-.aw-hourly-supply .aw-dual-marker b{background:var(--hour-ok);color:#082217}
-.aw-hourly-supply .aw-dual-marker b.aw-label-base{background:var(--hour-bad);color:#2c1117}
-.aw-hourly-supply .aw-dual-marker b[data-separated=true]{transform:translateY(55%)}
-.aw-hourly-supply .aw-dual-marker b[data-separated=true].on-left{transform:translateY(55%)}
-.aw-hour-flag{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed #83acf977;pointer-events:none}
-.aw-hour-flag[data-arrived=true]{border-color:var(--hour-supply)}
-.aw-hour-flag>span{display:flex;align-items:center;gap:3px;white-space:nowrap;position:absolute;top:-23px;left:0;transform:translateX(-50%);border:1px solid #83acf966;background:#1f3048;color:var(--hour-supply);border-radius:5px;font-size:10px;padding:2px 4px;line-height:1.15}
-.aw-hour-flag:not([data-arrived=true])>span{opacity:.65}
-.aw-hour-flag i{position:absolute;bottom:-3px;left:-3px;width:6px;height:6px;background:var(--hour-supply);transform:rotate(45deg);border-radius:1px}
-.aw-hourly-supply .shelf-range{background-image:linear-gradient(var(--hour-ok),var(--hour-ok)),linear-gradient(var(--line),var(--line))}
-.aw-hourly-supply .shelf-range::-webkit-slider-thumb{border-color:var(--hour-ok);background:var(--surface)}
-.aw-hourly-supply .shelf-range::-moz-range-thumb{border-color:var(--hour-ok);background:var(--surface)}
-.aw-hour-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:16px}
-.aw-hour-stats>div{min-width:0;background:var(--sunken);padding:10px;border-radius:9px}
-.aw-hour-stats small{font-size:11px;display:block;color:var(--muted);margin-bottom:3px}
-.aw-hour-stats strong{font-size:19px;letter-spacing:-.03em;display:block;overflow-wrap:anywhere}
-.aw-hour-stats .aw-hour-next{font-size:15px;color:var(--ink)}
-.aw-hour-bad-val{color:var(--hour-bad)}.aw-hour-ok-val{color:var(--hour-ok)}.aw-hour-supply-val{color:var(--hour-supply)}
 .aw-supplies{margin-top:14px;padding:14px;border:1px solid #34443d;border-radius:14px;background:#111917;color:#edf5f1}
 .aw-supply-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:11px}
 .aw-supply-head h3{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:650}
@@ -144,7 +105,7 @@
 .aw-supply-qty input{width:90px;max-width:65%;min-width:0;background:#111917;color:#edf5f1;border:1px solid #40554c;border-radius:6px;padding:4px 5px;text-align:right;font-size:13px;font-variant-numeric:tabular-nums}
 .aw-supply-note{margin-top:10px}.aw-supply-note>span{color:#c7e6d9;display:block;margin-bottom:3px}
 @media(max-width:850px){.aw-supply-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:420px){.aw-forecast .aw-hourly-supply.panel{padding:10px}.aw-forecast .aw-hourly-supply .plot{height:165px;margin-left:35px;margin-right:7px}.aw-hour-flag>span{padding:2px 3px;font-size:9px}.aw-hour-flag svg{display:none}.aw-hour-stats>div{padding:8px}.aw-hour-stats strong{font-size:16px}.aw-supplies{padding:10px}.aw-supply-row{padding:7px}.aw-supply-info small{overflow-wrap:anywhere}}
+@media(max-width:420px){.aw-supplies{padding:10px}.aw-supply-row{padding:7px}.aw-supply-info small{overflow-wrap:anywhere}}
 @media(prefers-reduced-motion:reduce){.aw-supply-switch::after{transition:none}}
 
 /* Исторический профиль непосредственно под кольцевой диаграммой. */
@@ -157,128 +118,215 @@
 .aw-recovery-fact{grid-column:1/-1;min-width:0;display:grid;gap:2px;color:#a3b5ad;font-size:11px}
 .aw-recovery-fact b{color:#83acf9;font-weight:650;font-size:13px}
 .aw-forecast{justify-content:flex-start}
-@media(min-width:1051px){.aw-forecast .aw-hourly-supply .plot{height:240px}}
 @media(max-width:420px){.aw-distribution .aw-supplies{padding:9px}.aw-recovery-fact span{overflow-wrap:anywhere}}
 
-/* Почасовой график: обе колонки имеют одну высоту, график занимает свободное место. */
-.aw-forecast .aw-hourly-supply.panel{display:flex;flex-direction:column;flex:1;min-width:0}
-.aw-hourly-supply .aw-hour-legend{gap:9px 16px;margin:6px 0 0;font-size:12px}
-.aw-hourly-supply .aw-hour-legend i{width:21px}
-.aw-hourly-supply .aw-hour-legend .aw-hour-delivery{width:9px;height:9px;border-radius:3px}
-.aw-forecast .aw-hourly-supply .plot{
-  flex:1 0 280px;height:auto;min-height:280px;
-  margin:calc(18px + var(--flag-lanes,1)*26px) 15px 38px 46px;
-}
-.aw-hourly-supply .gridline{border-color:#34443d}
-.aw-hourly-supply .gridline span,.aw-hourly-supply .tick{font-size:11px}
-.aw-hourly-supply .aw-hour-flag{border-color:#83acf96b}
-.aw-hourly-supply .aw-hour-flag[data-arrived=true]{border-color:#83acf9c9}
-.aw-hourly-supply .aw-hour-flag>span{
-  top:calc(-12px - (var(--flag-lane,0) + 1)*26px);
-  border-radius:999px;line-height:1.15;padding:5px 8px;font-size:11px;font-weight:650;
-  background:#162332;color:#a8c7ff;border-color:#587bb0;opacity:1;
-}
-.aw-hourly-supply .aw-hour-flag[data-arrived=true]>span{background:#3869ba;border-color:#6998ed;color:#fff}
-.aw-hourly-supply .aw-hour-flag[data-edge=start]>span{transform:translateX(-12%)}
-.aw-hourly-supply .aw-hour-flag[data-edge=end]>span{transform:translateX(-88%)}
-.aw-hourly-supply .aw-hour-flag i{width:8px;height:8px;left:-4px;bottom:-4px;background:#83acf9}
-.aw-hourly-supply .aw-dual-marker{z-index:2;border-left:1px solid #a3b5ad70}
-.aw-hourly-supply .aw-dual-marker i{width:13px;height:13px;border-width:2px;box-shadow:none}
-.aw-hourly-supply .aw-dual-marker b{left:0;right:auto;transform:translate(-50%,calc(-100% - 12px));padding:5px 9px;border-radius:8px;font-size:12px;font-weight:700}
-.aw-hourly-supply .aw-dual-marker b.aw-label-base[data-separated=true]{transform:translate(-50%,12px)}
-.aw-hourly-supply .aw-dual-marker[data-edge=start] b{left:0;transform:translate(8px,calc(-100% - 12px))}
-.aw-hourly-supply .aw-dual-marker[data-edge=start] b.aw-label-base[data-separated=true]{transform:translate(8px,8px)}
-.aw-hourly-supply .aw-dual-marker[data-edge=end] b{transform:translate(calc(-100% - 8px),calc(-100% - 12px))}
-.aw-hourly-supply .aw-dual-marker[data-edge=end] b.aw-label-base[data-separated=true]{transform:translate(calc(-100% - 8px),8px)}
-.aw-hourly-supply .shelf-range{margin:0 15px 0 46px;width:calc(100% - 61px);height:22px;border-radius:999px}
-.aw-hourly-supply .shelf-range:focus-visible{outline:2px solid #83acf9;outline-offset:3px}
-.aw-hourly-supply .aw-hour-stats{grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-top:18px}
-.aw-hourly-supply .aw-hour-stats>div{border:1px solid #34443d;padding:11px;border-radius:11px}
-.aw-hourly-supply .aw-hour-stats small{line-height:1.3}
-.aw-hourly-supply .aw-hour-stats strong{font-size:23px}
-.aw-hourly-supply .aw-hour-stats .aw-hour-next{font-size:15px;line-height:1.5}
-.aw-hour-reserve{color:var(--muted);font-size:11px;line-height:1.5;margin:10px 0 0;overflow-wrap:anywhere}
-.aw-hour-reserve b{color:var(--hour-supply);font-weight:650}
-@media(max-width:1050px){.aw-forecast .aw-hourly-supply .plot{flex:0 0 auto;height:clamp(230px,40vw,360px);min-height:0}}
 @media(max-width:420px){
-  .aw-forecast .aw-hourly-supply .plot{height:235px;margin-left:35px;margin-right:11px}
-  .aw-hourly-supply .shelf-range{margin-left:35px;margin-right:11px;width:calc(100% - 46px)}
-  .aw-hourly-supply .aw-hour-flag>span{font-size:10px;padding:4px 6px}
-  .aw-hourly-supply .aw-hour-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .aw-hourly-supply .aw-hour-stats>div{padding:9px}
-  .aw-hourly-supply .aw-hour-stats strong{font-size:20px}
   .aw-supply-qty{flex-wrap:wrap}
   .aw-supply-qty input{max-width:100%;width:100%}
 }
-.aw-forecast .aw-hourly-supply .plot{margin-bottom:59px}
-.aw-hourly-supply .tick{top:calc(100% + 35px)}
+.aw-supply-info sup{font-size:9px;color:#83acf9;margin-left:2px}
 
-.aw-hourly-supply .tick sup,.aw-supply-info sup{font-size:9px;color:#83acf9;margin-left:2px}
-
-/* Месяц отображается целиком; подсветка — выбранный день, нижний ползунок — его час. */
-.aw-forecast .aw-monthly-availability .aw-month-plot{margin-top:24px;margin-bottom:50px}
-.aw-month-plot .aw-month-selected{position:absolute;inset-block:0;min-width:1px;background:color-mix(in srgb,var(--hour-ok) 11%,transparent);border-inline:1px solid color-mix(in srgb,var(--hour-ok) 55%,transparent);pointer-events:none}
-.aw-month-plot .tick{top:calc(100% + 13px)}
-.aw-month-axis-label{position:absolute;top:calc(100% + 31px);left:50%;transform:translateX(-50%);white-space:nowrap;color:var(--muted);font-size:11px}
-.aw-month-supply-dot{position:absolute;bottom:-4px;width:7px;height:7px;transform:translateX(-50%) rotate(45deg);background:var(--hour-supply);border-radius:1px;z-index:1;opacity:.5}
-.aw-month-supply-dot[data-arrived=true]{opacity:1}
-.aw-monthly-availability .aw-month-detail,.aw-monthly-availability .aw-month-hour-ticks{display:flex;justify-content:space-between;align-items:center;margin-inline:46px 15px;gap:8px;font-size:11px;color:var(--muted)}
-.aw-month-detail b{color:var(--ink);font-size:13px}
-.aw-month-hour-ticks{margin-top:3px}
-.aw-month-feedback{flex:1;min-height:180px;margin-block:20px}
-@media(max-width:600px){.aw-monthly-availability .aw-month-detail,.aw-monthly-availability .aw-month-hour-ticks{margin-inline:35px 11px}}
-
-.aw-monthly-availability .aw-period-mode{display:flex;flex:0 0 auto;align-self:stretch;width:100%;margin-bottom:6px;min-width:0}
-.aw-monthly-availability .aw-period-mode button{flex:1;min-width:0;white-space:nowrap;padding-inline:8px}
-.aw-forecast .aw-monthly-availability .aw-day-plot{margin-top:24px;margin-bottom:50px}
-.aw-day-plot .tick{top:calc(100% + 13px)}
-.aw-period-pending{margin-top:8px;color:var(--muted);font-size:11px}
-
-/* График наличия: компактный инспектор вместо перекрывающих линии подписей. */
-.aw-monthly-availability .aw-period-mode{border-radius:11px;padding:3px;margin-bottom:12px}
-.aw-monthly-availability .aw-period-mode button{min-height:36px;border-radius:8px;font-size:12px}
-.aw-chart-shell{min-width:0;border:1px solid var(--line);border-radius:12px;padding:12px;background:color-mix(in srgb,var(--surface) 93%,#000)}
-.aw-chart-readout{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,var(--line) 75%,transparent)}
-.aw-monthly-availability .aw-chart-readout .aw-month-detail{margin:0;gap:8px;align-items:center;font-size:12px}
-.aw-chart-readout .aw-month-detail b{font-size:14px;letter-spacing:-.02em;color:var(--ink);font-weight:650}
-.aw-chart-readout .aw-hour-legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:0}
-.aw-chart-readout .aw-series{display:grid;grid-template-columns:17px minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0;background:color-mix(in srgb,var(--sunken) 65%,var(--surface));border:1px solid color-mix(in srgb,var(--line) 72%,transparent);border-radius:8px;padding:8px 10px}
-.aw-chart-readout .aw-series span{font-size:11px;line-height:1.3;white-space:normal;display:block}
-.aw-chart-readout .aw-series i{width:17px;border-width:2px;align-self:center}
-.aw-chart-readout .aw-series strong{font-size:16px;line-height:1.2;font-weight:650;letter-spacing:-.025em;white-space:nowrap}
-.aw-chart-readout .aw-series-base strong{color:var(--hour-bad)}
-.aw-chart-readout .aw-series-scenario strong{color:var(--hour-ok)}
-.aw-chart-meta{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;color:var(--muted);font-size:10px;line-height:1.3}
-.aw-chart-supply-key{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.aw-chart-supply-key i{width:7px;height:7px;background:var(--hour-supply);border-radius:2px;transform:rotate(45deg)}
-.aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:clamp(220px,29vw,320px);min-height:0;flex:none;margin:17px 9px 48px 45px;cursor:crosshair}
-.aw-chart-shell .aw-supply-plot .gridline{border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
-.aw-chart-shell .aw-supply-plot .gridline[data-zero=true]{border-color:var(--line)}
-.aw-chart-shell .gridline span{right:calc(100% + 9px);font-size:10px;white-space:nowrap}
-.aw-chart-shell .aw-chart-vguide{position:absolute;inset-block:0;width:1px;background:color-mix(in srgb,var(--line) 35%,transparent);pointer-events:none}
-.aw-chart-shell .aw-month-selected{background:color-mix(in srgb,var(--hour-ok) 7%,transparent);border:0}
-.aw-chart-shell .aw-dual-marker{border-left:1px solid color-mix(in srgb,var(--ink) 45%,transparent)}
-.aw-chart-shell .aw-dual-marker i{width:9px;height:9px;border-width:1.5px;background:var(--surface);box-shadow:0 0 0 2px var(--surface)}
-.aw-chart-shell .aw-supply-plot .tick{top:calc(100% + 11px);font-size:10px}
-.aw-chart-shell .tick[data-edge=start]{transform:none}
-.aw-chart-shell .tick[data-edge=end]{transform:translateX(-100%)}
-.aw-chart-shell .aw-month-axis-label{top:calc(100% + 27px);font-size:10px}
-.aw-chart-shell .aw-month-supply-dot{pointer-events:auto}
-.aw-chart-shell[data-mode=month] .aw-month-supply-dot{bottom:-2px;width:2px;height:6px;border-radius:1px;transform:translateX(-50%)}
-.aw-chart-scrubber{padding:9px 0 0;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
-.aw-monthly-availability .aw-chart-scrubber .shelf-range{margin:0 9px 0 45px;width:calc(100% - 54px);height:22px;border-radius:3px}
-.aw-chart-scrubber .shelf-range::-webkit-slider-thumb{width:14px;height:14px;border:2px solid var(--surface);background:var(--hour-ok);box-shadow:0 0 0 1px var(--hour-ok)}
-.aw-chart-scrubber .shelf-range::-moz-range-thumb{width:12px;height:12px;border:2px solid var(--surface);background:var(--hour-ok);box-shadow:0 0 0 1px var(--hour-ok)}
-.aw-monthly-availability .aw-chart-scrubber .aw-month-hour-ticks{margin:2px 9px 0 45px;font-size:10px}
-.aw-chart-shell .aw-month-feedback{margin-block:18px;min-height:180px}
-@media(min-width:1051px){.aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:clamp(260px,27vw,350px)}}
-@media(max-width:600px){
-  .aw-chart-shell{padding:9px}
-  .aw-chart-readout .aw-series{grid-template-columns:13px minmax(0,1fr);gap:4px 6px;padding:7px 8px}
-  .aw-chart-readout .aw-series i{width:13px}
-  .aw-chart-readout .aw-series strong{grid-column:2;font-size:14px}
-  .aw-forecast .aw-monthly-availability .aw-chart-shell .aw-supply-plot{height:230px;margin-left:35px;margin-right:5px}
-  .aw-chart-shell .gridline span{right:calc(100% + 6px);font-size:9px}
-  .aw-monthly-availability .aw-chart-scrubber .shelf-range{margin-inline:35px 5px;width:calc(100% - 40px)}
-  .aw-monthly-availability .aw-chart-scrubber .aw-month-hour-ticks{margin-inline:35px 5px}
+/* Наличие по часам. Адаптация к ширине колонки, включая двухколоночную сетку. */
+.aw-hourly-supply {
+  --surface:#0c1411; --sunken:#111c18; --line:#23352e; --ink:#f1f7f4; --muted:#a5bab1;
+  --hour-ok:#37d8a1; --hour-bad:#ff758b; --hour-supply:#87adff;
+  --quiet:#88a197; --accent:var(--hour-ok);
+  --digits:ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  container:availability / inline-size;
+  background:linear-gradient(180deg,#101a16 0, var(--surface) 128px);
+  display:flex; flex:1; flex-direction:column; min-width:0; color-scheme:dark;
+  color:var(--ink); border:1px solid #253b32; border-radius:16px;
+  padding:clamp(12px,1.35vw,22px); font-size:12px; line-height:1.4;
+}
+.aw-hourly-supply .sh-base { --accent:var(--hour-bad) }
+.aw-hourly-supply .sh-adjusted { --accent:var(--hour-ok) }
+.aw-hourly-supply .sh-blue { --accent:var(--hour-supply) }
+.aw-hourly-supply button { transition:background .15s, border-color .15s, color .15s }
+.aw-hourly-supply :is(button,input):focus-visible { outline:2px solid var(--hour-ok); outline-offset:3px }
+.aw-hourly-supply button:disabled { opacity:.45 }
+.sh-heading,.sh-date,.sh-legend button,.sh-tip-head,.sh-tip-foot,.aw-month-hour-ticks {
+  display:flex; justify-content:space-between; align-items:center; gap:8px;
+}
+.sh-heading h2 { font:650 18px/1.2 'Golos Text Variable',sans-serif; letter-spacing:-.03em }
+.sh-sub { color:var(--quiet); margin:4px 0 0; font-size:12px; overflow-wrap:anywhere }
+.sh-switch,.sh-time,.sh-flags,.sh-legend span,.sh-flags button { display:flex; align-items:center }
+.sh-switch { background:#0b1410; padding:3px; border:1px solid var(--line); border-radius:10px; gap:2px }
+.sh-switch button,.sh-flags button {
+  white-space:nowrap; color:var(--muted); font-weight:500; line-height:1.2; border-radius:7px;
+  min-height:28px; padding:5px 10px;
+}
+.sh-switch button:hover,.sh-flags button:hover:not(:disabled),.sh-time button:hover:not(:disabled),.sh-play:hover:not(:disabled) {
+  background:#1b2b24; color:var(--ink)
+}
+.sh-switch button[aria-pressed=true] { color:var(--hour-ok); background:#18362c }
+.sh-date { margin:14px 0 11px; font-size:14px; font-weight:510; letter-spacing:-.015em }
+.sh-date i { font-style:normal }
+.sh-date time { white-space:nowrap }
+.sh-time { gap:9px }
+.sh-time b { font:700 19px/1 var(--digits); letter-spacing:-.035em }
+.sh-time button,.sh-play {
+  display:grid; place-items:center; background:var(--sunken); border:1px solid var(--line);
+  width:29px; height:29px; border-radius:8px; color:var(--muted); flex:none
+}
+.sh-legend { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.sh-legend button,.aw-hour-stats>div {
+  min-width:0; border-radius:11px; background:var(--sunken); border:1px solid #203129;
+  padding:11px 13px; color:var(--muted)
+}
+.sh-legend button { font-size:13px; font-weight:500 }
+.sh-legend button:hover { border-color:#385248; background:#15251d }
+.sh-legend button[aria-pressed=false] { opacity:.53; background:transparent }
+.sh-legend span { gap:9px }
+.sh-legend i { width:21px; border-top:2px solid var(--accent) }
+.sh-legend .sh-base i { border-top-style:dashed }
+.sh-legend strong,.aw-hour-stats strong { color:var(--accent); font:700 21px/1.15 var(--digits); letter-spacing:-.035em }
+.sh-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:15px; color:var(--muted) }
+.sh-toolbar>span { margin-right:auto; font-size:12px; font-weight:500 }
+.sh-toolbar .sh-switch { padding:2px; border-radius:8px; background:var(--sunken) }
+.sh-toolbar button { font-size:11px; padding:4px 8px; min-height:25px; border-radius:6px }
+.sh-flags { gap:6px }
+.sh-flags button { background:var(--sunken); border:1px solid var(--line); gap:7px; min-height:30px }
+.sh-flags button[aria-pressed=true] {
+  border-color:color-mix(in srgb,var(--accent) 32%,transparent); color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 11%,var(--surface))
+}
+.sh-flags i,.sh-tip-value.sh-blue i { width:7px; height:7px; transform:rotate(45deg); background:var(--accent); border-radius:1px }
+.sh-feedback { display:grid; align-items:center; flex:1 0 245px; margin-block:15px }
+.aw-hourly-supply .aw-supply-plot {
+  --tip-width:min(212px,100%); --marker:6px;
+  position:relative; isolation:isolate; flex:1 0 255px; margin:23px 10px 49px 46px;
+  min-width:0; user-select:none; cursor:crosshair; touch-action:pan-y;
+}
+.aw-supply-plot>* { pointer-events:none }
+.sh-grid { position:absolute; width:100%; height:1px; background:repeating-linear-gradient(to right,#23332d 0 3px,transparent 3px 8px) }
+.sh-grid[data-zero=true] { background:#30443b }
+.sh-grid span,.aw-supply-plot .tick { color:var(--quiet); position:absolute; font:11px/1 var(--digits); white-space:nowrap }
+.sh-grid span { right:calc(100% + 9px); top:0; transform:translateY(-50%) }
+.sh-guide,.aw-month-selected,.sh-crosshair { position:absolute; inset-block:0; width:1px; background:#1a2a23 }
+.aw-month-selected { background:linear-gradient(180deg,#34d3991f,#34d39906) }
+.sh-paths { position:absolute; inset:0; width:100%; height:100%; overflow:visible }
+.sh-baseline { stroke:var(--hour-bad); stroke-width:1.75; stroke-dasharray:5 4; opacity:.95 }
+.sh-scenario { stroke:var(--hour-ok); stroke-width:2.1; filter:drop-shadow(0 0 2px #34d39952) }
+.aw-supply-plot[data-dense=true] .sh-baseline { stroke-width:1.5; stroke-dasharray:4 3 }
+.aw-supply-plot[data-dense=true] .sh-scenario { stroke-width:1.9 }
+.sh-crosshair { background:#9ae6cb85; transform:translateX(-.5px) }
+.sh-point { position:absolute; left:0; height:1px; background:repeating-linear-gradient(to right,color-mix(in srgb,var(--accent) 38%,transparent) 0 3px,transparent 3px 7px) }
+.sh-point i {
+  position:absolute; top:0; right:0; width:10px; height:10px; border-radius:50%;
+  border:2px solid var(--accent); background:var(--surface); transform:translate(50%,-50%);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)
+}
+.sh-point.sh-base i { width:8px; height:8px }
+.sh-event { position:absolute; bottom:0; width:0 }
+.sh-event i,.sh-event::after {
+  content:""; position:absolute; display:block; left:0; top:0; width:var(--marker); height:var(--marker);
+  transform:translate(-50%,-50%) rotate(45deg); background:var(--hour-supply); border:1px solid var(--surface); border-radius:1px
+}
+.sh-event::after { top:calc(100% + 2px); width:4px; height:4px; border:0; opacity:.55 }
+.sh-event[data-current=true]::after { opacity:1 }
+.sh-event[data-next=true] i { width:8px; height:8px; box-shadow:0 0 0 4px #7aa2ff35 }
+.aw-supply-plot[data-dense=true] .sh-event[data-main=false]::after { display:none }
+.aw-supply-plot[data-dense=true] .sh-event[data-current=false][data-main=false] { --marker:3px }
+.aw-supply-plot[data-dense=true] .sh-event[data-current=false][data-main=false] i { border:0; opacity:.72 }
+.aw-supply-plot .tick { top:calc(100% + 12px); transform:translateX(-50%) }
+.aw-supply-plot .tick[data-edge=start] { transform:none }
+.aw-supply-plot .tick[data-edge=end] { transform:translateX(-65%) }
+.sh-axis-name { position:absolute; inset:calc(100% + 29px) 0 auto; text-align:center; font-size:11px; color:var(--quiet) }
+.sh-tooltip {
+  position:absolute; top:0; padding:10px 11px; border-radius:11px; width:var(--tip-width);
+  color:var(--muted); background:#0c1612f2; border:1px solid #2b4237; box-shadow:0 7px 23px #0005;
+  backdrop-filter:blur(8px); font-size:11px; line-height:1.4; z-index:2
+}
+.sh-tooltip[data-below=true] { top:auto; bottom:10px }
+.sh-tip-head { margin-bottom:7px }
+.sh-tooltip b { font:600 12px/1.2 var(--digits); color:var(--ink) }
+.sh-tip-value { display:grid; grid-template-columns:8px minmax(0,1fr) auto; align-items:center; gap:7px; margin-block:4px }
+.sh-tip-value i { width:7px; height:7px; background:var(--accent); border-radius:50% }
+.sh-tip-value b { color:var(--accent) }
+.sh-tip-foot { font-size:10px; color:var(--quiet); padding-top:6px; margin-top:7px; border-top:1px solid var(--line) }
+.sh-slider { display:flex; align-items:flex-start; margin:10px 1px 0 0; gap:13px }
+.sh-play { border-radius:50%; width:32px; height:32px; color:var(--hour-ok); border-color:#314a3e }
+.sh-play .lucide-play { margin-left:2px }
+.sh-slider>div { flex:1; min-width:0 }
+.sh-slider input {
+  display:block; appearance:none; width:100%; height:32px; cursor:pointer; padding:0; margin:0;
+  background:linear-gradient(var(--hour-ok),var(--hour-ok)) no-repeat left center, linear-gradient(#24372f,#24372f) no-repeat center;
+}
+.sh-slider input::-webkit-slider-thumb {
+  appearance:none; width:17px; height:17px; background:var(--surface); border:3px solid var(--hour-ok);
+  border-radius:50%; box-shadow:0 0 0 4px #34d39926,0 0 12px #34d39950
+}
+.sh-slider input::-moz-range-thumb {
+  width:12px; height:12px; background:var(--surface); border:3px solid var(--hour-ok);
+  border-radius:50%; box-shadow:0 0 0 4px #34d39926,0 0 12px #34d39950
+}
+.aw-month-hour-ticks { font-size:11px; color:var(--quiet) }
+.aw-hour-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:15px }
+.aw-hour-stats>div { padding:11px 10px }
+.aw-hour-stats small { display:block; font-size:11.5px; font-weight:500 }
+.aw-hour-stats strong { display:block; margin-block:6px; font-size:23px }
+.aw-hour-stats .aw-hour-next { color:var(--ink) }
+.aw-hour-stats>div>div { font-size:10.5px; display:flex; align-items:center; flex-wrap:wrap; gap:4px; color:var(--quiet) }
+.aw-hour-stats span { margin-right:1px; border-radius:6px; background:#22362e; color:#bcd3c9; font-size:10px; padding:1px 5px }
+.aw-hour-stats .sh-adjusted span { color:var(--hour-ok); background:#17342a }
+.aw-hour-reserve,.sh-pending { margin-top:11px; font-size:11.5px; color:var(--quiet) }
+.aw-hour-reserve b { color:var(--hour-supply); font-weight:580 }
+@media(max-width:1050px) {
+  .aw-hourly-supply .aw-supply-plot { flex-basis:clamp(210px,36vw,315px) }
+}
+@container availability (max-width: 605px) {
+  .aw-hour-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .aw-hour-stats>div { padding:10px 12px }
+  .aw-hour-stats strong { font-size:21px; margin-block:3px }
+  .sh-legend button { padding:10px; font-size:12px }
+  .sh-legend strong { font-size:18px }
+  .sh-toolbar>span { font-size:11px }
+  .sh-toolbar button { padding-inline:6px }
+  .sh-tooltip { --tip-width:min(192px,100%); padding:8px 9px }
+  .aw-supply-plot .tick[data-compact=false], .sh-guide[data-compact=false] { display:none }
+}
+@container availability (max-width: 470px) {
+  .sh-heading { flex-direction:column; align-items:stretch; gap:12px }
+  .sh-heading button { flex:1; padding-inline:4px; font-size:11.5px; min-height:30px }
+  .sh-sub { font-size:11px; margin-top:8px }
+  .sh-date { font-size:12px }
+  .sh-time { gap:6px }
+  .sh-time b { font-size:15px }
+  .sh-legend { gap:7px }
+  .sh-legend button { flex-direction:column; align-items:flex-start; gap:5px }
+  .sh-legend span { gap:6px; font-size:11px }
+  .sh-legend i { width:14px }
+  .sh-legend strong { font-size:20px }
+  .sh-toolbar { justify-content:space-between; gap:8px }
+  .sh-toolbar>span { font-size:12px }
+  .sh-flags { flex:1 0 100% }
+  .sh-flags button { flex:1; justify-content:center; padding-inline:3px; min-height:32px }
+  .sh-toolbar .sh-switch { margin-left:auto }
+  .aw-hourly-supply .aw-supply-plot { margin:19px 6px 45px 37px }
+  .sh-grid span, .aw-supply-plot .tick { font-size:10px }
+  .sh-grid span { right:calc(100% + 6px) }
+  .sh-tooltip[data-preview=false] { display:none }
+  .aw-supply-plot[data-dense=true] .sh-scenario { stroke-width:1.35; filter:none }
+  .aw-supply-plot[data-dense=true] .sh-baseline { stroke-width:1.15 }
+  .aw-supply-plot[data-dense=true] .sh-event[data-current=false] { --marker:3px }
+  .aw-supply-plot[data-dense=true] .sh-event[data-current=false]::after { display:none }
+  .sh-slider { gap:9px }
+  .aw-month-hour-ticks { font-size:10px; gap:2px }
+  .aw-hour-stats>div { padding:9px }
+  .aw-hour-stats small { font-size:11px }
+  .aw-hour-reserve { font-size:11px }
+}
+@container availability (max-width: 335px) {
+  .sh-toolbar .sh-switch { flex:1 0 100% }
+  .sh-toolbar .sh-switch button { flex:1 }
+  .sh-date i { display:none }
+  .sh-date time { display:block; font-size:11px; color:var(--muted) }
+  .sh-legend button { padding:8px }
+  .sh-legend i { width:10px }
+  .sh-legend span { font-size:10.5px }
+  .aw-supply-plot .tick[data-tiny=false] { display:none }
+  .aw-month-hour-ticks span:nth-child(even):not(:last-child) { display:none }
+  .aw-hour-stats>div { padding:8px }
+  .aw-hour-stats small { font-size:10px }
+  .aw-hour-stats strong { font-size:19px }
 }

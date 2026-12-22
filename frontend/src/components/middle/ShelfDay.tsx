@@ -1,13 +1,164 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useId, useState, type PointerEvent } from 'react';
+import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import type { Report } from '../../api/types';
 import { CYCLE_SLOTS, type Supply, type NightCoverage } from '../../features/analytics/supplyScenario';
-import { formatFull, number, slotTime } from '../../lib/format';
-import { Button, Message, Panel, Skeleton } from '../ui';
+import { formatDay, formatFull, number, percent, slotTime } from '../../lib/format';
+import { Button, Message, Skeleton } from '../ui';
 
-type MonthDay = {horizon:number; targetDate:string; baseline:number[]; scenario:number[]};
+type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[] };
+type Series = 'baseline' | 'scenario';
+type Layers = Record<Series | 'ribbon' | 'events', boolean>;
+const last = CYCLE_SLOTS - 1;
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
+const modelNotes: Record<NightCoverage, string> = {
+  full: 'Ночь по истории', partial: 'Неполная история за ночь',
+  missing: 'Нет ночного профиля', model: 'ML на 24 часа',
+};
 
-/** Два масштаба одного прогноза; дата синхронизируется с общим горизонтом. */
+function verticalScale(days: MonthDay[]) {
+  const peak = Math.max(4, ...days.flatMap(day => [...day.baseline, ...day.scenario]));
+  const unit = 10 ** Math.floor(Math.log10(peak / 5));
+  const step = Math.max(1, Math.round(([1, 2, 2.5, 5, 10].find(n => n * unit >= peak / 6) ?? 10) * unit));
+  const top = Math.ceil(peak * 1.035 / step) * step;
+  return {
+    y: (v: number) => 100 - 100 * v / top,
+    ticks: Array.from({length: 1 + Math.round(top / step)}, (_, i) => i * step),
+  };
+}
+
+function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, playing }: {
+  days: MonthDay[]; whole: boolean; day: number; slot: number; supplies: Supply[];
+  layers: Layers; select: (value: number) => void; playing: boolean;
+}) {
+  const uid = useId().replaceAll(':', '');
+  const [hover, setHover] = useState<number | null>(null);
+  const count = days.length * CYCLE_SLOTS;
+  const index = days.findIndex(d => d.horizon === day);
+  const selected = index * CYCLE_SLOTS + slot;
+  const probe = hover !== null && hover < count && !playing ? hover : selected;
+  const active = days[Math.floor(probe / CYCLE_SLOTS)];
+  const hour = probe % CYCLE_SLOTS;
+  const x = (n: number) => 100 * n / (count - 1);
+  const { y, ticks } = verticalScale(days);
+  const chartX = x(probe);
+  const base = active?.baseline[hour], adjusted = active?.scenario[hour];
+
+  // Отдельные суточные прогнозы. Связка через полночь нужна только для отрисовки.
+  const coords = (day: MonthDay, i: number, series: Series) =>
+    day[series].map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
+  const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario')}));
+  const path = (key: Series) => lines.map(d => 'M' + d[key].join(' L')).join(' ');
+  const joins = (key: Series) => lines.slice(1).map((d,i) => days[i+1].horizon === days[i].horizon + 1
+    ? 'M' + lines[i][key][last] + ' L' + d[key][0] : '').join(' ');
+  const ribbon = layers.ribbon && layers.baseline && layers.scenario
+    ? lines.map(d => 'M' + d.scenario.join(' L') + ' L' + [...d.baseline].reverse().join(' L') + ' Z').join(' ') : '';
+  const area = !layers.baseline && layers.scenario
+    ? lines.map((d,i) => 'M' + d.scenario.join(' L') + ' L' + x(i*CYCLE_SLOTS+last) + ' 100 L' + x(i*CYCLE_SLOTS) + ' 100 Z').join(' ') : '';
+  const axis = whole
+    ? days.flatMap((d,i) => {
+        if (days.length > 14 && i && i !== days.length-1 && d.horizon % 5) return [];
+        const compact = days.length <= 7 || !i || i === days.length-1 ||
+          (days.length > 14 ? d.horizon % 10 === 0 : i % 3 === 0 && i < days.length - 2);
+        return [{label: String(d.horizon), title: formatFull(d.targetDate), left: x(i * CYCLE_SLOTS + last / 2), compact, tiny: compact}];
+      })
+    : [0,3,6,9,12,15,18,21,last].map(h => ({
+        label: slotTime(h), title: slotTime(h), left: x(h), compact: h%6 === 0 || h === last, tiny: [0,12,last].includes(h),
+      }));
+  const next = supplies.find(s => s.slot > slot);
+  const mainSupply = supplies.reduce<Supply | undefined>((best, s) => !best || s.qty > best.qty ? s : best, undefined);
+  const amount = supplies.find(s => s.slot === hour)?.qty ?? 0;
+  const change = active && hour > 0 ? Math.round(adjusted) - Math.round(active.scenario[hour-1]) : null;
+  const points = (e: PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return clamp(Math.round((e.clientX-rect.left) / Math.max(1,rect.width) * (count-1)), 0, count-1);
+  };
+  function choose(n: number) {
+    const d = days[Math.floor(n / CYCLE_SLOTS)];
+    if (d) select((whole ? (d.horizon-1)*CYCLE_SLOTS : 0) + n%CYCLE_SLOTS);
+  }
+  function finish(e: PointerEvent<HTMLDivElement>) {
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    setHover(null);
+  }
+  // Размещаем подсказку со свободной стороны курсора, над или под рядом.
+  const tipRight = chartX > 50;
+  const tipSample = Math.round(count * .4);
+  const side = (series: Series) => days.flatMap(d => d[series]).slice(
+    tipRight ? Math.max(0,probe-tipSample) : probe, tipRight ? probe+1 : probe+tipSample+1
+  ).map(y);
+  const upper = layers.scenario ? side('scenario') : [];
+  const lower = layers.baseline ? side('baseline') : [];
+  const space = Math.min(...lower) - Math.max(...upper);
+  const between = !whole && upper.length && lower.length && space > 52;
+  const centerY = between ? Math.max(...upper) + space / 2 : undefined;
+  const visible = [...upper, ...lower];
+  const tipBelow = !between && visible.filter(y => y < 48).length > visible.length / 2;
+  return <div className={'aw-supply-plot ' + (whole ? 'aw-month-plot' : 'aw-day-plot')}
+    data-days={days.length} data-points={count} data-dense={days.length>14}
+    role="img" aria-label={whole ? 'Почасовой прогноз наличия на '+days.length+' дней' : 'Почасовой прогноз наличия за выбранный день'}
+    onPointerDown={e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      const n = points(e);
+      setHover(n);
+      choose(n);
+    }}
+    onPointerMove={e => {
+      if (!e.isPrimary) return;
+      const n = points(e);
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) choose(n);
+      if (e.pointerType === 'mouse' || e.buttons) setHover(n);
+    }}
+    onPointerUp={finish} onPointerCancel={finish} onPointerLeave={() => setHover(null)}>
+    {ticks.map(v => <div key={v} className="sh-grid" data-zero={v===0} style={{top:y(v)+'%'}}><span>{number(v)}</span></div>)}
+    {whole && index >= 0 && <div className="aw-month-selected" data-horizon={day}
+      style={{left:x(index*CYCLE_SLOTS)+'%',width:x(last)+'%'}}/>}
+    {days.length <= 14 && axis.map(t => <i key={t.label} className="sh-guide" data-compact={t.compact} style={{left:t.left+'%'}}/>)}
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" className="sh-paths">
+      <defs>
+        <linearGradient id={uid} x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="var(--hour-ok)" stopOpacity=".24"/>
+          <stop offset="1" stopColor="var(--hour-ok)" stopOpacity=".035"/>
+        </linearGradient>
+      </defs>
+      {ribbon && <path className="sh-ribbon" d={ribbon} fill={'url(#'+uid+')'}/>}
+      {area && <path d={area} fill={'url(#'+uid+')'} opacity=".55"/>}
+      {(['baseline','scenario'] as const).map(key => layers[key] &&
+        <g key={key} className={'sh-line sh-'+key} fill="none" strokeLinecap="round" strokeLinejoin="round">
+          <path data-series={key} d={path(key)} vectorEffect="non-scaling-stroke"/>
+          {whole && <path d={joins(key)} opacity=".75" vectorEffect="non-scaling-stroke"/>}
+        </g>)}
+    </svg>
+    {layers.events && layers.scenario && days.map((d,i) => supplies.map(s => {
+      const isNext = i === index && s.slot === next?.slot;
+      const n = i*CYCLE_SLOTS+s.slot;
+      return <div className="sh-event" key={n} data-next={isNext} data-current={i===index} data-main={s===mainSupply}
+        style={{left:x(n)+'%',top:y(d.scenario[s.slot])+'%'}}><i/></div>;
+    }))}
+    {active && <>
+      <div className="sh-crosshair" style={{left:chartX+'%'}}/>
+      {layers.baseline && (!layers.scenario || Math.round(base)!==Math.round(adjusted)) &&
+        <div className="sh-point sh-base" style={{width:chartX+'%',top:y(base)+'%'}}><i/></div>}
+      {layers.scenario && <div className="sh-point sh-adjusted" style={{width:chartX+'%',top:y(adjusted)+'%'}}><i/></div>}
+      <div className="sh-tooltip" data-preview={hover!==null && !playing} data-below={tipBelow}
+        style={{[tipRight ? 'right':'left']:'min(calc(100% - var(--tip-width)), calc('+(tipRight?100-chartX:chartX)+'% + 13px))',
+          ...(centerY === undefined ? {} : {top:centerY+'%', transform:'translateY(-50%)'})}}>
+        <div className="sh-tip-head"><span>День {active.horizon} · {formatDay(active.targetDate)}</span><b>{slotTime(hour)}</b></div>
+        {layers.scenario && <div className="sh-tip-value sh-adjusted"><i/>С поставками<b>{number(adjusted)}</b></div>}
+        {layers.baseline && <div className="sh-tip-value sh-base"><i/>Без поставок<b>{number(base)}</b></div>}
+        {layers.baseline && layers.scenario && <div className="sh-tip-value sh-blue"><i/>Прирост наличия<b>+{number(Math.max(0,adjusted-base))}</b></div>}
+        <div className="sh-tip-foot">
+          <span>{change===null ? 'Начало дня' : 'За час '+(change>0?'+':'')+number(change)}</span>
+          <span>Пополнение {amount?'+'+number(amount):'0'}</span>
+        </div>
+      </div>
+    </>}
+    {axis.map(t => <span key={t.label} className="tick" title={t.title} data-compact={t.compact} data-tiny={t.tiny}
+      data-edge={whole?'middle':t.left===0?'start':t.left===100?'end':'middle'} style={{left:t.left+'%'}}>{t.label}</span>)}
+    <span className="sh-axis-name">{whole?'День прогноза':'Часы суток'}</span>
+  </div>;
+}
+
 export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, supplies, scope, night,
   month, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
@@ -15,138 +166,138 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   month?:MonthDay[]; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
-  const id = useId().replaceAll(':', '');
-  const [mode,setMode]=useState<'month'|'day'>('month');
-  const whole=mode==='month';
-  const modelSlots=report.day_curve.length;
-  const last=CYCLE_SLOTS-1;
-  const graphHorizon=whole?requestedHorizon:horizon;
-  const graphDate=whole?requestedDate:report.target_date;
-  const chartDays:MonthDay[]=whole?(month??[]):[{horizon,targetDate:report.target_date,baseline,scenario}];
-  const dayCount=chartDays.length;
-  const dayIndex=chartDays.findIndex(d=>d.horizon===graphHorizon);
-  const selectedChartDay=chartDays[dayIndex];
-  const sliderMax=whole?maxDays*CYCLE_SLOTS-1:last;
-  const sliderValue=whole?(requestedHorizon-1)*CYCLE_SLOTS+slot:slot;
-  const pending=requestedHorizon!==horizon;
+  const title = useId();
+  const [whole, setWhole] = useState(true);
+  const [zoom, setZoom] = useState(maxDays);
+  const [start, setStart] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [layers, setLayers] = useState<Layers>({baseline:true, scenario:true, ribbon:true, events:true});
+  const pending = requestedHorizon !== horizon;
+  const day = whole ? requestedHorizon : horizon;
+  const date = whole ? requestedDate : report.target_date;
+  const sliderMax = whole ? maxDays*CYCLE_SLOTS-1 : last;
+  const sliderValue = whole ? (day-1)*CYCLE_SLOTS+slot : slot;
+  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario};
+  const first = clamp(start, Math.max(0,day-zoom), Math.min(day-1,Math.max(0,maxDays-zoom)));
+  const days = whole ? (month??[]).filter(d => d.horizon>first && d.horizon<=first+zoom)
+    : [{horizon, targetDate:report.target_date, baseline, scenario}];
+  // При перетаскивании оставляем видимое окно неподвижным, пока курсор внутри него.
+  useEffect(() => { if (whole && first !== start) setStart(first); }, [first,start,whole]);
+
   function selectTime(value:number) {
-    const v=Math.max(0,Math.min(sliderMax,Math.round(value)));
-    if(whole)onPeriodChange(Math.floor(v/CYCLE_SLOTS)+1,v%CYCLE_SLOTS);
+    const v=clamp(Math.round(value),0,sliderMax);
+    if(whole) onPeriodChange(Math.floor(v/CYCLE_SLOTS)+1,v%CYCLE_SLOTS);
     else onChange(v);
   }
-  const totalSlots=Math.max(1,dayCount*CYCLE_SLOTS-1);
-  const x = (day:number, hour:number) => (day*CYCLE_SLOTS+hour)*100/totalSlots;
-  const peak = Math.max(4, ...baseline, ...scenario, ...chartDays.flatMap(d=>[...d.baseline,...d.scenario]));
-  // Удобный масштаб оси: примерно пять делений и небольшой запас над максимумом.
-  const targetStep=peak*1.04/5;
-  const magnitude=Math.pow(10,Math.floor(Math.log10(targetStep)));
-  const step=Math.max(1,Math.round(([1,2,2.5,5,10].find(v=>v*magnitude>=targetStep*.8)??10)*magnitude));
-  const top=Math.ceil(peak*1.04/step)*step;
-  const gridValues=Array.from({length:Math.round(top/step)+1},(_,i)=>top-i*step);
-  const y = (v: number) => 100 - (v / top) * 100;
-  const line = (values:number[], day:number) => values.map((v, i) => (i ? 'L' : 'M') + x(day,i) + ' ' + y(v)).join(' ');
-  // Не соединяем разные суточные прогнозы: состояние на 23:00 не переносится в 00:00.
-  const basePath=chartDays.map((d,i)=>line(d.baseline,i)).join(' ');
-  const scenarioPath=chartDays.map((d,i)=>line(d.scenario,i)).join(' ');
-  const areaPath=chartDays.map((d,i)=>line(d.scenario,i)+' L'+x(i,last)+' 100 L'+x(i,0)+' 100 Z').join(' ');
-  const base=baseline[slot]??0, adjusted=scenario[slot]??0;
-  // Маркер двигается сразу по загруженному месяцу; KPI остаются на фактически загруженном срезе.
-  const markerBase=selectedChartDay?.baseline[slot];
-  const markerAdjusted=selectedChartDay?.scenario[slot];
-  const different=markerBase!==undefined&&markerAdjusted!==undefined&&Math.round(markerBase)!==Math.round(markerAdjusted);
-  const enabled=supplies.filter(s=>s.enabled&&s.qty>0).sort((a,b)=>a.slot-b.slot);
-  const next=enabled.find(s=>s.slot>slot);
-  const capacity=enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
-  const reserve=Math.max(0,capacity-covered);
-  const markerX=dayIndex>=0?x(dayIndex,slot):0;
-  const edge=markerX<=5?'start':markerX>=95?'end':'center';
-  function pick(e: PointerEvent<HTMLDivElement>) {
-    if(dayIndex<0)return;
-    const rect=e.currentTarget.getBoundingClientRect();
-    if(!rect.width)return;
-    const absolute=Math.max(0,Math.min(totalSlots,Math.round((e.clientX-rect.left)/rect.width*totalSlots)));
-    if(whole) {
-      const day=chartDays[Math.floor(absolute/CYCLE_SLOTS)];
-      if(day)onPeriodChange(day.horizon,absolute%CYCLE_SLOTS);
-    } else onChange(absolute);
+  function manual(value:number) {
+    setPlaying(false);
+    selectTime(value);
   }
-  const ticks=chartDays.flatMap((d,i)=>d.horizon===1||d.horizon%5===0||i===dayCount-1?[{...d,i}]:[]);
-  const axisTicks=whole?ticks.map(({horizon:h,i,targetDate})=>({
-    label:String(h),title:formatFull(targetDate),left:i===0?0:i===dayCount-1?100:x(i,0),
-    mobile:h===1||h===dayCount||h%10===0,
-  })):[0,3,6,9,12,15,18,21,23].map(hour=>({
-    label:slotTime(hour),title:slotTime(hour),left:x(0,hour),mobile:hour%6===0||hour===last,
-  }));
-  return (
-    <Panel className="shelf aw-hourly-supply aw-monthly-availability" title="Наличие по часам"
-      note={(whole?'Дни 1–'+maxDays+' · 00:00–23:00 каждого дня':formatFull(report.target_date)+' · 00:00–23:00')+' · В наличии (без группы риска) · '+scope+(night==='full'?' · ночь: историческая оценка':night==='partial'?' · ночь: неполная история':night==='missing'?' · ночной профиль ещё не рассчитан':night==='model'?' · ML на 24 часа':'')}
-      action={<div className="time-nav num">
-        <Button icon disabled={sliderValue===0} aria-label="На час раньше" onClick={()=>selectTime(sliderValue-1)}><ChevronLeft size={16}/></Button>
+  const advance = useRef(selectTime);
+  useEffect(() => { advance.current = selectTime; });
+  useEffect(() => {
+    if (!playing) return;
+    if (sliderValue>=sliderMax || (whole && monthError)) { setPlaying(false); return; }
+    if (pending || !selected) return;
+    const timer = window.setTimeout(() => advance.current(sliderValue + 1), whole ? 130 : 390);
+    return () => window.clearTimeout(timer);
+  }, [playing,sliderValue,sliderMax,whole,pending,!!selected,monthError]);
+  useEffect(() => {
+    const pause = () => { if (document.hidden) setPlaying(false); };
+    document.addEventListener('visibilitychange',pause);
+    return () => document.removeEventListener('visibilitychange',pause);
+  }, []);
+  const enabled = supplies.filter(s=>s.enabled && s.qty>0).sort((a,b)=>a.slot-b.slot);
+  const next = enabled.find(s=>s.slot>slot);
+  const capacity = enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
+  const reserve = Math.max(0,capacity-covered);
+  const both = layers.baseline && layers.scenario;
+  function toggle(key:keyof Layers) {
+    setLayers(prev => {
+      const updated = {...prev,[key]:!prev[key]};
+      if (!updated.baseline && !updated.scenario) updated[key==='baseline'?'scenario':'baseline']=true;
+      return updated;
+    });
+  }
+  const tag = (v:number) => scope==='Вся сеть' && report.summary.pairs>0
+    ? <span title="Доля всех позиций сети">{percent(v/report.summary.pairs,1)}</span> : null;
+  const note = slot>=report.day_curve.length
+    ? (night==='missing'?', ночной профиль недоступен':', ночная историческая оценка') : ', прогноз';
+  const ranges = [...new Set([7,14,maxDays].filter(n => n<=maxDays))];
+  return <section className="aw-hourly-supply aw-monthly-availability num" aria-labelledby={title}>
+    <div className="sh-heading">
+      <h2 id={title}>Наличие по часам</h2>
+      <div className="sh-switch" role="group" aria-label="Масштаб графика">
+        <button type="button" aria-pressed={whole} onClick={()=>{setPlaying(false);setWhole(true);}}>Весь период</button>
+        <button type="button" aria-pressed={!whole} onClick={()=>{setPlaying(false);setWhole(false);}}>Выбранный день</button>
+      </div>
+    </div>
+    <p className="sh-sub">{scope} · Без группы риска · 00:00–23:00 · {modelNotes[night]}</p>
+    <div className="sh-date">
+      <span>День {day}<i aria-hidden="true"> · </i><time dateTime={date}>{formatFull(date)}</time></span>
+      <div className="sh-time">
+        <button type="button" disabled={sliderValue===0} aria-label="На час раньше" onClick={()=>manual(sliderValue-1)}><ChevronLeft size={16}/></button>
         <b>{slotTime(slot)}</b>
-        <Button icon disabled={sliderValue===sliderMax} aria-label="На час позже" onClick={()=>selectTime(sliderValue+1)}><ChevronRight size={16}/></Button>
-      </div>}>
-      <div className="switches aw-period-mode" role="group" aria-label="Масштаб графика">
-        <button type="button" aria-pressed={whole} onClick={()=>setMode('month')}>Весь период</button>
-        <button type="button" aria-pressed={!whole} onClick={()=>setMode('day')}>Выбранный день</button>
+        <button type="button" disabled={sliderValue===sliderMax} aria-label="На час позже" onClick={()=>manual(sliderValue+1)}><ChevronRight size={16}/></button>
       </div>
-      <div className="aw-chart-shell" data-mode={mode}>
-      <div className="aw-chart-readout">
-        <div className="aw-month-detail num">
-          <span>День {graphHorizon} · {formatFull(graphDate)}</span>
-          <b>{slotTime(slot)}</b>
-        </div>
-        <div className="aw-hour-legend" aria-label="Значения выбранного часа">
-          <div className="aw-series aw-series-base">
-            <i className="aw-hour-base" aria-hidden="true"/><span>Без поставок</span>
-            <strong className="aw-label-base num">{markerBase===undefined?'—':number(markerBase)}</strong>
-          </div>
-          <div className="aw-series aw-series-scenario">
-            <i className="aw-hour-adjusted" aria-hidden="true"/><span>С поставками</span>
-            <strong className="aw-label-scenario num">{markerAdjusted===undefined?'—':number(markerAdjusted)}</strong>
-          </div>
-        </div>
-      </div>
-      <div className="aw-chart-meta"><span>Позиций в наличии</span><span className="aw-chart-supply-key"><i aria-hidden="true"/>Пополнение</span></div>
-      {whole&&monthError ? <div className="aw-month-feedback"><Message title="Месячный график недоступен" action={<Button onClick={retryMonth}>Повторить</Button>}>{monthError}</Message></div>
-        : !chartDays.length ? <div className="aw-month-feedback" role="status" aria-label="Загрузка графика на весь период"><Skeleton className="h-64"/></div>
-        : <div className={'plot num aw-supply-plot '+(whole?'aw-month-plot':'aw-day-plot')} data-days={dayCount} data-points={dayCount*CYCLE_SLOTS}
-          aria-label={whole?'Почасовой прогноз наличия на '+dayCount+' дней':'Почасовой прогноз наличия за выбранный день'}
-          onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);pick(e);}}
-          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))pick(e);}}>
-        {gridValues.map(v=><div key={v} className="gridline" data-zero={v===0} style={{top:y(v)+'%'}}><span>{number(v)}</span></div>)}
-        {axisTicks.filter(t=>t.left>0&&t.left<100).map(t=><div key={t.label} className="aw-chart-vguide" style={{left:t.left+'%'}}/>)}
-        {whole&&dayIndex>=0&&<div className="aw-month-selected" data-horizon={graphHorizon} style={{left:x(dayIndex,0)+'%',width:(x(dayIndex,last)-x(dayIndex,0))+'%'}}/>}
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-          <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop stopColor="var(--hour-ok)" stopOpacity=".12"/><stop offset="1" stopColor="var(--hour-ok)" stopOpacity=".01"/></linearGradient></defs>
-          {!whole&&<path d={areaPath} fill={'url(#'+id+')'}/>}
-          <path data-series="baseline" d={basePath} fill="none" stroke="var(--hour-bad)" strokeWidth={whole?1.3:1.6} strokeDasharray="3 4" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" opacity=".86"/>
-          <path data-series="scenario" d={scenarioPath} fill="none" stroke="var(--hour-ok)" strokeWidth={whole?1.65:2.2} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round"/>
-        </svg>
-        {dayIndex>=0&&enabled.map(s=><div className="aw-month-supply-dot" key={s.slot} data-arrived={s.slot<=slot}
-          title={'День '+graphHorizon+' · '+slotTime(s.slot)+' · +'+number(s.qty)+' поз.'}
-          style={{left:x(dayIndex,s.slot)+'%'}}/>)}
-        {dayIndex>=0&&markerBase!==undefined&&markerAdjusted!==undefined&&<div className="plot-marker aw-dual-marker" data-edge={edge} style={{left:markerX+'%'}}>
-          {different&&<i className="aw-dot-base" style={{top:y(markerBase)+'%'}}/>}
-          <i className="aw-dot-scenario" style={{top:y(markerAdjusted)+'%'}}/>
-        </div>}
-        {axisTicks.map(t=><span key={t.label} title={t.title} className={'tick '+(!t.mobile?'hidden sm:inline':'')} data-edge={t.left===0?'start':t.left===100?'end':'center'} style={{left:t.left+'%'}}>{t.label}</span>)}
-        <span className="aw-month-axis-label">{whole?'День прогноза':'Час суток'}</span>
+    </div>
+    <div className="sh-legend" role="group" aria-label="Линии графика">
+      <button type="button" className="sh-base" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}>
+        <span><i/>Без поставок</span><strong className="aw-label-base">{number(selected?.baseline[slot])}</strong>
+      </button>
+      <button type="button" className="sh-adjusted" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}>
+        <span><i/>С поставками</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
+      </button>
+    </div>
+    <div className="sh-toolbar">
+      <span>Позиций в наличии</span>
+      {whole && ranges.length>1 && <div className="sh-switch" role="group" aria-label="Масштаб дней">
+        {ranges.map(n => <button type="button" key={n} aria-pressed={zoom===n} onClick={()=>{
+          setZoom(n); setStart(clamp(day-1-Math.floor(n/2),0,maxDays-n));
+        }}>{n} дн.</button>)}
       </div>}
-      <div className="aw-chart-scrubber">
-      <input type="range" min={0} max={sliderMax} value={sliderValue} onChange={e=>selectTime(Number(e.target.value))}
-        aria-label={whole?'Час периода':'Время'} aria-valuetext={(whole?'День '+requestedHorizon+' · '+formatFull(requestedDate)+' · ':'')+slotTime(slot)+(markerAdjusted===undefined?'':(slot>=modelSlots?(night==='missing'?', ночной профиль недоступен':', ночная историческая оценка'):', прогноз')+' наличия '+number(markerAdjusted)+' позиций без группы риска')} className="shelf-range"
-        style={{backgroundSize:(sliderValue*100/sliderMax)+'% 4px, 100% 4px'}}/>
-      <div className="aw-month-hour-ticks num">{whole?<><span>День 1</span><span>День {Math.ceil(maxDays/2)}</span><span>День {maxDays}</span></>:<><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></>}</div>
+      <div className="sh-flags">
+        <button type="button" disabled={!both} aria-pressed={both && layers.ribbon} onClick={()=>toggle('ribbon')}
+          title="Разница в наличии с пополнениями и без них">Зона дефицита</button>
+        <button type="button" className="sh-blue" disabled={!layers.scenario} aria-pressed={layers.scenario && layers.events}
+          onClick={()=>toggle('events')} title="Показать отметки включённых пополнений"><i/>Пополнение</button>
       </div>
+    </div>
+    {whole && monthError ? <div className="sh-feedback"><Message title="Месячный график недоступен" action={<Button onClick={retryMonth}>Повторить</Button>}>{monthError}</Message></div>
+      : !days.length ? <div className="sh-feedback" role="status" aria-label="Загрузка графика на весь период"><Skeleton className="h-64"/></div>
+      : <AvailabilityPlot key={whole?'month':'day'} days={days} whole={whole} day={day} slot={slot} supplies={enabled}
+          layers={layers} select={manual} playing={playing}/>}
+    <div className="sh-slider">
+      <button type="button" className="sh-play" aria-label={playing?'Пауза':'Проиграть по часам'}
+        disabled={!selected || (whole && !!monthError)} onClick={()=>{
+          if (!playing && sliderValue===sliderMax) selectTime(0);
+          setPlaying(!playing);
+        }}>{playing?<Pause size={15}/>:<Play size={15}/>}</button>
+      <div>
+        <input type="range" min={0} max={sliderMax} value={sliderValue} onChange={e=>manual(Number(e.target.value))}
+          onPointerDown={()=>setPlaying(false)} aria-label={whole?'Час периода':'Время'}
+          aria-valuetext={(whole?'День '+day+' · '+formatFull(date)+' · ':'')+slotTime(slot)+(selected ? note+' наличия '+number(selected.scenario[slot])+' позиций без группы риска':'')}
+          style={{backgroundSize:(sliderValue*100/sliderMax)+'% 5px, 100% 5px'}}/>
+        <div className="aw-month-hour-ticks">{whole ?
+          <><span>День 1</span><span>День {Math.ceil(maxDays/2)}</span><span>День {maxDays}</span></> :
+          [0,6,12,18,last].map(h=><span key={h}>{slotTime(h)}</span>)}</div>
       </div>
-      {pending&&<p className="aw-period-pending" role="status">Загрузка выбранного дня · показатели пока за {formatFull(report.target_date)}</p>}
-      <div className="aw-hour-stats num" aria-live="polite">
-        <div><small>Без поставок</small><strong className="aw-hour-bad-val">{number(base)}</strong></div>
-        <div><small>С поставками</small><strong className="aw-hour-ok-val">{number(adjusted)}</strong></div>
-        <div><small>Закрыто дефицита</small><strong className="aw-hour-supply-val">{number(covered)}</strong></div>
-        <div><small>След. пополнение</small><strong className="aw-hour-next">{next?slotTime(next.slot)+' · +'+number(next.qty):'—'}</strong></div>
-      </div>
-      <p className="aw-hour-reserve num">К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · резерв на следующие часы <b>{number(reserve)}</b> поз.</p>
-    </Panel>
-  );
+    </div>
+    {pending && <p className="sh-pending" role="status">Загрузка выбранного дня · показатели пока за {formatFull(report.target_date)}</p>}
+    <div className="aw-hour-stats" aria-live={playing?'off':'polite'}>
+      <div className="sh-base"><small>Без поставок</small>
+        <strong className="aw-hour-bad-val">{number(baseline[slot])}</strong>
+        <div>{tag(baseline[slot])} Базовый прогноз</div></div>
+      <div className="sh-adjusted"><small>С поставками</small>
+        <strong className="aw-hour-ok-val">{number(scenario[slot])}</strong>
+        <div>{tag(scenario[slot])} Сценарий</div></div>
+      <div className="sh-blue"><small>Закрыто дефицита</small>
+        <strong className="aw-hour-supply-val">{number(covered)}</strong>
+        <div>{capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
+      <div><small>След. пополнение</small>
+        <strong className="aw-hour-next">{next?slotTime(next.slot):'—'}</strong>
+        <div>{next ? '+'+number(next.qty)+' поз. через '+(next.slot-slot)+' ч' : enabled.length?'До конца дня нет':'Все отключены'}</div></div>
+    </div>
+    <p className="aw-hour-reserve">К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · резерв до 23:59 <b>{number(reserve)}</b> поз.</p>
+  </section>;
 }
