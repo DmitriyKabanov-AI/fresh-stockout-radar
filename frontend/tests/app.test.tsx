@@ -697,3 +697,36 @@ it('наличие определяется фактом и вероятност
   expect(counts[0]+counts[1]+counts[2]).toBe(allLow.observed_pairs);
   expect(counts.reduce((a,b)=>a+b,0)).toBe(allLow.summary.pairs);
 });
+
+it('ручной риск с точностью 0,1 п.п. и предупреждения взаимоисключающие; факт независим', async () => {
+  const user = userEvent.setup();
+  open('/risks?risk=0.327&observed=1');
+  const risk = await screen.findByRole('slider', { name: /Риск от/ });
+  const alerts = screen.getByRole('checkbox', { name: /Только предупреждения от/ });
+  const observed = screen.getByRole('checkbox', { name: 'Только фактический дефицит' });
+  const predictionRequests = () => requests.filter(r => r.includes('/predictions?')).map(r => new URL(r, 'http://x').searchParams);
+  expect(risk).toHaveAttribute('step', '0.001');
+  expect(risk).toHaveAccessibleName('Риск от 32,7%');
+  expect(observed).toBeChecked();
+  await user.click(alerts);
+  expect(alerts).toBeChecked();
+  expect(risk).toHaveValue('0');
+  expect(risk).toHaveAccessibleName('Риск от 0,0%');
+  await waitFor(() => {
+    const q = predictionRequests().at(-1)!;
+    expect(q.get('alerts_only')).toBe('true');
+    expect(q.has('min_risk')).toBe(false);
+    expect(q.get('observed_only')).toBe('true');
+  });
+  fireEvent.change(risk, { target: { value: '0.431' } });
+  fireEvent.keyUp(risk, { key: 'ArrowRight' });
+  expect(risk).toHaveAccessibleName('Риск от 43,1%');
+  expect(alerts).not.toBeChecked();
+  expect(observed).toBeChecked();
+  await waitFor(() => {
+    const q = predictionRequests().at(-1)!;
+    expect(q.get('min_risk')).toBe('0.431');
+    expect(q.get('alerts_only')).not.toBe('true');
+    expect(q.get('observed_only')).toBe('true');
+  });
+});

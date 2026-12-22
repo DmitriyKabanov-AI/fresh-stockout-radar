@@ -52,6 +52,9 @@ export function RiskFilters({
   const [risk, setRisk] = useState(query.min_risk ?? 0);
   useEffect(() => setRisk(query.min_risk ?? 0), [query.min_risk]);
   const pick = (value: string) => (value === '' ? undefined : Number(value));
+  const commitRisk = (value: number) => {
+    onChange({ risk: value || undefined, alerts: false });
+  };
   async function exportMock() {
     const { handle } = await import('../../mocks/handlers');
     const page = (await handle('/predictions', { ...query, ...scope, offset: 0, limit: Infinity })) as PredictionPage;
@@ -129,17 +132,21 @@ export function RiskFilters({
             ))}
           </select>
         </Field>
-        <Field label={`Риск от ${percent(risk)}`}>
+        <Field label={`Риск от ${percent(risk, 1)}`}>
           <input
             type="range"
             min={0}
             max={1}
-            step={0.05}
+            step={0.001}
             value={risk}
             className="plain-range h-10 min-w-0"
             onChange={(e) => setRisk(Number(e.target.value))}
-            onPointerUp={() => onChange({ risk: risk || undefined })}
-            onKeyUp={() => onChange({ risk: risk || undefined })}
+            onPointerUp={(e) => commitRisk(Number(e.currentTarget.value))}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+                commitRisk(Number(e.currentTarget.value));
+              }
+            }}
           />
         </Field>
       </div>
@@ -149,7 +156,14 @@ export function RiskFilters({
             type="checkbox"
             className="plain-range size-4"
             checked={!!query.alerts_only}
-            onChange={(e) => onChange({ alerts: e.target.checked })}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setRisk(0);
+                onChange({ alerts: true, risk: undefined });
+              } else {
+                onChange({ alerts: false });
+              }
+            }}
           />
           Только предупреждения от {percent(report.cost.threshold, 1)}
         </label>
