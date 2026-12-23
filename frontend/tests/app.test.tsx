@@ -948,3 +948,34 @@ it('индикатор покрытия различает дефицит, то�
   expect(top()).toHaveTextContent(number(10,2));
   expect(status()).toHaveAttribute('data-reserve','false');
 });
+
+it('процент доп. закупки сохраняется между прогнозом и аналитикой и пересчитывает сценарий всего месяца', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(avail.querySelector('.aw-month-plot')).toHaveAttribute('data-days','30'));
+  const line=(el:HTMLElement,key:string)=>el.querySelector('[data-series="'+key+'"]')?.getAttribute('d');
+  const original=avail.querySelector('.sh-legend .aw-label-base')?.textContent;
+  const actual=document.querySelector('.analytics-kpis')!.querySelectorAll('.ak-card');
+  const originalFact=actual[1].querySelector('dd')?.textContent;
+  const nav=()=>within(screen.getByRole('navigation',{name:'Разделы'}));
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  const slider=await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/});
+  fireEvent.change(slider,{target:{value:'20'}});
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  const changed=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(changed.querySelector('.aw-month-plot')).toHaveAttribute('data-days','30'));
+  expect(changed.querySelector('.sh-legend .aw-label-base')?.textContent).toBe(original);
+  expect(line(changed,'scenario')).not.toBe(line(changed,'baseline'));
+  const kpis=document.querySelector('.analytics-kpis')!;
+  expect(kpis.querySelectorAll('.ak-card')[1].querySelector('dd')?.textContent).toBe(originalFact);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const {lossAfterPurchase}=await import('../src/features/analytics/purchaseScenario');
+  const {number}=await import('../src/lib/format');
+  expect(kpis.querySelectorAll('.ak-card')[4]).toHaveTextContent(number(lossAfterPurchase(snap.summary.demand,snap.summary.lost_demand,20),2)+' норм. ед.');
+  fireEvent.change(within(changed).getByRole('slider',{name:'Дней до прогноза'}),{target:{value:'30'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 20 июня 2025'});
+  expect(line(changed,'scenario')).not.toBe(line(changed,'baseline'));
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  expect(Number((await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement).value)).toBeCloseTo(20,1);
+});

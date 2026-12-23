@@ -96,7 +96,7 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
             <div className="fp-order-limit-row">
               <input id="fp-order-limit" className="field num" type="number" min="0" step="0.01" disabled={!base}
                 value={orderDraft!==undefined&&base?orderDraft:String(orderAmount)}
-                onChange={e=>{const v=e.target.value;if(v===''||Number.isFinite(Number(v))&&Number(v)>=0)setOrderDraft(v);}}
+                onChange={e=>{const v=e.target.value;if(v===''||Number.isFinite(Number(v))&&Number(v)>=0){setOrderDraft(v);if(v!==''&&ordinary)setReserve(orderPercentForAmount(ordinary,Math.round(Number(v)*100)/100));}}}
                 onBlur={()=>{if(orderDraft!==undefined)setOrderDraft(orderDraft===''?undefined:String(orderAmount));}}/>
               <Button onClick={()=>{setReserve(ordinary?orderPercentForAmount(ordinary,base):0);setOrderDraft(ordinary?undefined:String(base));}} disabled={!base||Math.abs(orderAmount-base)<.005} title="Рассчитать доп. заказ для закрытия дефицита">Авто</Button>
             </div>

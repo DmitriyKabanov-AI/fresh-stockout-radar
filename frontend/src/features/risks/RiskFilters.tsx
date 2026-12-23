@@ -3,7 +3,7 @@ import { downloadRiskExcel, parseRiskCsv, riskHeaders } from './riskExcel';
 import { useEffect, useState } from 'react';
 import type { Report, PredictionPage } from '../../api/types';
 import { Button, Field } from '../../components/ui';
-import { exportUrl, useAnalyticsParams } from '../../api/client';
+import { exportUrl, useAnalyticsParams, useAnalyticsLossFactor } from '../../api/client';
 import type { PredictionQuery } from '../../api/types';
 import { categoryName, cityName, percent, slotTime } from '../../lib/format';
 
@@ -49,6 +49,7 @@ export function RiskFilters({
   onReset: () => void;
 }) {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   // Show the model threshold at the slider's 0.1 percentage-point resolution.
   // The alert filter itself still uses the exact server-side threshold.
   const alertRisk = Math.round(report.cost.threshold * 1000) / 1000;
@@ -67,18 +68,20 @@ export function RiskFilters({
     setExporting(true);
     setExportError('');
     try {
+      const fileName='stockout_' + report.target_date;
+      const save=(rows: ReturnType<typeof parseRiskCsv>) => downloadRiskExcel(fileName, factor===1?rows:rows.map((r,i)=>r.map((v,j)=>j!==8?v:i===0?'Потери спроса с закупкой':typeof v==='number'?v*factor:v)));
       const params = { ...query, ...scope, limit: undefined, offset: undefined };
       if (__MOCK__) {
         const { handle } = await import('../../mocks/handlers');
         const page = (await handle('/predictions', { ...params, offset: 0, limit: Infinity })) as PredictionPage;
-        downloadRiskExcel('stockout_' + report.target_date, [riskHeaders, ...page.rows.map(r => [
+        save([riskHeaders, ...page.rows.map(r => [
           r.target_date, r.city_id, r.store_id, r.product_id, r.oos_today, r.probability,
           slotTime(r.onset_slot), r.expected_hours, r.lost_demand, r.demand_forecast,
         ])]);
       } else {
         const response = await fetch(exportUrl(params));
         if (!response.ok) throw new Error('Не удалось получить выгрузку (HTTP ' + response.status + ').');
-        downloadRiskExcel('stockout_' + report.target_date, parseRiskCsv(await response.text()));
+        save(parseRiskCsv(await response.text()));
       }
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'Не удалось скачать Excel.');

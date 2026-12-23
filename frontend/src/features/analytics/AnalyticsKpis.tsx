@@ -3,6 +3,8 @@ import { Layers3, TriangleAlert, Clock3, BellRing, TrendingDown, type LucideIcon
 import type { AnalyticsSnapshot, AnalyticsTrend } from '../../api/types';
 import { formatFull, formatShort, number, percent } from '../../lib/format';
 
+import { lossAfterPurchase } from './purchaseScenario';
+
 type Key = 'observed_pairs' | 'observed_stockouts' | 'observed_hours' | 'alerts' | 'loss_rate';
 
 function Sparkline({ series, keyName, label }: { series: AnalyticsTrend[]; keyName: Key; label: string }) {
@@ -40,22 +42,24 @@ function Delta({ current, previous, rate, neutral }: {current:number|null; previ
   </span>;
 }
 
-export function AnalyticsKpis({data,threshold}:{data:AnalyticsSnapshot;threshold:number}) {
+export function AnalyticsKpis({data,threshold,purchasePercent=0}:{data:AnalyticsSnapshot;threshold:number;purchasePercent?:number}) {
   const s=data.summary,d=data.dashboard;
   const date=formatFull(data.target_date);
+  const loss=lossAfterPurchase(s.demand,s.lost_demand,purchasePercent);
+  const trend=purchasePercent>0 ? d.trend.map((p,i)=>({...p,loss_rate:p.loss_rate==null?null:i===d.trend.length-1?(s.demand?loss/s.demand:null):Math.max(0,p.loss_rate-(1-p.loss_rate)*purchasePercent/100)})) : d.trend;
   const items:{key:Key;label:string;value:number|null;sub:string;Icon:LucideIcon;color:string;rate?:boolean}[]=[
     {key:'observed_pairs',label:'Позиций отслеживается',value:data.observed_pairs,sub:number(d.observed_stores)+' магазинов · '+number(d.observed_categories)+' категорий',Icon:Layers3,color:'var(--s1)'},
     {key:'observed_stockouts',label:'Позиции с дефицитом',value:data.observed_stockouts,sub:(data.observed_pairs && data.observed_stockouts!==null ? percent(data.observed_stockouts/data.observed_pairs,1)+' ассортимента' : 'Факт неизвестен')+' · '+date,Icon:TriangleAlert,color:'var(--s4)'},
     {key:'observed_hours',label:'Часы без товара',value:data.observed_hours,sub:(data.observed_stockouts && data.observed_hours!==null ? number(data.observed_hours/data.observed_stockouts,1)+' ч на позицию с дефицитом' : (data.day_curve.length===24?'За полный цикл':'За контрольный интервал'))+' · '+date,Icon:Clock3,color:'var(--s2)'},
     {key:'alerts',label:'Предупреждения',value:s.alerts,sub:'Риск от '+percent(threshold,1)+' · '+date,Icon:BellRing,color:'var(--s3)'},
-    {key:'loss_rate',label:'Ожидаемые потери спроса',value:s.demand?s.lost_demand/s.demand:null,sub:number(s.lost_demand,2)+' норм. ед. · '+date,Icon:TrendingDown,color:'var(--violet)',rate:true},
+    {key:'loss_rate',label:'Ожидаемые потери спроса',value:s.demand?loss/s.demand:null,sub:number(loss,2)+' норм. ед. · '+(purchasePercent>0?'с закупкой · ':'')+date,Icon:TrendingDown,color:'var(--violet)',rate:true},
   ];
   return <dl className="stats num analytics-kpis" aria-label="Ключевые показатели">
     {items.map(({key,label,value,sub,Icon,color,rate})=><div key={key} className="stat ak-card" style={{'--ak-color':color} as CSSProperties}>
       <dt><span><Icon size={17} aria-hidden/></span>{label}</dt>
       <dd>{rate?percent(value,1):number(value)}</dd>
-      <dd className="ak-meta"><Delta current={value} previous={d.trend.at(-2)?.[key]} rate={!!rate} neutral={key==='observed_pairs'}/><span className="ak-sub">{sub}</span></dd>
-      <dd className="ak-chart"><Sparkline series={d.trend} keyName={key} label={label}/></dd>
+      <dd className="ak-meta"><Delta current={value} previous={trend.at(-2)?.[key]} rate={!!rate} neutral={key==='observed_pairs'}/><span className="ak-sub">{sub}</span></dd>
+      <dd className="ak-chart"><Sparkline series={trend} keyName={key} label={label}/></dd>
     </div>)}
   </dl>;
 }

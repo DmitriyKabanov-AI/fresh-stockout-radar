@@ -12,6 +12,8 @@ interface ForecastSelection {
   forecastStart: string;
   forecastEnd: string;
   maxDays: number;
+  purchasePercent: number;
+  setPurchasePercent: (value: number) => void;
   patch: (patch: Partial<ScenarioQuery>) => void;
   run: (query: ScenarioQuery) => void;
 }
@@ -26,11 +28,13 @@ interface SavedSelection {
 
 /** Состояние живёт в Layout, а не в размонтируемых при переходе страницах. */
 export function useForecastState(report: Report | undefined): ForecastSelection | null {
+  const [purchase, setPurchase] = useState<{ key: string; percent: number } | null>(null);
   const [saved, setSaved] = useState<SavedSelection | null>(null);
   const dates = report ? reportDates(report) : null;
   const key = report && dates ? [report.run_id, dates.cutoff, dates.forecastStart, dates.forecastEnd].join(':') : null;
   // При смене расчёта не переносим фильтры, горизонт или старый результат.
   if (saved && saved.key !== key) setSaved(null);
+  if (purchase && purchase.key !== key) setPurchase(null);
   if (!report || !dates || key === null) return null;
   const initial: ScenarioQuery = { days: Math.min(7, dates.maxDays), threshold: report.cost.threshold, group_by: 'product' };
   const defaults: SavedSelection = { key, draft: initial, query: initial };
@@ -43,7 +47,8 @@ export function useForecastState(report: Report | undefined): ForecastSelection 
     const next = { ...q, days: clampHorizon(q.days, dates.maxDays) };
     setSaved({ key, draft: next, query: next });
   };
-  return { ...dates, initial, draft, query, patch, run, targetDate: scenarioDate(dates.forecastStart, draft.days) };
+  return { ...dates, initial, draft, query, patch, run, purchasePercent: purchase?.key === key ? purchase.percent : 0,
+    setPurchasePercent: value => setPurchase({key, percent: Number.isFinite(value) ? Math.max(0,value) : 0}), targetDate: scenarioDate(dates.forecastStart, draft.days) };
 }
 
 export function useForecastSelection() {

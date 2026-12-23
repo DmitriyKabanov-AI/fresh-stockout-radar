@@ -288,6 +288,8 @@ def test_dated_analytics(report, clean):
         scenario = http.get("/scenario", params={"days": h, "threshold": 0.3}).json()
         assert snap["target_date"] == scenario["target_date"]
         assert snap["summary"]["alerts"] == scenario["summary"]["alerts"]
+        assert month["days"][h - 1]["demand"] == pytest.approx(snap["summary"]["demand"])
+        assert month["days"][h - 1]["lost_demand"] == pytest.approx(snap["summary"]["lost_demand"])
         assert snap["summary"]["expected_stockouts"] == pytest.approx(scenario["summary"]["expected"])
         page = http.get("/predictions", params={**params, "limit": 200}).json()
         dashboard = snap["dashboard"]

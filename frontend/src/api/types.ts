@@ -185,6 +185,7 @@ export interface AvailabilityCategory {
 }
 export interface AvailabilityMonthDay {
   horizon: number; target_date: string; categories: AvailabilityCategory[];
+  demand?: number; lost_demand?: number;
 }
 export interface AvailabilityMonth {
   run_id: string; days: AvailabilityMonthDay[];

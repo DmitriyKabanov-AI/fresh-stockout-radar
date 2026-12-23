@@ -143,19 +143,22 @@ def analytics_availability_month(report: dict) -> dict:
             return _availability_month_cache["data"]
         groups = {h: {} for h in dates}
         counts = dict.fromkeys(dates, 0)
+        totals = {h: {"demand": 0.0, "lost_demand": 0.0} for h in dates}
         # Только необходимые поля, без массивов профиля, SHAP и других метрик.
         frame = pl.scan_parquet(path).select(
-            "horizon", "target_date", "first_category_id", "oos_today", "probability", "onset_dist"
+            "horizon", "target_date", "first_category_id", "oos_today", "probability", "onset_dist", "demand_forecast", "lost_demand"
         ).collect()
-        for h, target, category, value, probability, onset in frame.iter_rows():
+        for h, target, category, value, probability, onset, demand, loss in frame.iter_rows():
             if h not in dates or str(target) != dates[h] or len(onset) != slots:
                 raise HTTPException(503, "Месячный срез не соответствует сохранённому расчёту")
             counts[h] += 1
+            totals[h]["demand"] += demand
+            totals[h]["lost_demand"] += loss
             add_availability(groups[h], category, value, probability, onset, slots)
         if any(n != report["summary"]["pairs"] for n in counts.values()):
             raise HTTPException(503, "Месячный срез неполный")
         result = {"run_id": report["run_id"], "days": [
-            {"horizon": h, "target_date": dates[h], "categories": list(groups[h].values())}
+            {"horizon": h, "target_date": dates[h], "categories": list(groups[h].values()), **totals[h]}
             for h in dates
         ]}
         _availability_month_cache.update(key=key, data=result)

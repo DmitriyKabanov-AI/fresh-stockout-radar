@@ -136,7 +136,7 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
     const days: AvailabilityMonth['days'] = [];
     for (let horizon = 1; horizon <= (report.holdout?.days ?? 0); horizon++) {
       const rows = await datedRows(raw, report, {horizon});
-      days.push({horizon, target_date: rows[0].target_date, categories: availabilityCategories(rows, report)});
+      days.push({horizon, target_date: rows[0].target_date, categories: availabilityCategories(rows, report), demand: rows.reduce((n,r)=>n+r.demand_forecast,0), lost_demand: rows.reduce((n,r)=>n+r.lost_demand,0)});
     }
     return {run_id: report.run_id, days} satisfies AvailabilityMonth;
   }

@@ -41,6 +41,9 @@ async function get<T>(path: string, params: object = {}): Promise<T> {
 // Only the Analytics subtree supplies this context; Forecast keeps its existing API contract.
 export const AnalyticsQueryContext = createContext<AnalyticsParams>({});
 export const useAnalyticsParams = () => useContext(AnalyticsQueryContext);
+// Display-only adjustment: the API cache, model probabilities and facts remain original.
+export const AnalyticsLossFactorContext = createContext(1);
+export const useAnalyticsLossFactor = () => useContext(AnalyticsLossFactorContext);
 export const useAnalytics = (runId: string, scope: AnalyticsParams) =>
   useQuery({
     queryKey: ['analytics', runId, scope],
@@ -77,9 +80,11 @@ export const useEda = (runId?: string) =>
 
 export const usePredictions = (runId: string | undefined, q: PredictionQuery) => {
   const params = { ...q, ...useAnalyticsParams() };
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['predictions', runId, params],
     queryFn: () => get<PredictionPage>('/predictions', params),
+    select: data => factor===1 ? data : {...data,lost_demand:data.lost_demand*factor,rows:data.rows.map(r=>({...r,lost_demand:r.lost_demand*factor}))},
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
@@ -87,18 +92,22 @@ export const usePredictions = (runId: string | undefined, q: PredictionQuery) =>
 
 export const usePair = (runId: string | undefined, store?: number, product?: number) => {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['pair', runId, store, product, scope],
     queryFn: () => get<Pair>(`/pairs/${store}/${product}`, scope),
+    select: data => factor===1 ? data : {...data,prediction:{...data.prediction,lost_demand:data.prediction.lost_demand*factor}},
     enabled: !!runId && store !== undefined && product !== undefined,
   });
 };
 
 export const useStores = (runId?: string, city?: number) => {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['stores', runId, city, scope],
     queryFn: () => get<GroupRow[]>('/stores', { city, ...scope }),
+    select: data => factor===1 ? data : data.map(r=>({...r,lost_demand:r.lost_demand*factor})),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
@@ -106,9 +115,11 @@ export const useStores = (runId?: string, city?: number) => {
 
 export const useProducts = (runId?: string, category?: number) => {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['products', runId, category, scope],
     queryFn: () => get<GroupRow[]>('/products', { category, ...scope }),
+    select: data => factor===1 ? data : data.map(r=>({...r,lost_demand:r.lost_demand*factor})),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });

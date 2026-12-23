@@ -15,8 +15,7 @@ const groups: { key: ScenarioGroup; label: string }[] = [
 ];
 export default function Forecast() {
   const report = useReportData();
-  const { initial, draft, query, patch, run: apply, targetDate, cutoff, forecastStart, forecastEnd, maxDays } = useForecastSelection();
-  const [reserve,setReserve]=useState(0);
+  const { initial, draft, query, patch, run: apply, targetDate, cutoff, forecastStart, forecastEnd, maxDays, purchasePercent: reserve, setPurchasePercent: setReserve } = useForecastSelection();
   const [confirmed,setConfirmed]=useState<Record<string,number>>({});
   const stores = useStores(report.run_id, draft.city);
   const products = useProducts(report.run_id, draft.category);
