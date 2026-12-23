@@ -92,11 +92,9 @@ export const usePredictions = (runId: string | undefined, q: PredictionQuery) =>
 
 export const usePair = (runId: string | undefined, store?: number, product?: number) => {
   const scope = useAnalyticsParams();
-  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['pair', runId, store, product, scope],
     queryFn: () => get<Pair>(`/pairs/${store}/${product}`, scope),
-    select: data => factor===1 ? data : {...data,prediction:{...data.prediction,lost_demand:data.prediction.lost_demand*factor}},
     enabled: !!runId && store !== undefined && product !== undefined,
   });
 };

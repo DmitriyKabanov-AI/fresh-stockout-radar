@@ -979,3 +979,30 @@ it('процент доп. закупки сохраняется между пр
   await user.click(nav().getByRole('link',{name:'Прогноз'}));
   expect(Number((await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement).value)).toBeCloseTo(20,1);
 });
+
+it('карточка товара учитывает общий процент закупки на графиках и не подменяет факт',async()=>{
+  const user=userEvent.setup();
+  open('/forecast');
+  const slider=await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/});
+  fireEvent.change(slider,{target:{value:'20'}});
+  await user.click(within(screen.getByRole('navigation',{name:'Разделы'})).getByRole('link',{name:'Аналитика'}));
+  await user.click(await screen.findByRole('link',{name:'Все позиции'}));
+  const queue=within(document.getElementById('positions')!);
+  const row=(await queue.findAllByRole('button',{name:/^Магазин \d+, товар/}))[0];
+  const ids=row.getAttribute('aria-label')?.match(/\d+/g)??row.textContent!.match(/\d+/g)!;
+  await user.click(row);
+  const dialog=await screen.findByRole('dialog');
+  const card=within(dialog);
+  await card.findByText(/Сценарий закупки:/);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const pair=await handle('/pairs/'+ids[0]+'/'+ids[1],{horizon:7}) as import('../src/api/types').Pair;
+  const {purchaseCoverage}=await import('../src/features/analytics/purchaseScenario');
+  const {pairScenario}=await import('../src/features/risks/pairScenario');
+  const {number,percent}=await import('../src/lib/format');
+  const scenario=pairScenario(pair.prediction,1-purchaseCoverage(snap.summary.demand,snap.summary.lost_demand,20));
+  expect(card.getByText('С доп. закупкой: '+percent(scenario.adjustedRisk.at(-1),1))).toBeVisible();
+  expect(card.getByText('Часов без товара').closest('div')).toHaveTextContent(number(scenario.adjustedHours,1));
+  expect(card.getByText('Потери спроса').closest('div')).toHaveTextContent(number(scenario.adjustedLoss,2));
+  expect(card.getByText(/Ромбы на .* — прогноз, не факт:/)).toBeVisible();
+  expect(card.getByRole('img',{name:'Ожидаемый спрос по часам'})).toBeVisible();
+});
