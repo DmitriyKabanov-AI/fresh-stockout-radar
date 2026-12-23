@@ -6,7 +6,7 @@ import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
+import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS } from '../features/analytics/supplyScenario';
 import { categoryName, number } from '../lib/format';
 import { applyPurchaseCoverage, purchaseCoverage } from '../features/analytics/purchaseScenario';
 
@@ -16,7 +16,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 }) {
   const report = useReportData();
   const horizon = useAnalyticsParams().horizon ?? 1;
-  const {draft, patch, maxDays, targetDate, purchasePercent} = useForecastSelection();
+  const {draft, patch, maxDays, targetDate, purchasePercent, supplySettings, setSupplySettings} = useForecastSelection();
   const monthly = useAvailabilityMonth(report.run_id);
   const [chosenSlot, setSlot] = useState(() => Math.min(21, report.day_curve.length - 1));
   const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
@@ -32,7 +32,6 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const profile=category==null?validProfile?.network:validProfile?.categories.find(c=>c.id===category);
   const scope=category==null?'Вся сеть':categoryName(category,report.labels.categories);
   const scopeKey=String(category??'network');
-  const [settings,setSettings]=useState<Record<string,Supply[]>>({});
   // Четыре фиксированных сценарных окна; историческая статистика
   // берётся именно для соответствующего часа, а не для соседних часов.
   const typical=SUPPLY_SLOTS.map(slot=>profile?.hours.find(h=>h.slot===slot));
@@ -44,7 +43,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const purchased = applyPurchaseCoverage(scoped,coverage);
   const maxPairs=Math.round(scoped.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
   const supplies=SUPPLY_SLOTS.map((slot,i)=>{
-    const saved=settings[scopeKey]?.find(s=>s.slot===slot);
+    const saved=supplySettings[scopeKey]?.find(s=>s.slot===slot);
     const h=typical[i];
     return {slot,qty:Math.min(maxPairs,saved?.qty??(h&&h.observed>0?Math.round(h.mean_restored):0)),enabled:saved?.enabled??false};
   });
@@ -86,7 +85,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
       supplyView={<>{purchasePercent>0 && <p className="aw-supply-note" aria-live="polite">Доп. закупка из прогноза: <b>+{number(purchasePercent,2)}%</b> к обычному объёму ежедневно по всей сети. Расчётное покрытие дефицита за сутки: <b>{number(coverage*100,1)}%</b>. {complete && !purchaseReady && 'Для всего периода необходимо обновить API.'}</p>}<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/></>}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSupplySettings(scopeKey,rows)}/></>}
       forecastView={<div className="aw-forecast">
         <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
           month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message ?? (complete && !purchaseReady ? 'Обновите API для учёта закупки на всём периоде.' : undefined)} retryMonth={()=>monthly.refetch()}/>
