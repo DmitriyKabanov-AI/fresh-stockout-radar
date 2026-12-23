@@ -924,7 +924,8 @@ it('индикатор покрытия различает дефицит, то�
   const summary=screen.getByRole('region',{name:'Сводка закупок'});
   const top=()=>summary.querySelector('.fp-order-kpis > div:nth-child(2) strong');
   const effect=()=>summary.querySelector('.fp-effect-kpis strong');
-  const reserve=()=>summary.querySelector('.fp-effect-kpis > div:nth-child(3) strong');
+  expect(summary.querySelectorAll('.fp-effect-kpis > div')).toHaveLength(2);
+  expect(within(summary).queryByText('Останется резерв')).not.toBeInTheDocument();
   const status=()=>summary.querySelector('.fp-effect-status');
   const input=screen.getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'});
   const check=(amount:number,shown:number,color:string,short:boolean,extra:boolean)=>{
@@ -939,14 +940,11 @@ it('индикатор покрытия различает дефицит, то�
   check(5,5,'text-beet',true,false);
   check(10,0,'text-leaf',false,false);
   check(15,5,'fp-text-reserve',false,true);
-  expect(reserve()).toHaveClass('fp-text-reserve');
   expect(status()).toHaveTextContent('Резерв сверх спроса — 5,00');
   // Surplus on another SKU must not hide an uncovered shortage.
   fireEvent.change(input,{target:{value:'0'}});
   view.rerender(<Procurement {...props} rows={[row,{...row,product:9}]} confirmed={{[row.date+':4:9']:20}}/>);
   expect(top()).toHaveClass('text-beet');
   expect(top()).toHaveTextContent(number(10,2));
-  expect(reserve()).toHaveClass('fp-text-reserve');
-  expect(reserve()).toHaveTextContent(number(10,2));
   expect(status()).toHaveAttribute('data-reserve','false');
 });

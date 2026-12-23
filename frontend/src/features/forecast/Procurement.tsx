@@ -113,7 +113,6 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
           <div className="fp-effect-kpis num">
             <div><span>{showReserve?'Резерв после покрытия':'Останется дефицита'}</span><strong className={balanceClass}>{number(balanceValue,2)}</strong><small>норм. ед.</small></div>
             <div><span>Закрыто новым заказом</span><strong className="text-leaf">{number(scenario.closed,2)}</strong><small>норм. ед.</small></div>
-            <div><span>Останется резерв</span><strong className={hasReserve?'fp-text-reserve':undefined}>{number(scenario.reserve,2)}</strong><small>норм. ед.</small></div>
           </div>
           <div className="fp-coverage num" aria-label="Покрытие ожидаемого спроса">
             <div className="fp-coverage-top"><b>Покрытие спроса</b><strong>{denom?percent(before,1)+' → '+percent(after,1):'—'}</strong></div>
