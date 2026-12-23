@@ -431,7 +431,7 @@ it('меняет фильтр по категории с графика и от�
   expect(await screen.findByLabelText('Товар, ID')).toHaveValue(id);
 });
 
-it('интерактивный прогноз: горизонт, категория, порог и детализация', async () => {
+it('интерактивный прогноз: горизонт, категория, порог и план закупок', async () => {
   const user = userEvent.setup();
   open('/forecast');
   expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
@@ -441,9 +441,16 @@ it('интерактивный прогноз: горизонт, категор�
   await user.click(screen.getByRole('button', { name: 'Месяц' }));
   expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
   await waitFor(() => expect(requests.some(u=>u.includes('days=30') && u.includes('group_by=category'))).toBe(true));
-  const table = within(await screen.findByRole('table',{name:'Рейтинг прогнозируемого дефицита'}));
-  await user.click(table.getAllByRole('button')[0]);
-  await waitFor(() => expect(requests.some(u=>u.includes('category=') && u.includes('group_by=product'))).toBe(true));
+  expect(await screen.findByRole('table',{name:'План закупок'})).toBeVisible();
+  for (const selector of ['.forecast-planning > .space-y-5 > .stats', '.scenario-leader', '#forecast-trend', '#forecast-validation', 'a[href="#forecast-trend"]', 'a[href="#forecast-validation"]']) {
+    expect(document.querySelector(selector)).toBeNull();
+  }
+  expect(screen.queryByRole('heading',{name:'Где ожидается дефицит'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:'Как читать прогноз'})).not.toBeInTheDocument();
+  const category = screen.getByLabelText('Категория') as HTMLSelectElement;
+  await user.selectOptions(category, category.options[1].value);
+  await user.click(screen.getByRole('button',{name:'Рассчитать'}));
+  await waitFor(() => expect(requests.some(u=>u.includes('category=') && u.includes('group_by=category'))).toBe(true));
   fireEvent.change(screen.getByRole('slider', {name:'Порог предупреждения'}),{target:{value:'0.75'}});
   await user.click(screen.getByRole('button',{name:'Рассчитать'}));
   await waitFor(() => expect(requests.some(u=>u.includes('threshold=0.75'))).toBe(true));
