@@ -847,7 +847,9 @@ it('фильтры плана закупок синхронно меняют с�
     const base=baseOrderAmount(orders);
     const amount=base?orderAmountForPercent(ordinaryOrderAmount(orders),reserve):0;
     const allocated=allocateScenarioOrders(orders,amount);
-    expect(kpis()).toEqual([number(amount,2),number(allocated.reduce((a,r)=>a+r.after,0),2),number(totals.demand,2),number(new Set(allocated.filter(r=>r.ordered>0).map(r=>r.store)).size)]);
+    const remaining=allocated.reduce((a,r)=>a+r.after,0);
+    const surplus=allocated.reduce((a,r)=>a+r.reserveAfter,0);
+    expect(kpis()).toEqual([number(amount,2),number(remaining>1e-8||Math.round(surplus*100)===0?remaining:surplus,2),number(totals.demand,2),number(new Set(allocated.filter(r=>r.ordered>0).map(r=>r.store)).size)]);
     expect(conditions.querySelector('.fp-math-total b')).toHaveTextContent(number(base,2));
     expect(summary.querySelector('.fp-coverage-top strong')).toHaveTextContent(totals.demand?percent(Math.max(0,totals.demand-totals.loss)/totals.demand,1)+' → '+percent((Math.max(0,totals.demand-totals.loss)+allocated.reduce((a,r)=>a+r.closed,0))/totals.demand,1):'—');
     expect(within(table).queryAllByRole('row')).toHaveLength(Math.min(20,rows.length)+1);
@@ -894,10 +896,50 @@ it('фильтры плана закупок синхронно меняют с�
   fireEvent.change(limit,{target:{value:String(ordinary*2)}});
   expect(Number(slider.value)).toBeCloseTo(200,5);
   expect(kpis()[0]).toBe(number(ordinary*2,2));
-  expect(kpis()[1]).toBe(number(0,2));
+  expect(kpis()[1]).toBe(number(ordinary*2-storeRows.reduce((a,r)=>a+r.remaining,0),2));
+  expect(summary.querySelector('.fp-order-kpis > div:nth-child(2) strong')).toHaveClass('fp-text-reserve');
   await user.click(within(conditions).getByRole('button',{name:'Авто'}));
   expect(limit).toHaveValue(baseline);
   check(0,store,baseline/ordinary*100);
-  expect(effect.querySelector('.fp-effect-kpis strong')).toHaveTextContent(number(0,2));
+  expect(effect.querySelector('.fp-effect-kpis strong')).toHaveTextContent(kpis()[1]!);
   expect(summary.querySelector('.fp-unit-note')).not.toBeInTheDocument();
+});
+
+
+it('индикатор покрытия различает дефицит, точное покрытие и резерв',async()=>{
+  const {Procurement}=await import('../src/features/forecast/Procurement');
+  const {number}=await import('../src/lib/format');
+  const report=await handle('/report',{}) as import('../src/api/types').Report;
+  const result=await handle('/scenario',{horizon:7}) as import('../src/api/types').ScenarioResult;
+  const row={date:result.target_date,city:0,store:4,product:8,risk:.4,onset:'12:00',demand:110,loss:10};
+  const props={rows:[row],report,result,reserve:0,setReserve:vi.fn(),confirmed:{},setConfirmed:vi.fn()};
+  const view=render(<Procurement {...props}/>);
+  const summary=screen.getByRole('region',{name:'Сводка закупок'});
+  const top=()=>summary.querySelector('.fp-order-kpis > div:nth-child(2) strong');
+  const effect=()=>summary.querySelector('.fp-effect-kpis strong');
+  const reserve=()=>summary.querySelector('.fp-effect-kpis > div:nth-child(3) strong');
+  const status=()=>summary.querySelector('.fp-effect-status');
+  const input=screen.getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'});
+  const check=(amount:number,shown:number,color:string,short:boolean,extra:boolean)=>{
+    fireEvent.change(input,{target:{value:String(amount)}});
+    expect(top()).toHaveClass(color);
+    expect(effect()).toHaveClass(color);
+    expect(top()).toHaveTextContent(number(shown,2));
+    expect(effect()).toHaveTextContent(number(shown,2));
+    expect(status()).toHaveAttribute('data-short',String(short));
+    expect(status()).toHaveAttribute('data-reserve',String(extra));
+  };
+  check(5,5,'text-beet',true,false);
+  check(10,0,'text-leaf',false,false);
+  check(15,5,'fp-text-reserve',false,true);
+  expect(reserve()).toHaveClass('fp-text-reserve');
+  expect(status()).toHaveTextContent('Резерв сверх спроса — 5,00');
+  // Surplus on another SKU must not hide an uncovered shortage.
+  fireEvent.change(input,{target:{value:'0'}});
+  view.rerender(<Procurement {...props} rows={[row,{...row,product:9}]} confirmed={{[row.date+':4:9']:20}}/>);
+  expect(top()).toHaveClass('text-beet');
+  expect(top()).toHaveTextContent(number(10,2));
+  expect(reserve()).toHaveClass('fp-text-reserve');
+  expect(reserve()).toHaveTextContent(number(10,2));
+  expect(status()).toHaveAttribute('data-reserve','false');
 });

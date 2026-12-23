@@ -93,6 +93,8 @@
 .forecast-planning .fp-effect-kpis strong {font-size:clamp(17px,2vw,24px);font-weight:650;letter-spacing:-.03em;overflow-wrap:anywhere;}
 .forecast-planning .fp-effect-status {font-size:13px;border-radius:10px;padding:12px;background:var(--leaf-soft);color:var(--leaf);}
 .forecast-planning .fp-effect-status[data-short=true] {background:var(--beet-soft);color:var(--beet);}
+.forecast-planning .fp-text-reserve {color:var(--s3);}
+.forecast-planning .fp-effect-status[data-reserve=true] {background:color-mix(in srgb,var(--s3) 14%,var(--surface));color:var(--s3);}
 .forecast-planning .fp-effect-note {margin-top:9px;color:var(--muted);font-size:12px;}
 .forecast-planning .fp-order-notes {padding:12px 20px 16px;border-top:1px solid var(--line);}
 .forecast-planning .fp-order-notes .fp-unit-note {margin:0 0 8px;}

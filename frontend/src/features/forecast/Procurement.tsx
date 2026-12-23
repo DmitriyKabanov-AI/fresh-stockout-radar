@@ -45,6 +45,13 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
     ordered:a.ordered+r.ordered, closed:a.closed+r.closed, after:a.after+r.after,
     reserve:a.reserve+r.reserveAfter, count:a.count+Number(r.ordered>0)
   }),{ordered:0,closed:0,after:0,reserve:0,count:0}),[filtered]);
+  // Preserve the actual shortage if another SKU has a surplus. Only a
+  // fully covered selection switches the balance display to the reserve.
+  const hasShortage=scenario.after>1e-8;
+  const hasReserve=Math.round(scenario.reserve*100)>0;
+  const showReserve=!hasShortage&&hasReserve;
+  const balanceClass=hasShortage?'text-beet':showReserve?'fp-text-reserve':'text-leaf';
+  const balanceValue=showReserve?scenario.reserve:scenario.after;
   const selectedStores=useMemo(()=>new Set(filtered.map(r=>r.store)).size,[filtered]);
   const orderStores=useMemo(()=>new Set(filtered.filter(r=>r.ordered>0).map(r=>r.store)).size,[filtered]);
   const maxPage=Math.max(0,Math.ceil(filtered.length/PAGE)-1);
@@ -72,7 +79,7 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
       </div>
       <div className="fp-order-kpis num" aria-live="polite">
         <div><span><PackagePlus size={16}/> Планируемый заказ</span><strong className="text-leaf">{number(scenario.ordered,2)}</strong><small>норм. ед. · {number(scenario.count)} позиций</small></div>
-        <div><span><TrendingDown size={16}/> Остаточный дефицит</span><strong className={scenario.after>1e-8?'text-beet':'text-leaf'}>{number(scenario.after,2)}</strong><small>из {number(totals.loss,2)} норм. ед. по ML</small></div>
+        <div><span><TrendingDown size={16}/> {showReserve?'Резерв сверх спроса':'Остаточный дефицит'}</span><strong className={balanceClass}>{number(balanceValue,2)}</strong><small>{showReserve?'норм. ед. · дефицит закрыт':<>из {number(totals.loss,2)} норм. ед. по ML</>}</small></div>
         <div><span><Target size={16}/> Спрос на дату</span><strong>{number(totals.demand,2)}</strong><small>норм. ед. · {number(filtered.length)} пар</small></div>
         <div><span><Store size={16}/> Магазины к пополнению</span><strong>{number(orderStores)}</strong><small>из {number(selectedStores)} в выборке</small></div>
       </div>
@@ -104,17 +111,17 @@ export function Procurement({rows,report,result,reserve,setReserve,confirmed,set
         <section className="fp-order-effect" aria-label="Эффект планируемого заказа" aria-live="polite">
           <h3>После планируемого заказа</h3>
           <div className="fp-effect-kpis num">
-            <div><span>Останется дефицита</span><strong className={scenario.after>1e-8?'text-beet':'text-leaf'}>{number(scenario.after,2)}</strong><small>норм. ед.</small></div>
+            <div><span>{showReserve?'Резерв после покрытия':'Останется дефицита'}</span><strong className={balanceClass}>{number(balanceValue,2)}</strong><small>норм. ед.</small></div>
             <div><span>Закрыто новым заказом</span><strong className="text-leaf">{number(scenario.closed,2)}</strong><small>норм. ед.</small></div>
-            <div><span>Останется резерв</span><strong>{number(scenario.reserve,2)}</strong><small>норм. ед.</small></div>
+            <div><span>Останется резерв</span><strong className={hasReserve?'fp-text-reserve':undefined}>{number(scenario.reserve,2)}</strong><small>норм. ед.</small></div>
           </div>
           <div className="fp-coverage num" aria-label="Покрытие ожидаемого спроса">
             <div className="fp-coverage-top"><b>Покрытие спроса</b><strong>{denom?percent(before,1)+' → '+percent(after,1):'—'}</strong></div>
             <div className="fp-coverage-track">{coverage.map(c=><i key={c.label} style={{width:denom?100*c.value/denom+'%':'0%',background:c.color}}/>)}</div>
             {coverage.map(c=><div className="fp-coverage-legend" key={c.label}><i style={{background:c.color}}/><span>{c.label}</span><b>{number(c.value,2)}</b></div>)}
           </div>
-          <div className="fp-effect-status" data-short={scenario.after>1e-8}>
-            {!filtered.length?'Нет позиций в выборке.':scenario.after>1e-8?<>Для закрытия ожидаемого дефицита требуется ещё <b>{number(scenario.after,2)} норм. ед.</b></>:<>Ожидаемый дефицит закрывается. {scenario.reserve>1e-8?<>Резерв сверх спроса — <b>{number(scenario.reserve,2)} норм. ед.</b></>:'Дополнительного резерва нет.'}</>}
+          <div className="fp-effect-status" data-short={hasShortage} data-reserve={showReserve}>
+            {!filtered.length?'Нет позиций в выборке.':hasShortage?<>Для закрытия ожидаемого дефицита требуется ещё <b>{number(scenario.after,2)} норм. ед.</b></>:<>Ожидаемый дефицит закрывается. {showReserve?<>Резерв сверх спроса — <b>{number(scenario.reserve,2)} норм. ед.</b></>:'Дополнительного резерва нет.'}</>}
           </div>
           <p className="fp-effect-note">Недостача до полного покрытия: <b className="num">{number(Math.max(0,base-scenario.ordered),2)} норм. ед.</b></p>
         </section>
