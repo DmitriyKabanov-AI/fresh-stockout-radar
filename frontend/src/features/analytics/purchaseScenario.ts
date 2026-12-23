@@ -3,11 +3,17 @@ import type { AvailabilityCategory, AvailabilityCounts } from '../../api/types';
 /** Ordinary procurement is the demand already covered by ML, in normalized
  * units. The additional budget is allocated proportionally to daily lost
  * demand across the network; counts are expectations, not physical units. */
+export function purchaseBalance(demand: number, loss: number, percent: number) {
+  const valid = [demand, loss, percent].every(Number.isFinite);
+  const ordinary = valid ? Math.round(Math.max(0, demand - Math.max(0, loss)) * 100) / 100 : 0;
+  const budget = valid ? Math.round(ordinary * Math.max(0, percent)) / 100 : 0;
+  const covered = valid ? Math.min(Math.max(0, loss), budget) : 0;
+  return {budget, covered, reserve: Math.max(0, budget - covered),
+    coverage: valid && loss > 0 ? covered / loss : 0};
+}
+
 export function purchaseCoverage(demand: number, loss: number, percent: number) {
-  if (!(loss > 0) || !(percent > 0) || !Number.isFinite(demand) || !Number.isFinite(loss) || !Number.isFinite(percent)) return 0;
-  const ordinary = Math.round(Math.max(0, demand - loss) * 100) / 100;
-  const budget = Math.round(ordinary * percent) / 100;
-  return Math.min(1, budget / loss);
+  return purchaseBalance(demand, loss, percent).coverage;
 }
 
 export function applyPurchaseCoverage(categories: AvailabilityCategory[], coverage: number): AvailabilityCategory[] {

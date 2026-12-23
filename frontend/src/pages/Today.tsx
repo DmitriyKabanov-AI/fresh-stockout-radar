@@ -8,7 +8,7 @@ import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
 import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS } from '../features/analytics/supplyScenario';
 import { categoryName, number } from '../lib/format';
-import { applyPurchaseCoverage, purchaseCoverage } from '../features/analytics/purchaseScenario';
+import { applyPurchaseCoverage, purchaseCoverage, purchaseBalance } from '../features/analytics/purchaseScenario';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
   categories: AvailabilityCategory[]; recovery?:RecoveryProfile|null; category: number | null;
@@ -39,7 +39,8 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const night=nightCoverage(selected,validProfile);
   const all=extendForecastCycle(categories,validProfile);
   const scoped=category==null?all:all.filter(c=>c.category_id===category);
-  const coverage = purchaseCoverage(report.summary.demand, report.summary.lost_demand, purchasePercent);
+  const balance = purchaseBalance(report.summary.demand, report.summary.lost_demand, purchasePercent);
+  const coverage = balance.coverage;
   const purchased = applyPurchaseCoverage(scoped,coverage);
   const maxPairs=Math.round(scoped.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
   const supplies=SUPPLY_SLOTS.map((slot,i)=>{
@@ -58,6 +59,12 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const purchasedPeriod = period && purchaseReady ? period.map((day,i)=>applyPurchaseCoverage(day.rows,
     purchaseCoverage(sourceDays![i].demand ?? 0,sourceDays![i].lost_demand ?? 0,purchasePercent))) : undefined;
   const calculated = purchasedPeriod ? applySupplyPeriod(purchasedPeriod,supplies) : undefined;
+  const supplyActive = supplies.some(s=>s.enabled&&s.qty>0);
+  // Counterfactual: calculate the same timed supply plan without the additional
+  // purchasing budget. This shows its independent effect even when the joint
+  // scenario has already closed all deficits.
+  const compare = purchasePercent>0 && supplyActive;
+  const supplyOnlyPeriod = compare && period ? applySupplyPeriod(period.map(d=>d.rows),supplies) : undefined;
   const selectedDay = calculated?.[horizon-1] ??
     applySupplyPeriod([purchased],horizon===1 ? supplies : [])[0];
   const waitingForPeriod = horizon>1 && !calculated && supplies.some(s=>s.enabled&&s.qty>0);
@@ -73,21 +80,29 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const adjusted=applyPurchaseCoverage(all,coverage).map(c=>changedByCategory.get(c.category_id)??c);
   const baseline=scenarioCurve(scoped,length,0), scenario=scenarioCurve(changed,length,0);
   const deficit=scenarioCurve(scoped,length), remaining=scenarioCurve(changed,length);
+  const purchasedCurve = scenarioCurve(purchased,length,0);
+  const supplyOnly = compare && !waitingForPeriod
+    ? scenarioCurve(supplyOnlyPeriod?.[horizon-1]?.categories ?? applySupplyPeriod([scoped],supplies)[0].categories,length,0)
+    : undefined;
   const covered=Math.max(0,Math.round(deficit[slot]??0)-Math.round(remaining[slot]??0));
+  const purchaseClosed=Math.max(0,Math.min(covered,Math.round(deficit[slot]??0)-Math.round(scenarioCurve(purchased,length)[slot]??0)));
+  const supplyClosed=covered-purchaseClosed;
   const reserve=selectedDay.reserve[slot]??0;
   const carryIn=selectedDay.carryIn;
   const month = calculated && period?.map((day,i)=>({
     horizon:day.horizon, targetDate:day.targetDate,
     baseline:scenarioCurve(day.rows,length,0),
     scenario:scenarioCurve(calculated![i].categories,length,0),
+    purchase:compare?scenarioCurve(purchasedPeriod![i],length,0):undefined,
+    supplies:compare&&supplyOnlyPeriod?scenarioCurve(supplyOnlyPeriod[i].categories,length,0):undefined,
     impact:impact?.[i],
   }));
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
-      supplyView={<>{purchasePercent>0 && <p className="aw-supply-note" aria-live="polite">Доп. закупка из прогноза: <b>+{number(purchasePercent,2)}%</b> к обычному объёму ежедневно по всей сети. Расчётное покрытие дефицита за сутки: <b>{number(coverage*100,1)}%</b>. {complete && !purchaseReady && 'Для всего периода необходимо обновить API.'}</p>}<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSupplySettings(scopeKey,rows)}/></>}
+      supplyView={<>{purchasePercent>0 && <p className="aw-supply-note" aria-live="polite">Доп. закупка из прогноза: <b>+{number(purchasePercent,2)}%</b> к обычному объёму ежедневно по всей сети. Расчётное покрытие дефицита за сутки: <b>{number(coverage*100,1)}%</b>. Закупка: <b>{number(balance.budget,2)} норм. ед.</b> · резерв сверх спроса: <b>{number(balance.reserve,2)} норм. ед.</b>. {complete && !purchaseReady && 'Для всего периода необходимо обновить API.'}</p>}<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} purchaseClosed={purchasePercent>0?purchaseClosed:undefined} supplyClosed={supplyClosed} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSupplySettings(scopeKey,rows)}/></>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} purchase={compare?purchasedCurve:undefined} supplyOnly={supplyOnly} purchaseActive={purchasePercent>0} purchaseClosed={purchaseClosed} supplyClosed={supplyClosed} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
           month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message ?? (complete && !purchaseReady ? 'Обновите API для учёта закупки на всём периоде.' : undefined)} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}

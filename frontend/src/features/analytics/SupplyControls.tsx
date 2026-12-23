@@ -2,9 +2,9 @@ import type { RecoveryProfile, RecoveryScope } from '../../api/types';
 import type { Supply } from './supplyScenario';
 import { formatShort, number, slotTime } from '../../lib/format';
 
-export function SupplyControls({supplies, meanWait, profile, recovery, scope, slot, maxPairs, covered, reserve, carryIn, waitingForPeriod, onChange}:{
+export function SupplyControls({supplies, meanWait, profile, recovery, scope, slot, maxPairs, covered, purchaseClosed, supplyClosed, reserve, carryIn, waitingForPeriod, onChange}:{
   supplies:Supply[]; meanWait:number|null; profile?:RecoveryScope; recovery:RecoveryProfile|null;
-  scope:string;slot:number;maxPairs:number;covered:number;reserve:number;carryIn:number;waitingForPeriod:boolean;onChange:(rows:Supply[])=>void;
+  scope:string;slot:number;maxPairs:number;covered:number;purchaseClosed?:number;supplyClosed:number;reserve:number;carryIn:number;waitingForPeriod:boolean;onChange:(rows:Supply[])=>void;
 }) {
   const count=supplies.filter(s=>s.enabled).length;
   const arrived=supplies.filter(s=>s.enabled&&s.slot<=slot).length;
@@ -34,7 +34,8 @@ export function SupplyControls({supplies, meanWait, profile, recovery, scope, sl
             onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
         </div>)}
       </div>
-      <p className="aw-supply-note"><span className="num">{waitingForPeriod ? 'Для переноса резерва необходим месячный прогноз. Пока показан базовый срез.' : <>К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. за день. Перенос с прошлых дней {number(carryIn)} · закрыто {number(covered)} · резерв {number(reserve)} поз.</>}</span>
+      <p className="aw-supply-note"><span className="num">{waitingForPeriod ? 'Для переноса резерва необходим месячный прогноз. Пока показан базовый срез.' : <>К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. за день. Перенос с прошлых дней {number(carryIn)} · закрыто {number(covered)} · резерв {number(reserve)} поз.
+          {purchaseClosed!==undefined&&<> Из закрытого: закупка <b>{number(purchaseClosed)}</b> · почасовые поставки <b>{number(supplyClosed)}</b> поз.{supplyClosed===0&&reserve>0&&purchaseClosed>0&&<> Неиспользованное пополнение остаётся в резерве.</>}</>}</>}</span>
 </p>
   </section>;
 }

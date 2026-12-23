@@ -5,8 +5,9 @@ import { CYCLE_SLOTS, type Supply, type NightCoverage, type ImpactDay } from '..
 import { formatDay, formatFull, number, percent, slotTime } from '../../lib/format';
 import { Button, Message, Skeleton } from '../ui';
 
-type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; impact?: ImpactDay };
-type Series = 'baseline' | 'scenario';
+type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; purchase?: number[]; supplies?: number[]; impact?: ImpactDay };
+type Series = 'baseline' | 'scenario' | 'purchase' | 'supplies';
+const seriesKeys: Series[] = ['baseline','purchase','supplies','scenario'];
 type Layers = Record<Series | 'ribbon' | 'events', boolean>;
 const last = CYCLE_SLOTS - 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
@@ -16,7 +17,7 @@ const modelNotes: Record<NightCoverage, string> = {
 };
 
 function verticalScale(days: MonthDay[]) {
-  const peak = Math.max(4, ...days.flatMap(day => [...day.baseline, ...day.scenario]));
+  const peak = Math.max(4, ...days.flatMap(day => [...day.baseline, ...day.scenario, ...(day.purchase??[]), ...(day.supplies??[])]));
   const unit = 10 ** Math.floor(Math.log10(peak / 5));
   const step = Math.max(1, Math.round(([1, 2, 2.5, 5, 10].find(n => n * unit >= peak / 6) ?? 10) * unit));
   const top = Math.ceil(peak * 1.035 / step) * step;
@@ -26,9 +27,9 @@ function verticalScale(days: MonthDay[]) {
   };
 }
 
-function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, playing }: {
+function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, playing, scenarioLabel, baselineLabel }: {
   days: MonthDay[]; whole: boolean; day: number; slot: number; supplies: Supply[];
-  layers: Layers; select: (value: number) => void; playing: boolean;
+  layers: Layers; select: (value: number) => void; playing: boolean; scenarioLabel: string; baselineLabel: string;
 }) {
   const uid = useId().replaceAll(':', '');
   const [hover, setHover] = useState<number | null>(null);
@@ -45,10 +46,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
 
   // Суточные базовые прогнозы и последовательный сценарий с переносом.
   const coords = (day: MonthDay, i: number, series: Series) =>
-    day[series].map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
-  const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario')}));
-  const path = (key: Series) => lines.map(d => 'M' + d[key].join(' L')).join(' ');
-  const joins = (key: Series) => lines.slice(1).map((d,i) => days[i+1].horizon === days[i].horizon + 1
+    (day[series]??[]).map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
+  const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario'), purchase: coords(d,i,'purchase'), supplies: coords(d,i,'supplies')}));
+  const path = (key: Series) => lines.filter(d=>d[key].length).map(d => 'M' + d[key].join(' L')).join(' ');
+  const joins = (key: Series) => lines.slice(1).map((d,i) => days[i+1].horizon === days[i].horizon + 1 && lines[i][key].length && d[key].length
     ? 'M' + lines[i][key][last] + ' L' + d[key][0] : '').join(' ');
   const ribbon = layers.ribbon && layers.baseline && layers.scenario
     ? lines.map(d => 'M' + d.scenario.join(' L') + ' L' + [...d.baseline].reverse().join(' L') + ' Z').join(' ') : '';
@@ -83,15 +84,15 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   // Размещаем подсказку со свободной стороны курсора, над или под рядом.
   const tipRight = chartX > 50;
   const tipSample = Math.round(count * .4);
-  const side = (series: Series) => days.flatMap(d => d[series]).slice(
+  const side = (series: Series) => days.flatMap(d => d[series]??[]).slice(
     tipRight ? Math.max(0,probe-tipSample) : probe, tipRight ? probe+1 : probe+tipSample+1
   ).map(y);
   const upper = layers.scenario ? side('scenario') : [];
   const lower = layers.baseline ? side('baseline') : [];
   const space = Math.min(...lower) - Math.max(...upper);
-  const between = !whole && upper.length && lower.length && space > 52;
+  const between = !whole && !active?.purchase && upper.length && lower.length && space > 52;
   const centerY = between ? Math.max(...upper) + space / 2 : undefined;
-  const visible = [...upper, ...lower];
+  const visible = [...upper, ...lower, ...(layers.purchase?side('purchase'):[]), ...(layers.supplies?side('supplies'):[])];
   const tipBelow = !between && visible.filter(y => y < 48).length > visible.length / 2;
   return <div className={'aw-supply-plot ' + (whole ? 'aw-month-plot' : 'aw-day-plot')}
     data-days={days.length} data-points={count} data-dense={days.length>14}
@@ -123,7 +124,7 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
       </defs>
       {ribbon && <path className="sh-ribbon" d={ribbon} fill={'url(#'+uid+')'}/>}
       {area && <path d={area} fill={'url(#'+uid+')'} opacity=".55"/>}
-      {(['baseline','scenario'] as const).map(key => layers[key] &&
+      {seriesKeys.map(key => layers[key] && days.some(d=>d[key]?.length) &&
         <g key={key} className={'sh-line sh-'+key} fill="none" strokeLinecap="round" strokeLinejoin="round">
           <path data-series={key} d={path(key)} vectorEffect="non-scaling-stroke"/>
           {whole && <path d={joins(key)} opacity=".75" vectorEffect="non-scaling-stroke"/>}
@@ -144,8 +145,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
         style={{[tipRight ? 'right':'left']:'min(calc(100% - var(--tip-width)), calc('+(tipRight?100-chartX:chartX)+'% + 13px))',
           ...(centerY === undefined ? {} : {top:centerY+'%', transform:'translateY(-50%)'})}}>
         <div className="sh-tip-head"><span>День {active.horizon} · {formatDay(active.targetDate)}</span><b>{slotTime(hour)}</b></div>
-        {layers.scenario && <div className="sh-tip-value sh-adjusted"><i/>С поставками<b>{number(adjusted)}</b></div>}
-        {layers.baseline && <div className="sh-tip-value sh-base"><i/>Без поставок<b>{number(base)}</b></div>}
+        {layers.scenario && <div className="sh-tip-value sh-adjusted"><i/>{scenarioLabel}<b>{number(adjusted)}</b></div>}
+        {layers.baseline && <div className="sh-tip-value sh-base"><i/>{baselineLabel}<b>{number(base)}</b></div>}
+        {layers.purchase && active.purchase && <div className="sh-tip-value sh-purchase"><i/>Только закупка<b>{number(active.purchase[hour])}</b></div>}
+        {layers.supplies && active.supplies && <div className="sh-tip-value sh-timed"><i/>Только пополнения<b>{number(active.supplies[hour])}</b></div>}
         {layers.baseline && layers.scenario && <div className="sh-tip-value sh-blue"><i/>Прирост наличия<b>+{number(Math.max(0,adjusted-base))}</b></div>}
         <div className="sh-tip-foot">
           <span>{change===null ? 'Начало дня' : 'За час '+(change>0?'+':'')+number(change)}</span>
@@ -159,10 +162,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   </div>;
 }
 
-export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
+export function ShelfDay({ report, slot, onChange, baseline, scenario, purchase, supplyOnly, purchaseActive, purchaseClosed, supplyClosed, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
   month, impact, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
-  baseline: number[]; scenario: number[]; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
+  baseline: number[]; scenario: number[]; purchase?:number[]; supplyOnly?:number[]; purchaseActive:boolean; purchaseClosed:number; supplyClosed:number; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
   month?:MonthDay[]; impact?:ImpactDay; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
@@ -171,16 +174,16 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   const [zoom, setZoom] = useState(maxDays);
   const [start, setStart] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [layers, setLayers] = useState<Layers>({baseline:true, scenario:true, ribbon:true, events:true});
+  const [layers, setLayers] = useState<Layers>({baseline:true, scenario:true, purchase:true, supplies:true, ribbon:true, events:true});
   const pending = requestedHorizon !== horizon;
   const day = whole ? requestedHorizon : horizon;
   const date = whole ? requestedDate : report.target_date;
   const sliderMax = whole ? maxDays*CYCLE_SLOTS-1 : last;
   const sliderValue = whole ? (day-1)*CYCLE_SLOTS+slot : slot;
-  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact};
+  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact,purchase,supplies:supplyOnly};
   const first = clamp(start, Math.max(0,day-zoom), Math.min(day-1,Math.max(0,maxDays-zoom)));
   const days = whole ? (month??[]).filter(d => d.horizon>first && d.horizon<=first+zoom)
-    : [{horizon, targetDate:report.target_date, baseline, scenario}];
+    : [{horizon, targetDate:report.target_date, baseline, scenario, purchase, supplies:supplyOnly}];
   // При перетаскивании оставляем видимое окно неподвижным, пока курсор внутри него.
   useEffect(() => { if (whole && first !== start) setStart(first); }, [first,start,whole]);
 
@@ -208,6 +211,8 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     return () => document.removeEventListener('visibilitychange',pause);
   }, []);
   const enabled = supplies.filter(s=>s.enabled && s.qty>0).sort((a,b)=>a.slot-b.slot);
+  const baselineLabel = purchaseActive ? 'Без закупки и поставок' : 'Без поставок';
+  const scenarioLabel = purchaseActive ? (enabled.length ? 'Закупка + поставки' : 'С доп. закупкой') : 'С поставками';
   const next = enabled.find(s=>s.slot>slot);
   const capacity = enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
   const tomorrow = !next && horizon<maxDays ? enabled[0] : undefined;
@@ -244,11 +249,19 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     </div>
     <div className="sh-legend" role="group" aria-label="Линии графика">
       <button type="button" className="sh-base" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}>
-        <span><i/>Без поставок</span><strong className="aw-label-base">{number(selected?.baseline[slot])}</strong>
+        <span><i/>{baselineLabel}</span><strong className="aw-label-base">{number(selected?.baseline[slot])}</strong>
       </button>
       <button type="button" className="sh-adjusted" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}>
-        <span><i/>С поставками</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
+        <span><i/>{scenarioLabel}</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
       </button>
+      {selected?.purchase && selected?.supplies && <>
+        <button type="button" className="sh-purchase" aria-pressed={layers.purchase} onClick={()=>toggle('purchase')}>
+          <span><i/>Только доп. закупка</span><strong className="aw-label-purchase">{number(selected.purchase[slot])}</strong>
+        </button>
+        <button type="button" className="sh-timed" aria-pressed={layers.supplies} onClick={()=>toggle('supplies')}>
+          <span><i/>Только пополнения</span><strong className="aw-label-timed">{number(selected.supplies[slot])}</strong>
+        </button>
+      </>}
     </div>
     <div className="sh-loss" aria-label="Ожидаемые потери продаж" aria-live={playing?'off':'polite'}>
       <div className="sh-loss-heading" title="Ожидаемый спрос по категории при наличии × число отсутствующих позиций. В нормализованных единицах датасета.">
@@ -258,11 +271,11 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
         ? <div className="sh-legend sh-loss-values" role="group" aria-label="Сценарии потерь продаж">
           <button type="button" className="sh-base sh-loss-item" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}
             title="Показать или скрыть линию без поставок на графике">
-            <span><i aria-hidden="true"/>Без поставок</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
+            <span><i aria-hidden="true"/>{baselineLabel}</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
           </button>
           <button type="button" className="sh-adjusted sh-loss-item" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}
-            title="Показать или скрыть линию с поставками на графике">
-            <span><i aria-hidden="true"/>С поставками</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
+            title="Показать или скрыть итоговый сценарий на графике">
+            <span><i aria-hidden="true"/>{scenarioLabel}</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
           </button>
         </div>
         : <small className="sh-loss-missing">{!selected?.impact || waitingForPeriod ? 'Ожидание расчёта периода' : 'Модель спроса недоступна · обновите recovery'}</small>}
@@ -284,7 +297,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     {whole && monthError ? <div className="sh-feedback"><Message title="Месячный график недоступен" action={<Button onClick={retryMonth}>Повторить</Button>}>{monthError}</Message></div>
       : !days.length ? <div className="sh-feedback" role="status" aria-label="Загрузка графика на весь период"><Skeleton className="h-64"/></div>
       : <AvailabilityPlot key={whole?'month':'day'} days={days} whole={whole} day={day} slot={slot} supplies={enabled}
-          layers={layers} select={manual} playing={playing}/>}
+          layers={layers} select={manual} playing={playing} scenarioLabel={scenarioLabel} baselineLabel={baselineLabel}/>}
     <div className="sh-slider">
       <button type="button" className="sh-play" aria-label={playing?'Пауза':'Проиграть по часам'}
         disabled={!selected || (whole && !!monthError)} onClick={()=>{
@@ -303,19 +316,20 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     </div>
     {pending && <p className="sh-pending" role="status">Загрузка выбранного дня · показатели пока за {formatFull(report.target_date)}</p>}
     <div className="aw-hour-stats" aria-live={playing?'off':'polite'}>
-      <div className="sh-base"><small>Без поставок</small>
+      <div className="sh-base"><small>{baselineLabel}</small>
         <strong className="aw-hour-bad-val">{number(baseline[slot])}</strong>
         <div>{tag(baseline[slot])} Базовый прогноз</div></div>
-      <div className="sh-adjusted"><small>С поставками</small>
+      <div className="sh-adjusted"><small>{scenarioLabel}</small>
         <strong className="aw-hour-ok-val">{number(scenario[slot])}</strong>
         <div>{tag(scenario[slot])} Сценарий</div></div>
       <div className="sh-blue"><small>Закрыто дефицита</small>
         <strong className="aw-hour-supply-val">{number(covered)}</strong>
-        <div>{carryIn ? 'С учётом переноса' : capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
+        <div>{purchaseActive ? <>Закупка {number(purchaseClosed)} · поставки {number(supplyClosed)}</> : carryIn ? 'С учётом переноса' : capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
       <div><small>След. пополнение</small>
         <strong className="aw-hour-next">{upcoming?slotTime(upcoming.slot):'—'}</strong>
         <div>{upcoming ? '+'+number(upcoming.qty)+' поз. · '+(tomorrow?'завтра':'через '+(upcoming.slot-slot)+' ч') : enabled.length?'До конца периода нет':'Все отключены'}</div></div>
     </div>
+    {purchaseActive && enabled.length>0 && !waitingForPeriod && <p className="sh-combined-note">Итоговый сценарий учитывает доп. закупку, затем почасовые поставки по оставшемуся дефициту. {supplyClosed===0 && purchaseClosed>0 && reserve>0 && <>К выбранному часу дополнительного эффекта от поставок нет; неиспользованный объём остаётся в резерве.</>}</p>}
     <p className="aw-hour-reserve">{waitingForPeriod ? 'Перенос резерва недоступен без месячного прогноза' : <>К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · перенос <b>{number(carryIn)}</b> · свободный резерв <b>{number(reserve)}</b> поз.</>}</p>
   </section>;
 }

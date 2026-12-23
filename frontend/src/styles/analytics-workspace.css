@@ -363,3 +363,13 @@
   .aw-distribution .aw-supply-list { flex:1; grid-auto-rows:minmax(90px,1fr) }
   .aw-distribution .aw-supply-row { align-content:center; row-gap:12px }
 }
+
+/* Independent effects of the two supply scenarios, without changing the
+   baseline/combined chart colors or the other analytics panels. */
+.aw-hourly-supply .sh-purchase { --accent:#c6a9ff }
+.aw-hourly-supply .sh-timed { --accent:var(--hour-supply) }
+.sh-legend .sh-purchase i { border-top-style:dotted }
+.sh-legend .sh-timed i { border-top-style:dashed }
+.sh-paths .sh-purchase { stroke:#c6a9ff; stroke-width:1.75; stroke-dasharray:2 4 }
+.sh-paths .sh-supplies { stroke:var(--hour-supply); stroke-width:1.75; stroke-dasharray:7 4 }
+.sh-combined-note { margin-top:10px; color:var(--muted); font-size:12px; line-height:1.5 }

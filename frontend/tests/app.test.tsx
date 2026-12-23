@@ -1136,3 +1136,56 @@ it('сценарные пополнения сохраняются по сети
   await user.click(within(panel).getByRole('button',{name:/Категория 0\b/}));
   expect(toggle(panel,'12:00')).toHaveAttribute('aria-checked','false');
 });
+
+it('совместный сценарий закупки и почасовых поставок показывает отдельные эффекты и резерв при полном покрытии',async()=>{
+  const user=userEvent.setup();
+  open('/analytics');
+  const nav=()=>within(screen.getByRole('navigation',{name:'Разделы'}));
+  let avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  const supply=(h:string)=>within(avail).getByRole('spinbutton',{name:'Объём поставки в '+h});
+  const toggle=(h:string)=>within(avail).getByRole('switch',{name:'Учитывать поставку в '+h});
+  const graph=(key:string)=>avail.querySelector('[data-series="'+key+'"]')?.getAttribute('d');
+  fireEvent.change(supply('06:00'),{target:{value:'20'}});
+  await user.click(toggle('06:00'));
+  await waitFor(()=>expect(graph('scenario')).toBeTruthy());
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  const {ordinaryOrderAmount}=await import('../src/features/forecast/procurement');
+  const {number}=await import('../src/lib/format');
+  const data=await handle('/predictions',{horizon:7,limit:Infinity}) as import('../src/api/types').PredictionPage;
+  const ordinary=ordinaryOrderAmount(data.rows.map(r=>({date:r.target_date,city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:'',demand:r.demand_forecast,loss:r.lost_demand})));
+  fireEvent.change(screen.getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'}),{target:{value:String(ordinary)}});
+  expect(Number((screen.getByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement).value)).toBeCloseTo(100,3);
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(graph('purchase')).toBeTruthy());
+  expect(graph('supplies')).toBeTruthy();
+  expect(graph('supplies')).not.toBe(graph('baseline'));
+  expect(graph('purchase')).not.toBe(graph('baseline'));
+  const purchasePath=graph('purchase');
+  const timedPath=graph('supplies');
+  const baseValue=avail.querySelector('.aw-label-base')!.textContent;
+  expect(toggle('06:00')).toHaveAttribute('aria-checked','true');
+  fireEvent.change(supply('06:00'),{target:{value:'40'}});
+  expect(graph('purchase')).toBe(purchasePath);
+  expect(graph('supplies')).not.toBe(timedPath);
+  expect(avail.querySelector('.aw-label-base')!.textContent).toBe(baseValue);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const {purchaseBalance}=await import('../src/features/analytics/purchaseScenario');
+  const balance=purchaseBalance(snap.summary.demand,snap.summary.lost_demand,100);
+  expect(avail.querySelector('.aw-distribution')).toHaveTextContent('резерв сверх спроса: '+number(balance.reserve,2)+' норм. ед.');
+  if(balance.coverage===1){
+    expect(avail.querySelector('.aw-label-purchase')!.textContent).toBe(avail.querySelector('.aw-label-scenario')!.textContent);
+    expect(avail.querySelector('.aw-hour-stats')).toHaveTextContent('поставки 0');
+    expect(avail.querySelector('.aw-supply-note .num')??avail.querySelector('.aw-supplies .aw-supply-note')).toHaveTextContent(/резерв/);
+  }
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  expect(graph('purchase')).toBeTruthy();
+  expect(graph('supplies')).toBeTruthy();
+  const legend=within(avail).getByRole('group',{name:'Линии графика'});
+  await user.click(within(legend).getByRole('button',{name:/Только доп. закупка/}));
+  expect(graph('purchase')).toBeUndefined();
+  expect(graph('scenario')).toBeTruthy();
+  await user.click(toggle('06:00'));
+  expect(graph('supplies')).toBeUndefined();
+});
