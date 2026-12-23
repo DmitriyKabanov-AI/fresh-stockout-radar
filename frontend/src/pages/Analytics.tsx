@@ -90,6 +90,8 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
         {sections.map(([id, label, Icon]) => {
           const params = new URLSearchParams(search);
           if (id !== 'positions') params.delete('pair');
+          if (id !== 'store-analytics') params.delete('group_store');
+          if (id !== 'product-analytics') params.delete('group_product');
           return <Link key={id} to={{ pathname: '/analytics', search: params.toString(), hash: '#' + id }}
             aria-current={active === id ? 'location' : undefined}>
             <Icon size={17} aria-hidden/><span>{label}</span>

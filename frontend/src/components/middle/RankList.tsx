@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
 import type { GroupRow } from '../../api/types';
 import { number, percent, slotTime } from '../../lib/format';
@@ -9,17 +9,22 @@ export function RankList({
   name,
   detail,
   limit,
-  filter,
 }: {
   rows: GroupRow[];
   idKey: 'store_id' | 'product_id';
   name: string;
   detail: (r: GroupRow) => string;
   limit?: number;
-  filter?: number;
 }) {
   const max = Math.max(...rows.map((r) => r.lost_demand), 1e-9);
-  const param = idKey === 'store_id' ? 'store' : 'product';
+  const location = useLocation();
+  const param = idKey === 'store_id' ? 'group_store' : 'group_product';
+  const groupLink = (id: number) => {
+    const params = new URLSearchParams(location.search);
+    params.delete('group_store'); params.delete('group_product');
+    params.set(param, String(id));
+    return {pathname: location.pathname, search: params.toString(), hash: idKey === 'store_id' ? '#store-analytics' : '#product-analytics'};
+  };
   return (
     <table className="ledger ranking num" aria-label={'Рейтинг · ' + name} role="table">
       <thead role="rowgroup">
@@ -39,7 +44,7 @@ export function RankList({
         {rows.slice(0, limit).map((r) => (
           <tr role="row" key={r[idKey]}>
             <td role="cell">
-              <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (idKey === 'store_id' ? 'city' : 'category') + '=' + filter) + '#positions'}>
+              <Link to={groupLink(r[idKey]!)}>
                 {name} {r[idKey]} <ArrowUpRight className="inline" size={14} aria-hidden />
               </Link>
               <small>{detail(r)}</small>

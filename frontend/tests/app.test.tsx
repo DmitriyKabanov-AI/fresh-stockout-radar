@@ -428,7 +428,17 @@ it('меняет фильтр по категории с графика и от�
   await user.type(products.getByLabelText('Поиск по ID'), id);
   expect(rank.getAllByRole('link')).toHaveLength(1);
   await user.click(rank.getAllByRole('link')[0]);
-  expect(await screen.findByLabelText('Товар, ID')).toHaveValue(id);
+  const dialog = await screen.findByRole('dialog',{name:'Товар '+id});
+  expect(await within(dialog).findByRole('heading',{name:'Магазины с товаром'})).toBeVisible();
+  expect(requests.some(req=>req.includes('/groups/products/'+id+'?')&&req.includes('category=0')&&req.includes('horizon=7'))).toBe(true);
+  await user.click(within(dialog).getAllByRole('button',{name:/Открыть позицию: Магазин/})[0]);
+  const pair=await screen.findByRole('dialog',{name:new RegExp('Магазин .*товар '+id)});
+  expect(await within(pair).findByRole('heading',{name:'Почему такой риск'})).toBeVisible();
+  await user.keyboard('{Escape}');
+  expect(await screen.findByRole('dialog',{name:'Товар '+id})).toBeVisible();
+  await user.keyboard('{Escape}');
+  await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(document.getElementById('product-analytics')).toBeVisible();
 });
 
 it('интерактивный прогноз: горизонт, категория, порог и план закупок', async () => {
@@ -1005,4 +1015,27 @@ it('карточка товара учитывает общий процент �
   expect(card.getByText('Потери спроса').closest('div')).toHaveTextContent(number(scenario.adjustedLoss,2));
   expect(card.getByText(/Ромбы на .* — прогноз, не факт:/)).toBeVisible();
   expect(card.getByRole('img',{name:'Ожидаемый спрос по часам'})).toBeVisible();
+});
+
+
+it('карточка магазина охватывает все товары выбранного магазина и применяет сценарий закупки', async () => {
+  const user = userEvent.setup();
+  open('/analytics#store-analytics');
+  const rank = await screen.findByRole('table',{name:'Рейтинг · Магазин'});
+  const first = within(rank).getAllByRole('link')[0];
+  const id = Number(first.textContent!.match(/\d+/)![0]);
+  await user.click(first);
+  const dialog = await screen.findByRole('dialog',{name:'Магазин '+id});
+  expect(await within(dialog).findByRole('heading',{name:'Товары магазина'})).toBeVisible();
+  const data = await handle('/groups/stores/'+id,{horizon:7}) as import('../src/api/types').GroupDetail;
+  expect(data.rows.every(r=>r.store_id===id)).toBe(true);
+  const {aggregateGroup} = await import('../src/features/risks/GroupDrawer');
+  const base = aggregateGroup(data.rows,1);
+  const scenario = aggregateGroup(data.rows,0.5);
+  expect(base.scenario.baselineLoss).toBeCloseTo(data.rows.reduce((n,r)=>n+r.lost_demand,0));
+  expect(scenario.scenario.adjustedLoss).toBeCloseTo(base.scenario.baselineLoss/2);
+  expect(scenario.scenario.baselineRisk).toEqual(base.scenario.baselineRisk);
+  expect(scenario.profile).toEqual(base.profile);
+  expect(scenario.scenario.adjustedHours).toBeCloseTo(base.scenario.baselineHours/2);
+  expect(within(dialog).getAllByRole('button',{name:/Открыть позицию: Товар/})).toHaveLength(Math.min(20,data.rows.length));
 });

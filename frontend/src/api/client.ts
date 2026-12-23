@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { AnalyticsParams, AnalyticsSnapshot, AvailabilityMonth, Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
+import type { AnalyticsParams, AnalyticsSnapshot, AvailabilityMonth, Eda, GroupDetail, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -96,6 +96,20 @@ export const usePair = (runId: string | undefined, store?: number, product?: num
     queryKey: ['pair', runId, store, product, scope],
     queryFn: () => get<Pair>(`/pairs/${store}/${product}`, scope),
     enabled: !!runId && store !== undefined && product !== undefined,
+  });
+};
+
+export const useGroupDetail = (runId: string, kind: 'stores' | 'products', id?: number, filter?: number) => {
+  const scope = useAnalyticsParams();
+  const params = {...scope, ...(kind === 'stores' ? {city: filter} : {category: filter})};
+  return useQuery({
+    queryKey: ['group-detail', runId, kind, id, params],
+    queryFn: async () => {
+      const result = await get<GroupDetail>(`/groups/${kind}/${id}`, params);
+      if (result.run_id !== runId) throw new ApiError(409, 'Расчёт обновился. Обновите данные.');
+      return result;
+    },
+    enabled: !!runId && id !== undefined,
   });
 };
 

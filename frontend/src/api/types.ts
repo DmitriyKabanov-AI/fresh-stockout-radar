@@ -171,6 +171,10 @@ export interface Pair {
   prediction: PredictionFull;
   history: { date: string; sales: number; oos_hours: number; activity: number }[];
 }
+export interface GroupDetail {
+  run_id: string; target_date: string; rows: PredictionFull[];
+  history: (Pair['history'][number] & {positions: number})[];
+}
 export interface GroupRow {
   store_id?: number; product_id?: number; city_id: number; first_category_id: number;
   pairs: number; alerts: number; observed_pairs?: number; observed_stockouts?: number | null; mean_risk: number; expected_hours: number;

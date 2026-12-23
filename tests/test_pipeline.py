@@ -205,6 +205,18 @@ def test_api(report):
     assert pair["history"][-1]["date"] == report["asof"]
     assert http.get("/pairs/999/999").status_code == 404
     assert sum(s["pairs"] for s in http.get("/stores").json()) == 36
+    for kind, key in (("stores", "store_id"), ("products", "product_id")):
+        entity = first[key]
+        group = http.get(f"/groups/{kind}/{entity}").json()
+        expected = [r for r in http.get("/predictions").json()["rows"] if r[key] == entity]
+        assert group["run_id"] == report["run_id"]
+        assert len(group["rows"]) == len(expected)
+        assert all(r[key] == entity for r in group["rows"])
+        assert sum(r["lost_demand"] for r in group["rows"]) == pytest.approx(sum(r["lost_demand"] for r in expected))
+        assert group["history"][-1]["date"] == report["asof"]
+        assert all(0 < h["positions"] <= len(expected) for h in group["history"])
+        assert http.get(f"/groups/{kind}/999999").status_code == 404
+
     assert http.get("/predictions.csv").text.count("\n") == 37
     assert http.get("/predictions", params={"sort": "run_id"}).status_code == 422
 

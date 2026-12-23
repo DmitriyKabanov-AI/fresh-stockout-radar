@@ -9,8 +9,7 @@ import type { ChartColors } from '../../lib/theme';
 
 const cycleTime = (i: number) => slotTime(i);
 
-function OnsetChart({ pair, scenario }: { pair: Pair; scenario: PairScenario }) {
-  const { onset_dist } = pair.prediction;
+export function OnsetChart({ onset_dist, scenario, group = false }: { onset_dist: number[]; scenario: PairScenario; group?: boolean }) {
   const active=scenario.factor<1;
   const option = useCallback(
     (c: ChartColors) => {
@@ -30,7 +29,7 @@ function OnsetChart({ pair, scenario }: { pair: Pair; scenario: PairScenario }) 
         series: [
           {
             type: 'line',
-            name: active?'Без доп. закупки':'Дефицит уже возник',
+            name: active?'Без доп. закупки':group?'Средний накопленный риск':'Дефицит уже возник',
             data: scenario.baselineRisk,
             smooth: 0.2,
             symbol: 'none',
@@ -45,15 +44,14 @@ function OnsetChart({ pair, scenario }: { pair: Pair; scenario: PairScenario }) 
         ],
       };
     },
-    [onset_dist, scenario, active],
+    [onset_dist, scenario, active, group],
   );
-  return <><Chart option={option} height={180} label="Вероятность, что товар уже закончился, по часам" />
+  return <><Chart option={option} height={180} label={group ? "Средний риск дефицита по часам" : "Вероятность, что товар уже закончился, по часам"} />
     {active&&<p className="text-[13px] text-muted"><span className="text-beet">Без доп. закупки: {percent(scenario.baselineRisk.at(-1),1)}</span> · <span className="text-leaf">С доп. закупкой: {percent(scenario.adjustedRisk.at(-1),1)}</span></p>}
   </>;
 }
 
-function DemandChart({ pair, scenario }: { pair: Pair; scenario: PairScenario }) {
-  const { profile } = pair.prediction;
+export function DemandChart({ profile, scenario }: { profile: number[]; scenario: PairScenario }) {
   const active=scenario.factor<1;
   const option = useCallback(
     (c: ChartColors) => ({
@@ -85,7 +83,7 @@ function DemandChart({ pair, scenario }: { pair: Pair; scenario: PairScenario })
   </>;
 }
 
-function HistoryCharts({ history, hours, date, scenario }: { history: Pair['history']; hours: number; date:string; scenario:PairScenario }) {
+export function HistoryCharts({ history, hours, date, scenario, group = false }: { history: Pair['history']; hours: number; date:string; scenario:PairScenario; group?: boolean }) {
   const active=scenario.factor<1;
   const make = useCallback(
     (c: ChartColors) => {
@@ -112,7 +110,7 @@ function HistoryCharts({ history, hours, date, scenario }: { history: Pair['hist
         ],
         yAxis: [
           axis(c, { type: 'value', splitNumber: 2, axisLabel: { color: c.muted, width: 32 } }),
-          axis(c, { type: 'value', gridIndex: 1, min: 0, max: hours, interval: 8 }),
+          axis(c, { type: 'value', gridIndex: 1, min: 0, ...(group ? {splitNumber: 3} : {max: hours, interval: 8}) }),
         ],
         tooltip: { trigger: 'axis' },
         series: [
@@ -141,11 +139,11 @@ function HistoryCharts({ history, hours, date, scenario }: { history: Pair['hist
         ],
       };
     },
-    [history, hours, date, scenario, active],
+    [history, hours, date, scenario, active, group],
   );
   return (
     <>
-      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара {hours === 24 ? 'за календарные сутки' : 'в интервале 06:00–22:00'}.</p>
+      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара {group ? 'суммарно по позициям (позиция × час)' : hours === 24 ? 'за календарные сутки' : 'в интервале 06:00–22:00'}.</p>
       <Chart option={make} height={236} label="Продажи и часы дефицита по дням" />
       {active&&<p className="text-[13px] text-muted">Ромбы на {formatFull(date)} — прогноз, не факт: <span className="text-beet">без закупки ({number(scenario.baselineSales,2)} норм. ед. / {number(scenario.baselineHours,1)} ч)</span> · <span className="text-leaf">с закупкой ({number(scenario.adjustedSales,2)} норм. ед. / {number(scenario.adjustedHours,1)} ч)</span>.</p>}
     </>
@@ -255,13 +253,13 @@ export function PairDrawer({
             ]}
           />
           <h3 className={block}>Когда полка опустеет</h3>
-          <OnsetChart pair={data} scenario={scenario} />
+          <OnsetChart onset_dist={p.onset_dist} scenario={scenario} />
           <h3 className={block}>Почему такой риск</h3>
           <div className="mt-3">
             {p.factors.length ? <Factors pair={data} names={report.feature_names} /> : <p className="text-sm text-muted">В сохранённых артефактах нет вкладов признаков для этого горизонта.</p>}
           </div>
           <h3 className={block}>Спрос в течение дня</h3>
-          <DemandChart pair={data} scenario={scenario} />
+          <DemandChart profile={p.profile} scenario={scenario} />
           <h3 className={block}>Последние {data.history.length} дн.</h3>
           {data.history.length ? (
             <HistoryCharts history={data.history} hours={p.onset_dist.length} date={p.target_date} scenario={scenario} />

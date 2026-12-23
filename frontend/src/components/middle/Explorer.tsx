@@ -7,6 +7,8 @@ import { CsvButton } from '../../features/monitoring/ReportTools';
 import { categoryName, cityName, formatDay, number, percent, slotTime } from '../../lib/format';
 import { Button, Field, Message, Panel, Skeleton } from '../ui';
 import { RankList } from './RankList';
+import { GroupDrawer } from '../../features/risks/GroupDrawer';
+import { useQueryState } from '../../lib/useQueryState';
 
 const sorts = [
   ['lost_demand', 'Потери спроса'],
@@ -30,6 +32,9 @@ export function Explorer({
 }) {
   const report = useReportData();
   const stores = kind === 'stores';
+  const {getNumber,set} = useQueryState();
+  const groupParam = stores?'group_store':'group_product';
+  const groupId = getNumber(groupParam);
   const title = stores ? 'Магазины' : 'Товары';
   const label = stores ? 'Город' : 'Категория';
   const name = stores ? 'Магазин' : 'Товар';
@@ -164,7 +169,7 @@ export function Explorer({
               />
             ) : (
               <>
-                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} filter={filter} />
+                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} />
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
                   <span>
                     Показано {number(Math.min(rows.length, limit))} из {number(rows.length)}
@@ -176,6 +181,7 @@ export function Explorer({
           </Panel>
         )}
       </div>
+      {groupId !== undefined && <GroupDrawer key={kind+groupId} report={report} kind={kind} id={groupId} filter={filter} onClose={()=>set({[groupParam]:undefined})}/>}
     </>
   );
 }

@@ -387,6 +387,23 @@ def create_api() -> FastAPI:
         history_report = r if horizon is None else {**r, "asof": analytics_date(r, horizon)}
         return {"prediction": row, "history": history(history_report, store, product, days)}
 
+    @app.get("/groups/{kind}/{entity}")
+    def group_detail(r: Report, kind: Literal["stores", "products"], entity: int,
+                     city: int | None = None, category: int | None = None,
+                     days: Annotated[int, Query(ge=7, le=180)] = 42,
+                     horizon: Horizon = None, threshold: Threshold = None):
+        key = "store_id" if kind == "stores" else "product_id"
+        other = "product_id" if kind == "stores" else "store_id"
+        rows = [x for x in dated_predictions(r, horizon, threshold)
+                if x[key] == entity and (city is None or x["city_id"] == city)
+                and (category is None or x["first_category_id"] == category)]
+        if not rows:
+            raise HTTPException(404, "Для этой группы нет прогноза")
+        asof = r["asof"] if horizon is None else analytics_date(r, horizon)
+        return {"run_id": r["run_id"], "target_date": rows[0]["target_date"],
+                "rows": rows, "history": group_history(r, key, entity, other,
+                                                       sorted({x[other] for x in rows}), asof, days)}
+
     @app.get("/stores")
     def stores(r: Report, city: int | None = None, horizon: Horizon = None, threshold: Threshold = None):
         rows = dated_predictions(r, horizon, threshold)
@@ -419,3 +436,26 @@ def history(report: dict, store: int, product: int, days: int) -> list[dict]:
                 .select("dt", "sales", "oos_hours", "activity").collect().rows())
     return [{"date": str(d), "sales": round(float(s), 4), "oos_hours": int(o), "activity": int(a)}
             for d, s, o, a in reversed(rows)]
+
+
+def group_history(report: dict, key: str, entity: int, other: str,
+                  ids: list[int], asof: str, days: int) -> list[dict]:
+    """Observed history for exactly the selected forecast cohort."""
+    if report["warehouse"]:
+        with storage.clickhouse() as c:
+            rows = c.query(
+                f"SELECT dt, sum(sales), sum(oos_hours), sum(activity), count() FROM daily "
+                f"WHERE {key}={{entity:UInt32}} AND {other} IN {{ids:Array(UInt32)}} "
+                "AND dt<={d:Date} GROUP BY dt ORDER BY dt DESC LIMIT {n:UInt32}",
+                parameters={"entity": entity, "ids": ids, "d": asof, "n": days}).result_rows
+    else:
+        import polars as pl
+        rows = (pl.scan_parquet(cfg.PROCESSED / "daily" / "**" / "*.parquet")
+                .filter((pl.col(key) == entity) & pl.col(other).is_in(ids)
+                        & (pl.col("dt") <= date.fromisoformat(asof)))
+                .group_by("dt").agg(pl.col("sales").sum(), pl.col("oos_hours").sum(),
+                                    pl.col("activity").sum(), pl.len().alias("positions"))
+                .sort("dt", descending=True).head(days)
+                .select("dt", "sales", "oos_hours", "activity", "positions").collect().rows())
+    return [{"date": str(d), "sales": round(float(s), 4), "oos_hours": int(o),
+             "activity": int(a), "positions": int(n)} for d, s, o, a, n in reversed(rows)]

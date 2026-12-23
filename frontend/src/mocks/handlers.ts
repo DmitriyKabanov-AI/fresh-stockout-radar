@@ -149,6 +149,27 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
   if (path === '/products') {
     return group(all.filter((r) => params.category === undefined || r.first_category_id === params.category), 'product_id');
   }
+  if (path.startsWith('/groups/')) {
+    const [, , kind, id] = path.split('/');
+    const key = kind === 'stores' ? 'store_id' : 'product_id';
+    const rows = all.filter(r => r[key] === Number(id) &&
+      (params.city === undefined || r.city_id === params.city) &&
+      (params.category === undefined || r.first_category_id === params.category));
+    if (!rows.length) throw new ApiError(404, 'Для этой группы нет прогноза');
+    const history = await load.history();
+    const cutoff = params.horizon === undefined ? report.asof : rows[0].target_date;
+    const days = new Map<string, {date: string; sales: number; oos_hours: number; activity: number; positions: number}>();
+    for (const r of rows) {
+      for (const [date, sales, oos_hours, activity] of history[`${r.store_id}-${r.product_id}`] ?? []) {
+        if (date > cutoff) continue;
+        const day = days.get(date) ?? {date, sales: 0, oos_hours: 0, activity: 0, positions: 0};
+        day.sales += sales; day.oos_hours += oos_hours; day.activity += activity; day.positions++;
+        days.set(date, day);
+      }
+    }
+    return {run_id: report.run_id, target_date: rows[0].target_date, rows,
+      history: [...days.values()].sort((a,b) => a.date.localeCompare(b.date)).slice(-42)};
+  }
   if (path.startsWith('/pairs/')) {
     const [store, product] = path.split('/').slice(2).map(Number);
     const prediction = all.find((r) => r.store_id === store && r.product_id === product);
