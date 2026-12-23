@@ -16,6 +16,7 @@ interface ForecastSelection {
   setPurchasePercent: (value: number) => void;
   patch: (patch: Partial<ScenarioQuery>) => void;
   run: (query: ScenarioQuery) => void;
+  reset: () => void;
 }
 
 export const ForecastContext = createContext<ForecastSelection | null>(null);
@@ -47,7 +48,11 @@ export function useForecastState(report: Report | undefined): ForecastSelection 
     const next = { ...q, days: clampHorizon(q.days, dates.maxDays) };
     setSaved({ key, draft: next, query: next });
   };
-  return { ...dates, initial, draft, query, patch, run, purchasePercent: purchase?.key === key ? purchase.percent : 0,
+  const reset = () => {
+    setSaved(null);
+    setPurchase(null);
+  };
+  return { ...dates, initial, draft, query, patch, run, reset, purchasePercent: purchase?.key === key ? purchase.percent : 0,
     setPurchasePercent: value => setPurchase({key, percent: Number.isFinite(value) ? Math.max(0,value) : 0}), targetDate: scenarioDate(dates.forecastStart, draft.days) };
 }
 

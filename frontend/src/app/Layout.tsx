@@ -1,8 +1,8 @@
 import { ChartNoAxesCombined, Database, LayoutDashboard, Radar } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Suspense, useEffect } from 'react';
-import { NavLink, useLocation, useOutlet } from 'react-router-dom';
+import { Suspense, useEffect, useState } from 'react';
+import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
 import { useReport } from '../api/client';
 import { Button, Message, PageSkeleton } from '../components/ui';
 import { formatDay, formatFull } from '../lib/format';
@@ -78,6 +78,18 @@ export function Layout() {
   const client = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
+  const navigate = useNavigate();
+  const [resetVersion, setResetVersion] = useState(0);
+  const refresh = () => {
+    // Restore both shared forecast settings and page-local controls. Keep the
+    // current section and theme; filters and open cards are URL parameters.
+    forecast?.reset();
+    if (location.search) {
+      void navigate({ pathname: location.pathname, search: '', hash: location.hash }, { replace: true });
+    }
+    setResetVersion(v => v + 1);
+    void client.invalidateQueries();
+  };
   // Фигурные скобки нужны: в новых Chrome scrollTo возвращает Promise.
   useEffect(() => {
     if (!location.hash) void window.scrollTo(0, 0);
@@ -122,7 +134,7 @@ export function Layout() {
                 </span>
               </div>
             )}
-            <Button onClick={() => client.invalidateQueries()} aria-label="Обновить данные" icon>
+            <Button onClick={refresh} aria-label="Обновить данные" icon>
               <svg
                 viewBox="0 0 24 24"
                 className={isFetching ? 'animate-spin' : ''}
@@ -156,7 +168,7 @@ export function Layout() {
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.15 }}
                 >
-                  <ErrorBoundary>
+                  <ErrorBoundary key={resetVersion}>
                     <Suspense fallback={<PageSkeleton />}>{outlet}</Suspense>
                   </ErrorBoundary>
                 </motion.div>

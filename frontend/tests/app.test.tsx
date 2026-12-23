@@ -1039,3 +1039,54 @@ it('карточка магазина охватывает все товары �
   expect(scenario.scenario.adjustedHours).toBeCloseTo(base.scenario.baselineHours/2);
   expect(within(dialog).getAllByRole('button',{name:/Открыть позицию: Товар/})).toHaveLength(Math.min(20,data.rows.length));
 });
+
+it('глобальное обновление сбрасывает сценарий, закупки и локальные фильтры, сохраняя вкладку', async () => {
+  const user = userEvent.setup();
+  open('/forecast');
+  const nav = () => within(screen.getByRole('navigation',{name:'Разделы'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  await user.selectOptions(screen.getByLabelText('Город'),'0');
+  await user.selectOptions(screen.getByLabelText('Группировка'),'category');
+  fireEvent.change(screen.getByRole('slider',{name:'Порог предупреждения'}),{target:{value:'0.4'}});
+  await user.click(screen.getByRole('button',{name:'Месяц'}));
+  await screen.findByRole('heading',{name:'20 июня 2025'});
+  fireEvent.change(await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/}),{target:{value:'20'}});
+  await user.type(screen.getByLabelText('Поиск по магазину или товару'),'123');
+  await user.selectOptions(screen.getByLabelText('Сортировка закупок'),'risk');
+  requests.length=0;
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  expect(await screen.findByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  expect(screen.getByLabelText('Город')).toHaveValue('');
+  expect(screen.getByLabelText('Группировка')).toHaveValue('product');
+  const report=await handle('/report',{}) as import('../src/api/types').Report;
+  expect(Number((screen.getByRole('slider',{name:'Порог предупреждения'}) as HTMLInputElement).value)).toBeCloseTo(report.cost.threshold,3);
+  expect(await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/})).toHaveValue('0');
+  expect(screen.getByLabelText('Поиск по магазину или товару')).toHaveValue('');
+  expect(screen.getByLabelText('Сортировка закупок')).toHaveValue('suggested');
+  await waitFor(()=>expect(requests.some(r=>r.includes('/scenario?')&&r.includes('days=7')&&r.includes('group_by=product')&&!r.includes('city='))).toBe(true));
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  expect(within(avail).getByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  expect(screen.queryByText(/Доп\. закупка: \+/)).not.toBeInTheDocument();
+});
+
+it('глобальное обновление очищает URL-фильтры и локальные настройки аналитики', async () => {
+  const user=userEvent.setup();
+  open('/analytics?store=1&product=100&alerts=1&sort=probability#positions');
+  expect(await screen.findByLabelText('Магазин, ID')).toHaveValue('1');
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  expect(await screen.findByLabelText('Магазин, ID')).toHaveValue('');
+  expect(screen.getByLabelText('Товар, ID')).toHaveValue('');
+  expect(screen.getByRole('checkbox',{name:/Только предупреждения/})).not.toBeChecked();
+  await user.click(screen.getByRole('link',{name:'Состояние сети'}));
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  await user.click(within(avail).getByRole('switch',{name:'Учитывать поставку в 06:00'}));
+  fireEvent.change(within(avail).getByRole('slider',{name:'Дней до прогноза'}),{target:{value:'30'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 20 июня 2025'});
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  const next=await screen.findByRole('region',{name:'Наличие на полках'});
+  expect(await screen.findByRole('heading',{name:'Факт и прогноз на 28 мая 2025'})).toBeVisible();
+  expect(within(next).getByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  for(const sw of within(next).getAllByRole('switch')) expect(sw).toHaveAttribute('aria-checked','false');
+});
