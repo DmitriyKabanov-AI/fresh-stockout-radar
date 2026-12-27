@@ -38,7 +38,7 @@ export default function Models() {
           </span>
         }
       >
-        Тест с {formatFull(test.start)} по {formatFull(test.end)} · {number(test.rows)} прогнозов · порог{' '}
+        {report.holdout?.refit ? 'ML Test' : 'Тест'} с {formatFull(test.start)} по {formatFull(test.end)} · {number(test.rows)} прогнозов · порог{' '}
         {percent(report.cost.threshold, 1)}
       </PageTitle>
       <div className="space-y-5">
@@ -130,7 +130,13 @@ export default function Models() {
           <SegmentTable report={report} />
         </Panel>
         {report.holdout ? <Panel title="Расчёт горизонтов 1–30 дней" note="Единая ML-модель с признаком горизонта">
-          <p className="text-sm text-muted">Каждый день закрытого месяца прогнозируется напрямую по данным до даты отсечения и календарю целевой даты. Фактические продажи и остатки теста не подаются в модель; с ними сравниваются уже рассчитанные вероятности. Порог и рабочая модель зафиксированы до Test. Новые товары вне исходного снимка не входят в прогноз.</p>
+          <p className="text-sm text-muted">
+            {report.holdout.refit && <>Для ML Test снимок обновляется каждые 30 дней. После оценки {champion.name} заново обучена
+              на истории по {formatFull(report.holdout.refit.train.end)} и откалибрована по {formatFull(report.holdout.origin)}. </>}
+            Все 30 дней прогноза рассчитаны по одному снимку на {formatFull(report.holdout.origin)}.
+            Учитываются только пары «магазин и товар» из этого снимка.
+            Факт показывает часы отсутствия товара. Данных об остатках в штуках в наборе нет.
+          </p>
         </Panel> : <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
           <div className="grid gap-4 md:grid-cols-2 text-sm text-muted">
             <div><b className="text-ink">Первый день</b><p>p₁ — сохранённая калиброванная вероятность рабочей модели.</p></div>

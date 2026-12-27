@@ -157,7 +157,7 @@ def submit(asof: str | None = None, timeout: int = 6 * 3600, *, random_forest: b
     import requests
 
     base = os.getenv("ENGINE_URL", "http://engine:8001").rstrip("/")
-    print(f"ML: отправка задачи в engine; конец Test={asof or cfg.FORECAST_END}", flush=True)
+    print(f"ML: отправка задачи в engine; конец прогноза={asof or 'date_max'}", flush=True)
     response = requests.post(f"{base}/jobs", json={"asof": asof, "random_forest": random_forest}, timeout=30)
     if response.status_code == 409:
         raise RuntimeError("ML уже выполняется. Используйте python -m scripts.engine watch для подключения, не запускайте повторно.")
@@ -193,7 +193,9 @@ def verify() -> dict:
     from spark.pipeline import verify as run
     with storage.pipeline_lock():
         result = run()
-    log.info("Spark SQL и отчёт совпадают, расхождение %.1e", result["max_difference"])
+    log.info("Spark SQL и отчёт совпадают, расхождение ML Test %.1e", result["max_difference"])
+    if "forecast" in result:
+        log.info("Spark SQL: отдельный прогноз совпадает, расхождение %.1e", result["forecast"]["max_difference"])
     return result
 
 
@@ -212,8 +214,13 @@ def summary(report: dict) -> None:
     best = next(m for m in report["models"] if m["champion"])
     log.info("Расчёт %s: данные до %s, прогноз %s — %s", report["run_id"][:8], report["asof"],
              report["target_date"], report["holdout"]["last"])
-    log.info("Рабочая модель %s, ROC-AUC %.4f, цена ошибок %.0f на 1000", best["name"],
-             best["metrics"]["roc_auc"], best["metrics"]["cost_per_1000"])
+    auc = best["metrics"]["roc_auc"]
+    log.info("Рабочая модель %s, ML Test ROC-AUC %s, цена ошибок %.2f на 1000", best["name"],
+             f"{auc:.4f}" if auc is not None else "—", best["metrics"]["cost_per_1000"])
+    if "forecast_metrics" in best:
+        fm = best["forecast_metrics"]
+        log.info("Отдельный прогноз: %s фактов, цена ошибок %.2f на 1000",
+                 fm["n"], fm["cost_per_1000"])
 
 
 def spark_stage(stage: str) -> dict:
@@ -230,7 +237,7 @@ def cli_main() -> None:
     parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
                                             "verify", "all", "demo", "analytics", "recovery", "watch", "status", "repair-timing"])
     parser.add_argument("--job-id", help="ID ML-задачи для status/watch; по умолчанию последняя")
-    parser.add_argument("--asof", help="последняя дата теста ГГГГ-ММ-ДД; по умолчанию FORECAST_END для реальных данных")
+    parser.add_argument("--asof", help="последняя дата отдельного 30-дневного прогноза ГГГГ-ММ-ДД (по умолчанию date_max)")
     parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
                         help="включить XGBRF (10 обучаемых моделей вместо 9)")
     parser.add_argument("--dry-run", action="store_true", help="предварительный просмотр для repair-timing")

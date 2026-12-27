@@ -8,6 +8,9 @@ import { CsvButton } from './ReportTools';
 
 export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: ModelRow }) {
   const rows = holdout.daily_by_model[active.key] ?? [];
+  const monthly = active.forecast_metrics;
+  const version = !holdout.refit ? '' : active.kind === 'baseline' ? ' · базовое правило'
+    : active.key === holdout.refit.champion ? ' · рабочая модель после повторного обучения' : ' · исходная модель';
   const option = useCallback((c: ChartColors) => ({
     grid: {left: 10, right: 12, top: 38, bottom: 8, containLabel: true},
     legend: {top: 0, left: 0, textStyle: {color:c.muted}},
@@ -19,19 +22,26 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
       {type:'line',name:'Факт',data:rows.map(r=>r.actual),symbol:'circle',symbolSize:4,lineStyle:{width:2,color:c.series[3]},itemStyle:{color:c.series[3]}},
     ],
   }),[rows]);
-  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
+  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+version+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
     action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
       ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
       ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),
     ]}/>}>
     <Facts className="grid-cols-2 lg:grid-cols-4" items={[
       ['Дата отсечения',formatFull(holdout.origin)],
-      ['Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
+      [holdout.refit ? 'Прогноз' : 'Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
       ['Прогнозов',number(holdout.planned)],
       ['С известным фактом',number(holdout.evaluated),holdout.planned?percent(holdout.evaluated/holdout.planned,1):'—'],
     ]}/>
+    {monthly && <div className="pill-row num mt-3" aria-label="Итоги прогноза за месяц">
+      <span className="pill">Accuracy · {percent(monthly.accuracy, 1)}</span>
+      <span className="pill">Cost / 1000 · {number(monthly.cost_per_1000, 2)}</span>
+      <span className="pill mint">Верно · {number(monthly.tp + monthly.tn)}</span>
+      <span className="pill amber">Ложных тревог · {number(monthly.fp)}</span>
+      <span className="pill amber">Пропущено случаев дефицита · {number(monthly.fn)}</span>
+    </div>}
     <div className="mt-4"><Chart option={option} label="Закрытый месяц: прогноз и фактический дефицит" height={285}/></div>
-    <p className="text-xs text-muted my-3">Сравнение на одинаковых парах «магазин и товар». Неизвестный факт исключён из метрик, но не из прогноза. Рабочая модель выбрана до просмотра Test; звезда отмечает результат на Test, не заменяя рабочую модель.</p>
+    <p className="text-xs text-muted my-3">Сравнение по парам «магазин и товар» с известным фактом. Пропуски остаются в прогнозе и исключаются из метрик. Звезда отмечает лидера Test. Рабочая модель выбрана на этапе Selection.</p>
     <div className="max-h-[440px] overflow-auto"><table className="w-full min-w-[790px] text-sm num" aria-label="Результаты закрытого месяца по дням">
       <thead className="sticky top-0 bg-surface"><tr>{['Дата','День','С фактом / всего','Прогноз*','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'].map((h,i)=><th key={h} className={'th border-b border-line '+(i?'text-right':'text-left')}>{h}</th>)}</tr></thead>
       <tbody>{rows.map(r=><tr key={r.date} className="border-b border-line/60 hover:bg-sunken">
@@ -42,6 +52,7 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
         <td className="td text-right">{number(r.cost_per_1000,1)}</td>
       </tr>)}</tbody>
     </table></div>
-    <p className="mt-3 text-xs text-muted">* Сумма вероятностей только на позициях с известным фактом. Калибровка: {formatShort(holdout.calibration_parts.fit.start)}–{formatShort(holdout.calibration_parts.fit.end)}; выбор рабочей модели: {formatShort(holdout.calibration_parts.selection.start)}–{formatShort(holdout.calibration_parts.selection.end)}.</p>
+    <p className="mt-3 text-xs text-muted">* Сумма вероятностей только на позициях с известным фактом. Для сравнения моделей калибровка проходила {formatShort(holdout.calibration_parts.fit.start)}–{formatShort(holdout.calibration_parts.fit.end)}, выбор модели — {formatShort(holdout.calibration_parts.selection.start)}–{formatShort(holdout.calibration_parts.selection.end)}.
+      {holdout.refit && active.key === holdout.refit.champion && <> Для прогноза повторная калибровка проходила {formatShort(holdout.refit.calibration.start)}–{formatShort(holdout.refit.calibration.end)}.</>}</p>
   </Panel>;
 }

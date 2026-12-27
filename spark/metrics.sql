@@ -1,4 +1,4 @@
--- Независимый расчёт 35 Test-метрик из scored_test.parquet.
+-- Независимый расчёт 35 метрик для каждого периода (ML Test и Forecast).
 -- Параметры cost_fp, cost_fn, prior, threshold берутся из отчёта, а не из .env.
 -- Группировка одинаковых p обеспечивает точный учёт ties в ROC-AUC и AP.
 WITH confusion AS (

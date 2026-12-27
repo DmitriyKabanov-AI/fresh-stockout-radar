@@ -85,11 +85,23 @@ def write_full_csv(report: dict, path: Path) -> Path:
     return path
 
 
+def write_forecast_csv(report: dict, path: Path) -> Path:
+    """Отдельная выгрузка Forecast. Каталог run_id ещё не опубликован."""
+    h = report["holdout"]
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=["model_key", "model_name", "refit", "first", "last", *TEST_COLUMNS])
+        writer.writeheader()
+        for row in report["models"]:
+            writer.writerow({"model_key": row["key"], "model_name": row["name"], "refit": row["champion"],
+                             "first": h["first"], "last": h["last"], **full_split(row["forecast_metrics"])})
+    return path
+
+
 def clickhouse_rows(report: dict) -> list:
-    """Long-format observations: 35 Test + 35 Validation + 3 resources per model.
+    """Long-format observations: Test, Selection, resources and, for new runs, Forecast.
     The probability inference time and the model size do not belong to Test.
     """
-    from datetime import date
+    from datetime import date, timedelta
     prefix = [report["run_id"], report["dataset"], report["revision"], report["source"],
               date.fromisoformat(report["holdout"]["origin"]),
               date.fromisoformat(report["holdout"]["last"]), report["target_window"]]
@@ -102,13 +114,21 @@ def clickhouse_rows(report: dict) -> list:
             ("selection", full_split(model.get("validation") or {})),
             ("resource", {key: model.get(key) for key in RESOURCES}),
         )
+        if "forecast_metrics" in model:
+            groups += (("forecast", full_split(model["forecast_metrics"])),)
         for split, values in groups:
+            dates = meta.copy()
+            if "refit" in report["holdout"] and split != "forecast":
+                block = (report["holdout"]["calibration_parts"]["selection"]
+                         if split == "selection" else report["splits"]["test"])
+                dates[4] = date.fromisoformat(block["start"]) - timedelta(days=1)
+                dates[5] = date.fromisoformat(block["end"])
             for key, value in values.items():
                 if value is not None:
                     value = float(value)
                     if not math.isfinite(value):
                         raise ValueError(f"Nonfinite metric: {model['key']}/{split}/{key}")
-                rows.append([*meta, split, key, value, float(cost["threshold"]),
+                rows.append([*dates, split, key, value, float(cost["threshold"]),
                              float(cost["fp"]), float(cost["fn"])])
     return rows
 

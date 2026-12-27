@@ -1,4 +1,4 @@
-"""Spark SQL: независимый пересчёт всех 35 тестовых метрик."""
+"""Spark SQL: независимый пересчёт всех 35 метрик отдельно для ML Test и прогноза."""
 from __future__ import annotations
 
 import logging
@@ -37,7 +37,7 @@ def compare_rows(rows, report):
     for row in rows:
         key = row["model"]
         if row.pop("invalid", 0):
-            raise RuntimeError(f"{key}: недопустимые метки/вероятности или порог в scored_test")
+            raise RuntimeError(f"{key}: недопустимые метки/вероятности или порог в прогнозах")
         for metric in CHECKED:
             ours = row[metric]
             theirs = expected[key][metric]
@@ -62,34 +62,66 @@ def compare_rows(rows, report):
     return worst, sorted(checked - unavailable), sorted(unavailable)
 
 
+def _verify_split(spark, path, report, *, forecast=False):
+    from pyspark.sql import functions as F
+
+    name = "Forecast" if forecast else "ML Test"
+    holdout = report.get("holdout") or {}
+    frame = spark.read.parquet(str(path))
+    run_ids = [r[0] for r in frame.select("run_id").distinct().collect()]
+    if run_ids != [report["run_id"]]:
+        raise RuntimeError(f"{name}: прогнозы из расчёта {run_ids}, отчёт — {report['run_id']}. Повторите обучение.")
+    if holdout.get("refit"):
+        test = report["splits"]["test"]
+        start, end = (holdout["first"], holdout["last"]) if forecast else (test["start"], test["end"])
+        dt, target, horizon = F.to_date("dt"), F.to_date("target_date"), F.col("horizon")
+        valid = (target.between(start, end) & horizon.between(1, holdout["days"])
+                 & (F.datediff(target, dt) == horizon))
+        if forecast:
+            valid = valid & (dt == F.lit(holdout["origin"]).cast("date"))
+        else:
+            valid = valid & F.col("y").isNotNull() & (target <= F.lit(holdout["origin"]).cast("date"))
+        counts = frame.groupBy("model").agg(F.count("*").alias("total"), F.count("y").alias("known"),
+                                            F.sum(F.when(valid, 0).otherwise(1)).alias("invalid")).collect()
+        planned = holdout["planned"] if forecast else test["rows"]
+        marked = holdout["evaluated"] if forecast else test["rows"]
+        if any(c.invalid or c.total != planned or c.known != marked for c in counts):
+            raise RuntimeError(f"{name}: неверные даты, горизонты или количество строк в {path.name}")
+    if forecast:
+        frame = frame.where(F.col("y").isNotNull())
+        report = {**report, "prior": holdout["prior"],
+                  "models": [{"key": m["key"], "metrics": m["forecast_metrics"]} for m in report["models"]]}
+    frame.select("model", "y", "p", "threshold").createOrReplaceTempView("scored")
+    log.info("Spark verify: %s, %d метрик для %d моделей", name, len(CHECKED), len(report["models"]))
+    _, rendered = render_sql(report)
+    rows = [r.asDict() for r in spark.sql(rendered).collect()]
+    worst, checked, unavailable = compare_rows(rows, report)
+    log.info("Spark verify: %s, проверено %s, без эталона %s, расхождение %.1e",
+             name, len(checked), len(unavailable), worst)
+    return {"rows": rows, "max_difference": worst, "checked_metrics": checked,
+            "unavailable_report_metrics": unavailable}
+
+
 def run() -> dict:
     from .pipeline import build_session, describe, spark_progress
 
     report = read_json(cfg.ART / "report.json")
-    query, rendered = render_sql(report)
+    query, _ = render_sql(report)
     started = time.perf_counter()
     spark = build_session("Fresh Stockout Radar · сверка метрик")
     monitor = spark_progress(spark)
     monitor.start()
     try:
-        log.info("Spark verify: чтение scored_test и сверка run_id")
-        scored = spark.read.parquet(str(cfg.PROCESSED / "scored_test.parquet"))
-        run_ids = [r[0] for r in scored.select("run_id").distinct().collect()]
-        if run_ids != [report["run_id"]]:
-            raise RuntimeError(f"Прогнозы из расчёта {run_ids}, отчёт — {report['run_id']}. Повторите обучение.")
-        scored.createOrReplaceTempView("scored")
-        log.info("Spark verify: расчёт %d Test-метрик для %d моделей", len(CHECKED), len(report["models"]))
-        rows = [r.asDict() for r in spark.sql(rendered).collect()]
+        # Keep the existing top-level Test result for old clients.
+        result = _verify_split(spark, cfg.PROCESSED / "scored_test.parquet", report)
+        if (report.get("holdout") or {}).get("refit"):
+            monthly = cfg.ART / report["run_id"] / "month_forecasts.parquet"
+            result["forecast"] = _verify_split(spark, monthly, report, forecast=True)
         cluster = describe(spark)
     finally:
         monitor.stop()
         spark.stop()
-    worst, checked, unavailable = compare_rows(rows, report)
-    result = {"run_id": report["run_id"], "rows": rows, "max_difference": worst,
-              "tolerance": TOLERANCE, "relative_tolerance": REL_TOLERANCE,
-              "checked_metrics": checked, "unavailable_report_metrics": unavailable,
-              "sql": query.strip(), "cluster": cluster,
-              "seconds": round(time.perf_counter() - started, 1)}
+    result.update(run_id=report["run_id"], tolerance=TOLERANCE, relative_tolerance=REL_TOLERANCE,
+                  sql=query.strip(), cluster=cluster, seconds=round(time.perf_counter() - started, 1))
     atomic_json(cfg.ART / "spark_metrics.json", result)
-    log.info("Spark verify: %s проверяемых метрик, %s с отсутствующим эталоном", len(checked), len(unavailable))
     return result

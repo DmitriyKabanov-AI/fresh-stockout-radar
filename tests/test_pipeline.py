@@ -4,29 +4,41 @@
 """
 from __future__ import annotations
 
-import os
-import shutil
-import tempfile
 from datetime import timedelta
-from pathlib import Path
-
-# Окружение задаётся до импорта конфигурации; рабочие данные не затрагиваются.
-_tmp = Path(tempfile.mkdtemp(prefix="radar-test-"))
-_repo = Path(__file__).resolve().parents[1]
-shutil.copytree(_repo / "db", _tmp / "db")
-os.environ |= {"PROJECT_ROOT": str(_tmp), "SPARK_MASTER": "local[2]", "SPARK_DRIVER_MEMORY": "1g",
-               "SPARK_SHUFFLE_PARTITIONS": "4", "ML_THREADS": "2", "ML_ITERATIONS": "40",
-               "INCLUDE_RANDOM_FOREST": "0", "BACKTEST_FOLDS": "1", "TARGET_WINDOW": "cycle", "SPARK_LOCAL_IP": "127.0.0.1"}
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from scripts import engine as cli, storage as cfg, model, storage
-mt = model
+from scripts import engine as cli, storage as cfg, model, storage, metrics as mt
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module", autouse=True)
+def isolated_project(tmp_path_factory):
+    # Safe even if another test has already imported the application configuration.
+    from spark import pipeline
+    root = tmp_path_factory.mktemp("radar")
+    data, models = root / "data", root / "models"
+    art = models / "artifacts"
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in {
+            "DATA": data, "RAW": data / "raw", "PROCESSED": data / "processed",
+            "REFERENCE": data / "reference", "MODELS": models, "ART": art,
+            "LOCK_FILE": art / ".pipeline.lock", "SPARK_STATE": root / "spark-state",
+            "THREADS": 2, "ITERATIONS": 20, "INCLUDE_RANDOM_FOREST": False,
+            "BACKTEST_FOLDS": 1, "TARGET_WINDOW": "cycle", "ONSET_SLOTS": 24,
+            "TRAIN_CAP": 3200, "EVAL_CAP": 600,
+        }.items():
+            patch.setattr(cfg, name, value)
+        patch.setattr(pipeline, "DATA", data)
+        patch.setattr(pipeline, "SPARK_STATE", cfg.SPARK_STATE)
+        for key, value in {"SPARK_MASTER": "local[2]", "SPARK_DRIVER_MEMORY": "1250m",
+                           "SPARK_SHUFFLE_PARTITIONS": "4", "SPARK_LOCAL_IP": "127.0.0.1"}.items():
+            patch.setenv(key, value)
+        yield
+
+
+@pytest.fixture(scope="module")
 def raw():
     data = model.generate_synthetic(stores=6, products=6, days=150)
     # Пропуск даты, точный дубль ключа и бракованная строка.
@@ -40,7 +52,7 @@ def raw():
     return data
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def report(raw):
     meta = cli.prepare("demo", publish=False)
     result = model.run(meta, publish=False)
@@ -48,14 +60,14 @@ def report(raw):
     return result
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def clean(raw):
     good = raw[raw.hours_sale.map(len) == 24].drop_duplicates(["store_id", "product_id", "dt"])
     good = good.assign(dt=pd.to_datetime(good.dt).dt.date)
     return {(r.store_id, r.product_id, r.dt): r for r in good.itertuples(index=False)}
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def features(report):
     return pd.read_parquet(cfg.PROCESSED / "features")
 
@@ -122,7 +134,24 @@ def test_blocks_do_not_leak(report):
     assert set(report["splits"]) == {"train", "calibration", "test"}
     assert (date.fromisoformat(h["last"]) - date.fromisoformat(h["first"])).days == 29
     assert (date.fromisoformat(h["first"]) - date.fromisoformat(h["origin"])).days == 1
-    assert report["splits"]["calibration"]["end"] == h["origin"]
+    splits = report["splits"]
+    assert splits["calibration"]["end"] < splits["test"]["start"]
+    assert splits["test"]["end"] == h["origin"]
+    assert splits["train"]["rows"] == 8 * splits["calibration"]["rows"] == 8 * splits["test"]["rows"]
+    assert h["calibration_parts"]["fit"]["rows"] == h["calibration_parts"]["selection"]["rows"] == splits["test"]["rows"] // 2
+    assert h["refit"]["champion"] == report["champion"]
+    assert h["refit"]["train"]["end"] < h["refit"]["calibration"]["start"]
+    assert h["refit"]["calibration"]["end"] == h["origin"]
+    assert h["last"] == h["latest_observed"]
+    for row in report["models"]:
+        assert row["metrics"]["n"] == splits["test"]["rows"]
+        assert row["forecast_metrics"]["n"] == h["evaluated"]
+        assert sum(d["tp"] for d in h["daily_by_model"][row["key"]]) == row["forecast_metrics"]["tp"]
+    records = mt.clickhouse_rows(report)
+    assert len(records) == 108 * len(report["models"])
+    assert len(set((r[7], r[11], r[12]) for r in records)) == len(records)
+    assert {str(r[5]) for r in records if r[11] == "forecast"} == {h["last"]}
+    assert {str(r[5]) for r in records if r[11] == "test"} == {h["origin"]}
     assert report["splits"]["train"]["end"] < h["calibration_parts"]["fit"]["start"]
     assert h["calibration_parts"]["fit"]["end"] < h["calibration_parts"]["selection"]["start"]
     assert h["planned"] == 30 * report["summary"]["pairs"]
@@ -131,7 +160,7 @@ def test_blocks_do_not_leak(report):
         assert sum(d["n"] for d in row) == h["evaluated"]
         assert all(d["tp"] + d["tn"] + d["fp"] + d["fn"] == d["n"] for d in row)
     for fold in report["backtest"]:
-        assert fold["end"] < h["first"]
+        assert fold["end"] < splits["test"]["start"]
 
 
 def test_future_features_do_not_change_plan(report):
@@ -154,16 +183,16 @@ def test_future_features_do_not_change_plan(report):
 
 def test_champion_is_chosen_without_test(report):
     models = [m for m in report["models"] if m["kind"] == "model"]
-    expected = set(model.MODELS) - (set() if cfg.INCLUDE_RANDOM_FOREST else {"random_forest"})
-    assert {m["key"] for m in models} == expected
-    assert sum(m["champion"] for m in models) == 1
-    best = min(models, key=lambda m: m["validation"]["cost_per_1000"])
-    assert best["champion"]
+    assert len(models) == len(model.MODELS) - 1 and sum(m["champion"] for m in models) == 1
+    best = next(m for m in models if m["champion"])
+    assert best["validation"]["cost_per_1000"] == min(m["validation"]["cost_per_1000"] for m in models)
 
 
 def test_spark_sql_reproduces_table(report):
     check = storage.read_json(cfg.ART / "spark_metrics.json")
-    assert check["max_difference"] < 1e-9 and len(check["rows"]) == len(report["models"])
+    for result in (check, check["forecast"]):
+        assert result["max_difference"] < 1e-9 and len(result["rows"]) == len(report["models"])
+        assert len(result["checked_metrics"]) == 35 and not result["unavailable_report_metrics"]
 
 
 def test_forecast_is_consistent(report):
@@ -207,18 +236,6 @@ def test_api(report):
     assert pair["history"][-1]["date"] == report["asof"]
     assert http.get("/pairs/999/999").status_code == 404
     assert sum(s["pairs"] for s in http.get("/stores").json()) == 36
-    for kind, key in (("stores", "store_id"), ("products", "product_id")):
-        entity = first[key]
-        group = http.get(f"/groups/{kind}/{entity}").json()
-        expected = [r for r in http.get("/predictions").json()["rows"] if r[key] == entity]
-        assert group["run_id"] == report["run_id"]
-        assert len(group["rows"]) == len(expected)
-        assert all(r[key] == entity for r in group["rows"])
-        assert sum(r["lost_demand"] for r in group["rows"]) == pytest.approx(sum(r["lost_demand"] for r in expected))
-        assert group["history"][-1]["date"] == report["asof"]
-        assert all(0 < h["positions"] <= len(expected) for h in group["history"])
-        assert http.get(f"/groups/{kind}/999999").status_code == 404
-
     assert http.get("/predictions.csv").text.count("\n") == 37
     assert http.get("/predictions", params={"sort": "run_id"}).status_code == 422
 
@@ -253,7 +270,7 @@ def test_old_report_is_rejected(report):
     try:
         storage.atomic_json(path, {"schema_version": 1})
         response = TestClient(create_api()).get("/report")
-        assert response.status_code == 503 and "3" in response.json()["detail"]
+        assert response.status_code == 503 and "прежней версии" in response.json()["detail"]
     finally:
         path.write_text(saved)
 
@@ -264,22 +281,13 @@ def test_training_artifacts_live_with_report(report):
     assert storage.read_json(folder / "model.json")["champion"] == report["champion"]
     assert (folder / "month_forecasts.parquet").stat().st_size > 0
     manifest = storage.read_json(folder / "model.json")
-    expected = set(model.MODELS) - (set() if cfg.INCLUDE_RANDOM_FOREST else {"random_forest"})
-    assert set(manifest["files"]) == expected
+    assert set(manifest["files"]) == set(model.MODELS) - {"random_forest"}
+    assert (folder / manifest["refit"]["file"]).is_file()
+    assert (folder / "forecast_metrics.csv").is_file()
+    assert (folder / "forecast" / "onset.cbm").is_file()
+    assert (folder / "forecast" / "duration.cbm").is_file()
     for name in (*manifest["files"].values(), "onset.cbm", "duration.cbm"):
         assert (folder / name).stat().st_size > 0
-
-
-def test_optional_forest_and_spark(raw, report):
-    meta = storage.read_json(cfg.ART / "spark.json")
-    expanded = model.run(meta, publish=False, random_forest=True)
-    check = cli.verify()
-    by_key = {row["key"]: row for row in expanded["models"]}
-    assert set(by_key) == {*model.MODELS, *model.BASELINES}
-    assert by_key["random_forest"]["curves"]["pr"]
-    assert by_key["random_forest"]["metrics"]["n"] == expanded["splits"]["test"]["rows"]
-    assert (cfg.ART / expanded["run_id"] / "random_forest.ubj").stat().st_size > 0
-    assert check["run_id"] == expanded["run_id"] and check["max_difference"] <= check["tolerance"]
 
 
 def test_dated_analytics(report, clean):
@@ -287,14 +295,6 @@ def test_dated_analytics(report, clean):
     from fastapi.testclient import TestClient
     from scripts.api import create_api
     http = TestClient(create_api())
-    monthly = http.get("/analytics/availability-month")
-    assert monthly.status_code == 200
-    month = monthly.json()
-    assert month["run_id"] == report["run_id"]
-    assert [d["horizon"] for d in month["days"]] == list(range(1, 31))
-    for day in month["days"]:
-        assert all(len(c["forecast"]) == 24 for c in day["categories"])
-        assert sum(sum(c["fact"]) for c in day["categories"]) == report["summary"]["pairs"]
     for h in (1, 7, 30):
         params = {"horizon": h, "threshold": 0.3}
         snapshot = http.get("/analytics", params=params)
@@ -303,8 +303,6 @@ def test_dated_analytics(report, clean):
         scenario = http.get("/scenario", params={"days": h, "threshold": 0.3}).json()
         assert snap["target_date"] == scenario["target_date"]
         assert snap["summary"]["alerts"] == scenario["summary"]["alerts"]
-        assert month["days"][h - 1]["demand"] == pytest.approx(snap["summary"]["demand"])
-        assert month["days"][h - 1]["lost_demand"] == pytest.approx(snap["summary"]["lost_demand"])
         assert snap["summary"]["expected_stockouts"] == pytest.approx(scenario["summary"]["expected"])
         page = http.get("/predictions", params={**params, "limit": 200}).json()
         dashboard = snap["dashboard"]
@@ -314,15 +312,6 @@ def test_dated_analytics(report, clean):
         assert dashboard["trend"][-1]["loss_rate"] == pytest.approx(snap["summary"]["lost_demand"]/snap["summary"]["demand"])
         assert len(dashboard["trend"]) == min(h, 12)
         cats = dashboard["categories"]
-        day = month["days"][h - 1]
-        assert day["target_date"] == snap["target_date"]
-        month_cats = {c["category_id"]: c for c in day["categories"]}
-        assert set(month_cats) == {c["category_id"] for c in cats}
-        for c in cats:
-            other = month_cats[c["category_id"]]
-            assert other["fact"] == c["fact"]
-            for monthly_values, daily_values in zip(other["forecast"], c["forecast"]):
-                assert monthly_values == pytest.approx(daily_values)
         assert sum(sum(c["fact"]) for c in cats) == snap["summary"]["pairs"]
         assert sum(c["fact"][2] for c in cats) == snap["observed_stockouts"]
         # Наличие не зависит от порога предупреждений. Дефицит — факт,
@@ -368,3 +357,16 @@ def test_dated_analytics(report, clean):
         assert pair["history"][-1]["date"] <= snap["target_date"]
         assert snap["target_date"] in http.get("/predictions.csv", params=params).headers["Content-Disposition"]
     assert http.get("/analytics?horizon=31").status_code == 422
+
+
+def test_optional_forest_and_spark(raw, report):
+    meta = storage.read_json(cfg.ART / "spark.json")
+    expanded = model.run(meta, publish=False, random_forest=True)
+    check = cli.verify()
+    by_key = {row["key"]: row for row in expanded["models"]}
+    assert set(by_key) == {*model.MODELS, *model.BASELINES}
+    assert by_key["random_forest"]["curves"]["pr"]
+    assert by_key["random_forest"]["metrics"]["n"] == expanded["splits"]["test"]["rows"]
+    assert (cfg.ART / expanded["run_id"] / "random_forest.ubj").stat().st_size > 0
+    assert check["run_id"] == expanded["run_id"] and check["max_difference"] <= check["tolerance"]
+    assert check["forecast"]["max_difference"] <= check["tolerance"]

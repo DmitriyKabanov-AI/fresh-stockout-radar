@@ -5,31 +5,51 @@ import pytest
 from scripts import storage, model
 
 
-def test_calendar_plan(monkeypatch):
-    monkeypatch.setattr(storage, "TARGET_WINDOW", "open")
+@pytest.mark.parametrize("window", ["open", "cycle"])
+def test_calendar_plan(monkeypatch, window):
+    monkeypatch.setattr(storage, "TARGET_WINDOW", window)
     first, last = date(2023, 6, 5), date(2025, 7, 20)
     p = model.plan_blocks(first, last)
-    assert p["test"] == (date(2025, 6, 21), last)
-    train = (p["train"][1] - first).days + 1
-    cal = (p["selection"][1] - p["calibration"][0]).days + 1
-    assert abs(train - 8*cal) <= 5
-    monkeypatch.setattr(storage, "TARGET_WINDOW", "cycle")
-    assert model.plan_blocks(first, last)["test"][1] == last
+    assert p["train"] == (first, date(2025, 1, 22))
+    assert p["calibration"] == (date(2025, 1, 23), date(2025, 2, 28))
+    assert p["selection"] == (date(2025, 3, 1), date(2025, 4, 6))
+    assert p["test"] == (date(2025, 4, 7), date(2025, 6, 20))
+    assert p["forecast"] == (date(2025, 6, 21), last)
 
 
 def test_configured_month_24_hours(monkeypatch):
     monkeypatch.setattr(storage, "TARGET_WINDOW", "cycle")
     monkeypatch.setattr(storage, "FORECAST_END", "2025-06-20")
     meta = {"source": "real", "date_max": "2025-07-20"}
-    end = model.evaluation_date(meta)
-    assert end == date(2025, 6, 20)
-    blocks = model.plan_blocks(date(2023, 6, 5), end)
-    assert blocks["selection"][1] == date(2025, 5, 21)
-    assert blocks["test"] == (date(2025, 5, 22), date(2025, 6, 20))
+    assert model.evaluation_date(meta) == date(2025, 7, 20)
     assert storage.forecast_hours() == list(range(24))
     assert model.evaluation_date(meta, "2025-07-01") == date(2025, 7, 1)
     with pytest.raises(ValueError):
         model.evaluation_date(meta, "2025-07-21")
+
+
+def test_budget_and_short_history(monkeypatch):
+    monkeypatch.setattr(storage, "TRAIN_CAP", 400000)
+    monkeypatch.setattr(storage, "EVAL_CAP", 350000)
+    assert model._balanced_unit(5000000, 130000, 135000, 750000) == 25000
+    assert model._balanced_unit(600, 29, 100, 200) == 29
+    assert model._balanced_unit(600, 100, 100, 51) == 25
+    with pytest.raises(ValueError):
+        model._balanced_unit(15, 20, 20, 20)
+    with pytest.raises(ValueError):
+        model.plan_blocks(date(2025, 1, 1), date(2025, 2, 1))
+
+
+def test_test_windows_are_disjoint(monkeypatch):
+    start, end = date(2025, 4, 7), date(2025, 6, 20)
+    dates = [start + timedelta(days=i) for i in range(-1, 75)]
+    data = pl.DataFrame({"dt": dates, "store_id": [1]*76, "product_id": [2]*76}).lazy()
+    monkeypatch.setattr(model, "ANCHOR_COLUMNS", ["dt", "store_id", "product_id"])
+    grid, total = model._test_grid(data, start, end, 100)
+    assert total == 75 == grid["target_date"].n_unique()
+    assert grid["target_date"].min() == start and grid["target_date"].max() == end
+    assert sorted(grid.group_by("dt").len()["len"].to_list()) == [15, 30, 30]
+    assert all(t - d == timedelta(days=h) for t,d,h in grid.select("target_date","dt","horizon").iter_rows())
 
 
 def test_saved_month_and_unknown_fact(tmp_path, monkeypatch):

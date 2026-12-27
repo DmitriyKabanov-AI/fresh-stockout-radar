@@ -51,7 +51,9 @@ TARGET_WINDOW = os.getenv("TARGET_WINDOW", "cycle").strip().lower()
 if TARGET_WINDOW not in ("cycle", "open"):
     raise ValueError("TARGET_WINDOW должен быть cycle или open")
 ONSET_SLOTS = 24 if TARGET_WINDOW == "cycle" else len(OPEN_HOURS)
-FORECAST_END = os.getenv("FORECAST_END", "2025-06-20").strip()  # последняя прогнозируемая календарная дата
+# Конец прогноза берём из spark.json (date_max). Для исторического среза есть --asof.
+# Старый FORECAST_END остался в некоторых .env и Compose, его не используем.
+FORECAST_END = None
 
 def forecast_hours() -> list[int]:
     return CYCLE_HOURS if TARGET_WINDOW == "cycle" else OPEN_HOURS
@@ -463,7 +465,7 @@ def forecast(report: dict, rows: list[dict], days: int, threshold: float, group_
         raise ValueError("Горизонт от 1 до 30 дней")
     frame = pl.scan_parquet(month_path(report)).filter(
         (pl.col("model") == report["champion"]) & (pl.col("horizon") <= days))
-    # Фильтры API относятся к срезу пар, зафиксированному до теста.
+    # Фильтры API относятся к срезу пар, зафиксированному перед месячным прогнозом.
     ids = sorted({(int(r["store_id"]), int(r["product_id"])) for r in rows})
     scope = pl.DataFrame(ids, schema={"store_id": pl.Int32, "product_id": pl.Int32}, orient="row").lazy()
     frame = frame.with_columns(pl.col("store_id", "product_id").cast(pl.Int32)).join(
@@ -706,7 +708,7 @@ def materialize_recovery(report: dict) -> Path:
     if "month" in history.collect_schema():
         history = history.filter(pl.col("month").is_between(prev_start.year*100+prev_start.month, origin.year*100+origin.month))
     result = recovery_profile(report, history, cohort)
-    # Отдельная модель спроса: не меняет классификатор дефицита и не читает Test.
+    # Отдельная модель спроса: не меняет классификатор дефицита и не читает закрытый месяц.
     from .model import category_demand_profile
     demand_start = origin - timedelta(days=83)
     demand_history = pl.scan_parquet(PROCESSED / "features" / "**" / "*.parquet", hive_partitioning=True)

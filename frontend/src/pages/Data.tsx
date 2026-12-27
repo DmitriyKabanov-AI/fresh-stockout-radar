@@ -77,9 +77,11 @@ export default function Data() {
         />
         <Panel
           title="Выборки по времени"
-          note={report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
+          note={report.holdout?.refit
+            ? `ML Test с ${formatFull(report.splits.test.start)} по ${formatFull(report.splits.test.end)}. Модель выбрана до начала теста.`
+            : report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
         >
-          <p className="text-xs text-muted mb-3">Весь исходный набор (включая закрытый Test): {formatFull(s.date_min)} — {formatFull(s.date_max)}. Прогноз: {formatFull(dates.forecastStart)} — {formatFull(dates.forecastEnd)}.</p>
+          <p className="text-xs text-muted mb-3">Весь исходный набор с {formatFull(s.date_min)} по {formatFull(s.date_max)}. Прогноз с {formatFull(dates.forecastStart)} по {formatFull(dates.forecastEnd)}.</p>
           <SplitStrip report={report} />
           <SplitTimeline report={report} />
         </Panel>

@@ -47,6 +47,7 @@ class Splits:
     current: pd.DataFrame
     planned: pd.DataFrame
     grid: pl.DataFrame
+    test_grid: pl.DataFrame
     asof: date
     latest: date
     info: dict = field(default_factory=dict)
@@ -79,24 +80,25 @@ def complete_lag() -> int:
 
 
 def plan_blocks(first: date, latest: date) -> dict[str, tuple[date, date]]:
-    """30 полностью наблюдаемых циклов до выбранной границы — Test; Train:Cal = 8:1.
-
-    Границы Train/Calibration относятся к календарю доступности меток, а Test —
-    к датам прогнозируемых событий. Selection является внутренней частью Cal.
-    """
+    """Режем историю по датам целей. Последний месяц всегда вне оценки ML."""
     last = latest - timedelta(days=complete_lag())
     origin = last - timedelta(days=MONTH_DAYS)
-    available = (origin - first).days + 1
-    cal_days = round(available / 9)
-    if cal_days < 6 + 2 * complete_lag():
-        raise ValueError("Недостаточно истории перед закрытым месяцем для независимой калибровки и выбора модели")
-    cal_start = origin - timedelta(days=cal_days - 1)
-    fit_end = cal_start + timedelta(days=cal_days // 2 - 1)
+    n = (origin - first).days + 1
+    train_days = round(0.80 * n)
+    test_days = round(0.10 * n)
+    cal_days = n - train_days - test_days
+    if cal_days < 6 or test_days < 1:
+        raise ValueError("Недостаточно истории для Train, Platt, Selection, ML Test и 30 дней прогноза")
+    day = timedelta(days=1)
+    cal_start = first + timedelta(days=train_days)
+    selection_start = cal_start + timedelta(days=cal_days // 2)
+    test_start = origin - timedelta(days=test_days - 1)
     return {
-        "train": (first, cal_start - timedelta(days=1)),
-        "calibration": (cal_start, fit_end),
-        "selection": (fit_end + timedelta(days=1), origin),
-        "test": (origin + timedelta(days=1), last),
+        "train": (first, cal_start - day),
+        "calibration": (cal_start, selection_start - day),
+        "selection": (selection_start, test_start - day),
+        "test": (test_start, origin),
+        "forecast": (origin + day, last),
     }
 
 
@@ -143,7 +145,7 @@ def training_block(data: pl.LazyFrame, start: date, end: date, cap: int):
     # Один детерминированный горизонт на исторический ключ (25% H=1,
     # остальные H=1…30). Не раздуваем 7,9 млн строк в 238 млн.
     lag = complete_lag()
-    candidates = data.filter(pl.col("dt").is_between(start - timedelta(days=MONTH_DAYS),
+    candidates = data.filter(pl.col("dt").is_between(start - timedelta(days=1),
                                                       end - timedelta(days=lag + 1)))
     min_h = pl.max_horizontal(pl.lit(1), (pl.lit(start) - pl.col("dt")).dt.total_days())
     max_h = pl.min_horizontal(pl.lit(MONTH_DAYS), (pl.lit(end) - pl.col("dt")).dt.total_days() - lag)
@@ -175,7 +177,7 @@ def forecast_grid(data: pl.LazyFrame, origin: date, days: int = MONTH_DAYS) -> p
 def matched_labels(data: pl.LazyFrame, grid: pl.DataFrame, end: date) -> pd.DataFrame:
     # Факт присоединяется по точному ID и дате. Неизвестный факт — не нулевой.
     return grid.lazy().join(
-        labels(data, end), on=["store_id", "product_id", "target_date"], how="inner"
+        labels(data, end, grid["target_date"].min()), on=["store_id", "product_id", "target_date"], how="inner"
     ).sort("plan_index").collect().to_pandas()
 
 
@@ -185,15 +187,49 @@ def describe_split(frame, start, end, available):
 
 
 def evaluation_date(meta: dict, asof: str | None = None) -> date:
-    # --asof означает последний доступный календарный день для проверки.
-    # FORECAST_END задаёт последнюю календарную дату теста.
-    if asof is None and meta.get("source") == "real" and cfg.FORECAST_END:
-        latest = date.fromisoformat(cfg.FORECAST_END) + timedelta(days=complete_lag())
-    else:
-        latest = date.fromisoformat(asof or meta["date_max"])
+    # Явная дата задаёт конец Forecast. Без неё используем весь датасет.
+    latest = date.fromisoformat(asof or meta["date_max"])
     if latest > date.fromisoformat(meta["date_max"]):
-        raise ValueError("Конец теста выходит за последнюю известную дату")
+        raise ValueError("Конец прогноза выходит за последнюю известную дату")
     return latest
+
+
+def _test_grid(data: pl.LazyFrame, start: date, end: date, cap: int) -> tuple[pl.DataFrame, int]:
+    """Непересекающиеся окна до 30 дней, каждое из одного снимка.
+
+    До выбора champion читаем только ключи доступных фактов. У каждого ключа
+    (магазин, товар, целевая дата) ровно один горизонт и один снимок.
+    """
+    day = timedelta(days=1)
+    anchors = []
+    cut = start - day
+    while cut < end:
+        anchors.append(cut)
+        cut += timedelta(days=MONTH_DAYS)
+    origin_rows = data.filter(pl.col("dt").is_in(anchors)).select(ANCHOR_COLUMNS)
+    horizon = pl.DataFrame({"horizon": pl.Series(range(1, MONTH_DAYS+1), dtype=pl.Int32)})
+    forecast = calendar(origin_rows.join(horizon.lazy(), how="cross")).filter(pl.col("target_date") <= end)
+    keys = data.filter(pl.col("dt").is_between(start, end)).select(
+        "store_id", "product_id", pl.col("dt").alias("target_date"))
+    available = forecast.join(keys, on=["store_id", "product_id", "target_date"], how="semi")
+    total = available.select(pl.len()).collect().item()
+    if not total:
+        raise ValueError("В ML Test нет прогнозов с наблюдаемым фактом")
+    # Hash only IDs and dates. Never sample by target or by the model's output.
+    key = pl.struct("store_id", "product_id", "target_date").hash(cfg.SEED)
+    sample = (available.with_columns(key.alias("_order"))
+              .sort("_order", "store_id", "product_id", "target_date")
+              .head(cap).drop("_order").collect())
+    return sample, total
+
+
+def _balanced_unit(train_rows: int, calibration_rows: int, selection_rows: int, test_rows: int) -> int:
+    """Единица равна 5% объёма. Все лимиты являются верхними границами."""
+    unit = min(train_rows // 16, calibration_rows, selection_rows, test_rows // 2,
+               cfg.TRAIN_CAP // 16, cfg.EVAL_CAP // 2)
+    if unit < 1:
+        raise ValueError("Для 80/5/5/10 нужны минимум 16/1/1/2 строки и ненулевые лимиты")
+    return unit
 
 
 def load_splits(meta: dict, asof: str | None = None) -> Splits:
@@ -202,30 +238,49 @@ def load_splits(meta: dict, asof: str | None = None) -> Splits:
     if not {"observed_status", "observed_sales"}.issubset(data.collect_schema().names()):
         raise RuntimeError("Нужны признаки версии 3. Повторите prepare.")
     blocks = plan_blocks(date.fromisoformat(meta["date_min"]), latest)
-    out, info = {}, {}
-    for name in ("train", "calibration", "selection"):
+    origin = blocks["test"][1]
+    history = data.filter(pl.col("dt") <= origin)
+    cap = min(cfg.TRAIN_CAP // 16, cfg.EVAL_CAP // 2)
+    if cap < 1:
+        raise ValueError("Для 80/10/10 требуются TRAIN_CAP >= 16, EVAL_CAP >= 2")
+    out, totals, info = {}, {}, {}
+    log.info("ML Test: снимки до %s, прогноз последнего месяца не входит в выборки", origin)
+    test_grid, total_test = _test_grid(history, *blocks["test"], 2 * cap)
+    cap = min(cap, len(test_grid) // 2)
+    # Prepare the smaller blocks first, so that the Train allocation is bounded.
+    for name in ("calibration", "selection", "train"):
         start, end = blocks[name]
-        cap = cfg.TRAIN_CAP if name == "train" else max(1, cfg.EVAL_CAP // 2)
-        log.info("ML: подготовка %s (%s — %s), cap=%s", name, start, end, f"{cap:,}")
-        out[name], total = training_block(data, start, end, cap)
-        log.info("ML: %s готово: %s из %s строк", name, f"{len(out[name]):,}", f"{total:,}")
-        info[name] = describe_split(out[name], start, end, total)
-    # Отдельная внутренняя часть Cal нужна для выбора модели после Platt.
-    # Снаружи остаются ровно три этапа.
+        limit = (16 if name == "train" else 1) * cap
+        if limit < 1:
+            raise ValueError("Слишком мало доступных ключей ML Test для 80/10/10")
+        log.info("ML: подготовка %s (%s — %s), cap=%s", name, start, end, f"{limit:,}")
+        out[name], totals[name] = training_block(history, start, end, limit)
+        if name != "train":
+            cap = min(cap, len(out[name]))
+    unit = _balanced_unit(len(out["train"]), len(out["calibration"]), len(out["selection"]), len(test_grid))
+    for name in ("train", "calibration", "selection"):
+        n = unit * (16 if name == "train" else 1)
+        if len(out[name]) != n:
+            out[name] = out[name].sample(n=n, random_state=cfg.SEED).sort_values(
+                ["dt", "store_id", "product_id"]).reset_index(drop=True)
+        info[name] = describe_split(out[name], *blocks[name], totals[name])
+        log.info("ML: %s — %s из %s строк", name, n, totals[name])
     fit, sel = info["calibration"], info.pop("selection")
-    combined = pd.concat([out["calibration"], out["selection"]], ignore_index=True)
-    info["calibration"] = describe_split(combined, blocks["calibration"][0], blocks["selection"][1],
-                                         fit["rows_available"] + sel["rows_available"])
-    start, end = blocks["test"]
-    origin = start - timedelta(days=1)
-    log.info("ML: прогнозная сетка от %s на %s дней", origin, MONTH_DAYS)
-    grid = forecast_grid(data, origin)
+    info["calibration"] = {
+        "start": fit["start"], "end": sel["end"], "rows": unit * 2,
+        "rows_available": fit["rows_available"] + sel["rows_available"],
+        "prevalence": (fit["prevalence"] + sel["prevalence"]) / 2,
+    }
+    test_grid = test_grid.head(2 * unit).sort("target_date", "store_id", "product_id").with_row_index("plan_index")
+    info["test"] = {"start": str(blocks["test"][0]), "end": str(origin),
+                    "rows": len(test_grid), "rows_available": total_test}
+    log.info("ML 80/10/10: %s / %s / %s. Forecast отдельно: %s — %s",
+             16*unit, 2*unit, 2*unit, *blocks["forecast"])
+    grid = forecast_grid(history, origin)
     planned = grid.to_pandas()
-    log.info("ML: прогнозная сетка — %s строк", f"{len(planned):,}")
     current = planned[planned.horizon == 1].copy().reset_index(drop=True)
-    return Splits(**out, current=current, planned=planned, grid=grid, asof=origin, latest=latest, info=info,
-                  calibration_parts={"fit": fit, "selection": sel})
-
+    return Splits(**out, current=current, planned=planned, grid=grid, test_grid=test_grid,
+                  asof=origin, latest=latest, info=info, calibration_parts={"fit": fit, "selection": sel})
 
 
 # ── Модели ──────────────────────────────────────────────────────────────────
@@ -566,6 +621,9 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
 
     folder = cfg.ART / report["run_id"]
     meta = cfg.read_json(folder / "model.json")
+    weights = folder / "forecast" if "refit" in meta else folder
+    if "refit" in meta:
+        meta = {**meta, "vocabulary": meta["refit"]["vocabulary"]}
     if (meta["features"] != FEATURES or meta["target_window"] != cfg.TARGET_WINDOW
             or meta.get("feature_window_version") != cfg.FEATURE_WINDOW_VERSION):
         raise ValueError("Конфигурация признаков или TARGET_WINDOW не совпадает с сохранённой моделью")
@@ -575,15 +633,15 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
         encoder = Encoder.__new__(Encoder)
         encoder.vocab = {k: np.asarray(v) for k, v in meta["vocabulary"].items()}
     if classifier is None:
-        classifier = restore_explainer(folder, report["champion"])
+        classifier = restore_explainer(weights, report["champion"])
     if onset is None:
         onset = OnsetModel()
         onset.m = CatBoostClassifier(thread_count=cfg.THREADS)
-        onset.m.load_model(str(folder / "onset.cbm"))
+        onset.m.load_model(str(weights / "onset.cbm"))
         onset.classes = np.asarray(onset.m.classes_, int).ravel()
     if duration is None:
         duration = CatBoostRegressor(thread_count=cfg.THREADS)
-        duration.load_model(str(folder / "duration.cbm"))
+        duration.load_model(str(weights / "duration.cbm"))
     grid = forecast_grid(_scan(), origin, days)
     probabilities = (pl.scan_parquet(folder / "month_forecasts.parquet")
                      .filter(pl.col("model") == report["champion"])
@@ -674,7 +732,7 @@ class Timer:
 
 
 def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
-    """Дополнительные фиксированные исторические окна целиком до закрытого месяца."""
+    """Дополнительные исторические окна целиком до начала ML Test."""
     orig = date.fromisoformat(meta["date_min"])
     lag = complete_lag()
     days = min(MONTH_DAYS, (first_test - orig).days // 7)
@@ -704,6 +762,112 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
     return rows
 
 
+def _predict_batches(classifier, calibration, x, name):
+    out = np.empty(len(x), dtype=float)
+    last_log = time.perf_counter()
+    for start in range(0, len(x), cfg.PREDICT_BATCH):
+        end = min(start + cfg.PREDICT_BATCH, len(x))
+        out[start:end] = calibration(classifier.raw(x.iloc[start:end]))
+        now = time.perf_counter()
+        if now - last_log >= 30 or end == len(x):
+            log.info("ML %s inference: %s/%s (%.1f%%)", name, f"{end:,}", f"{len(x):,}", 100*end/len(x))
+            last_log = now
+    return out
+
+
+def _fit_auxiliary(train, x_train, folder):
+    positive = np.flatnonzero(train.target_any.to_numpy() == 1)
+    ix = positive[::max(1, (len(positive) + 249_999) // 250_000)]
+    if not len(ix):
+        raise ValueError("Нет дефицитов для моделей часа начала и длительности")
+    x = x_train.iloc[ix]
+    onset = OnsetModel().fit(x, train.target_onset.to_numpy()[ix].astype(int))
+    duration = fit_duration(x, train.target_hours.to_numpy(float)[ix])
+    onset.m.save_model(str(folder / "onset.cbm"))
+    duration.save_model(str(folder / "duration.cbm"))
+    return onset, duration, ix
+
+
+def _refit_champion(s, champion, folder):
+    """Фиксированный победитель Selection. Новые веса и отдельный Platt до origin."""
+    history = _scan().filter(pl.col("dt") <= s.asof)
+    first = date.fromisoformat(s.info["train"]["start"])
+    # Hold the last 5% of the pre-forecast calendar out of the expanded fit.
+    days = max(3, round(((s.asof - first).days + 1) * 0.05))
+    end = s.asof - timedelta(days=days)
+    cal_start = end + timedelta(days=1)
+    log.info("Forecast: повторное обучение %s до %s, Platt %s — %s", champion, end, cal_start, s.asof)
+    train, count = training_block(history, first, end, cfg.TRAIN_CAP)
+    cal, cal_count = training_block(history, cal_start, s.asof, max(1, cfg.EVAL_CAP // 2))
+    if min(train.target_any.nunique(), cal.target_any.nunique()) < 2:
+        raise ValueError("Для финального обучения и Platt необходимы наблюдения обоих классов")
+    encoder = Encoder(train)
+    xt = encoder(train)
+    model = MODELS[champion]().fit(xt, train.target_any.to_numpy(int))
+    calibrator = Platt().fit(model.raw(encoder(cal)), cal.target_any.to_numpy(int))
+    weights = folder / "forecast"
+    weights.mkdir()
+    model.save(weights)
+    onset, duration, _ = _fit_auxiliary(train, xt, weights)
+    refit = {"champion": champion, "train": describe_split(train, first, end, count),
+             "calibration": describe_split(cal, cal_start, s.asof, cal_count),
+             "file": "forecast/" + FILES[champion], "platt": calibrator.params(),
+             "vocabulary": {k: v.tolist() for k, v in encoder.vocab.items()}}
+    return encoder, model, calibrator, onset, duration, refit
+
+
+def _evaluate_forecast(s, meta, run_id, folder, table, planned_p, threshold, refit):
+    """Все вероятности зафиксированы. Только здесь открываем факт последнего месяца."""
+    first = s.asof + timedelta(days=1)
+    last = s.asof + timedelta(days=MONTH_DAYS)
+    facts = labels(_scan(), last, first).select("store_id", "product_id", "target_date",
+                                                pl.col("target_any").alias("y"))
+    grid = (s.grid.lazy().select("plan_index", "store_id", "product_id", "city_id", "first_category_id",
+                                 "dt", "target_date", "horizon")
+            .join(facts, on=["store_id", "product_id", "target_date"], how="left")
+            .sort("plan_index").collect())
+    if grid.height != len(s.planned):
+        raise ValueError("Присоединение факта изменило размер прогноза")
+    known = grid.filter(pl.col("y").is_not_null())
+    if not known.height:
+        raise ValueError("За отдельный месяц нет фактов для проверки прогнозов")
+    matched = known["plan_index"].to_numpy()
+    y = known["y"].to_numpy()
+    prior = refit["train"]["prevalence"]
+    daily_by_model = {}
+    ranges = [(np.flatnonzero(s.planned.horizon.to_numpy() == h),
+               np.flatnonzero(known["horizon"].to_numpy() == h)) for h in range(1, MONTH_DAYS+1)]
+    for row in table:
+        key = row["key"]
+        values = planned_p[key]
+        predictions = values[matched]
+        row["forecast_metrics"] = mt.classification(y, predictions, threshold, prior, cfg.COST_FP, cfg.COST_FN)
+        daily = []
+        for h, (all_ix, ix) in enumerate(ranges, 1):
+            probs, actual = predictions[ix], y[ix]
+            c = mt.confusion(actual, probs, threshold) if len(ix) else dict.fromkeys(("tn","fp","fn","tp"), 0)
+            daily.append({"date": str(s.asof + timedelta(days=h)), "horizon": h,
+                          "forecasts": len(all_ix), "n": len(ix),
+                          "expected": float(values[all_ix].sum()),
+                          "matched_expected": float(probs.sum()) if len(ix) else None,
+                          "actual": int(actual.sum()) if len(ix) else None,
+                          "alerts": int((values[all_ix] >= threshold).sum()),
+                          "accuracy": (c["tp"] + c["tn"]) / len(ix) if len(ix) else None,
+                          "cost_per_1000": (c["fp"] * cfg.COST_FP + c["fn"] * cfg.COST_FN) * 1000 / len(ix) if len(ix) else None,
+                          **c})
+        daily_by_model[key] = daily
+    write_parquet_tables(folder / "month_forecasts.parquet", (
+        grid.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(key).alias("model"),
+                          pl.lit(threshold).alias("threshold"), pl.Series("p", values)).to_arrow()
+        for key, values in planned_p.items()))
+    return {"origin": str(s.asof), "first": str(first), "last": str(last), "days": MONTH_DAYS,
+            "latest_observed": meta["date_max"], "evaluation_through": str(last),
+            "method": "direct_multi_horizon", "planned": len(s.planned), "evaluated": known.height,
+            "pairs_at_origin": len(s.current), "calibration_parts": s.calibration_parts,
+            "daily_by_model": daily_by_model, "prior": prior,
+            "refit": {key: refit[key] for key in ("champion", "train", "calibration")}}
+
+
 def run(meta: dict, asof: str | None = None, publish: bool = True,
         random_forest: bool | None = None) -> dict:
     if random_forest is None:
@@ -711,8 +875,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer = Timer()
     log.info("ML: подготовка выборок, cap Train=%s, Eval=%s, threads=%s, iterations=%s", f"{cfg.TRAIN_CAP:,}", f"{cfg.EVAL_CAP:,}", cfg.THREADS, cfg.ITERATIONS)
     s = load_splits(meta, asof)
-    timer.add("Хронологические выборки", "Train:Calibration = 8:1 до границы; Test = 30 дней",
-              "processed/features", "Train, Calibration (fit + selection), закрытый месяц",
+    timer.add("Хронологические выборки", "80/10/10 по строкам + 30 дней отдельно",
+              "processed/features", "Train, Calibration (fit + selection), ML Test",
               sum(v["rows"] for v in s.info.values()))
     y = {k: getattr(s, k).target_any.to_numpy(int)
          for k in ("train", "calibration", "selection")}
@@ -721,6 +885,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     log.info("ML: кодирование признаков Train, Calibration, Selection и сетки")
     encode = Encoder(s.train)
     x = {k: encode(getattr(s, k)) for k in (*y, "current", "planned")}
+    test_x = s.test_grid.to_pandas()
+    x["test"] = encode(test_x)
     prior = float(y["train"].mean())
     threshold = mt.cost_threshold(cfg.COST_FP, cfg.COST_FN)
 
@@ -755,46 +921,35 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                   f"{len(FEATURES)} признаков", FILES[key], len(y["train"]))
         if validation["cost_per_1000"] < best_cost:
             best_model, best_key, best_cost = item, key, validation["cost_per_1000"]
-        log.info("ML [%d/%d] %s: inference %s строк, Selection Cost=%.4f", index, len(candidates),
-                 cls.name, f"{len(x['planned']):,}", validation["cost_per_1000"])
-        started = last_log = time.perf_counter()
-        planned_p[key] = np.empty(len(x["planned"]), dtype=float)
-        for start in range(0, len(x["planned"]), cfg.PREDICT_BATCH):
-            end = min(start + cfg.PREDICT_BATCH, len(x["planned"]))
-            planned_p[key][start:end] = calibrator(item.raw(x["planned"].iloc[start:end]))
-            now = time.perf_counter()
-            if now - last_log >= 30 or end == len(x["planned"]):
-                log.info("ML %s inference: %s/%s (%.1f%%)", cls.name, f"{end:,}", f"{len(x['planned']):,}",
-                         100*end/len(x["planned"]))
-                last_log = now
+        log.info("ML [%d/%d] %s: Selection Cost=%.4f", index, len(candidates), cls.name, validation["cost_per_1000"])
+        test_p[key] = _predict_batches(item, calibrator, x["test"], cls.name + " Test")
+        # Keep the model selector functional for every candidate on the monthly chart.
+        started = time.perf_counter()
+        planned_p[key] = _predict_batches(item, calibrator, x["planned"], cls.name + " Forecast")
         row["inference_ms_per_1000"] = (time.perf_counter() - started) * 1_000_000 / len(x["planned"])
-        timer.add(f"Инференс, {cls.name}", "predict + Platt; без чтения Test", "прогнозная сетка",
-                  "вероятности", len(x["planned"]))
+        timer.add(f"Инференс, {cls.name}", "predict + Platt до присоединения факта", "Test и отдельный прогноз",
+                  "вероятности", len(x["test"]) + len(x["planned"]))
         del item
         gc.collect()
     for key, (name, fn) in BASELINES.items():
         table.append({"key": key, "name": name, "kind": "baseline",
                       "validation": score(y["selection"], fn(s.selection)),
                       "train_seconds": None, "size_bytes": None, "inference_ms_per_1000": None})
+        test_p[key] = fn(test_x)
         planned_p[key] = fn(s.planned)
     champion = best_key
     model, platt = best_model, calibrators[champion]
     log.info("ML: champion=%s (выбран на Selection); присоединение независимого Test", champion)
     # Отложенный факт читается только после формирования полного набора
-    # прогнозов ВСЕХ моделей и фиксации champion. Никакого переобучения.
-    test_start = s.asof + timedelta(days=1)
-    test_end = s.asof + timedelta(days=MONTH_DAYS)
-    s.test = matched_labels(_scan(), s.grid, s.latest)
-    if s.test.empty:
-        raise ValueError("В закрытом месяце нет сравнимых прогнозов и факта")
-    s.info["test"] = describe_split(s.test, test_start, test_end, len(s.planned))
+    # прогнозов всех моделей и фиксации champion. На ML Test веса остаются исходными.
+    s.test = matched_labels(_scan(), s.test_grid, s.asof)
+    if not np.array_equal(s.test.plan_index.to_numpy(), np.arange(len(test_x))):
+        raise ValueError("Изменились ключи ML Test. Повторите расчёт после проверки признаков.")
     y["test"] = s.test.target_any.to_numpy(int)
-    matched = s.test.plan_index.to_numpy(int)
-    x["test"] = x["planned"].iloc[matched].reset_index(drop=True)
+    s.info["test"]["prevalence"] = float(y["test"].mean())
     for r in table:
         key = r["key"]
         log.info("ML Test: метрики %s", r["name"])
-        test_p[key] = planned_p[key][matched]
         r["metrics"] = score(y["test"], test_p[key])
         r["curves"] = mt.curves(y["test"], test_p[key]) if r["kind"] == "model" and len(np.unique(y["test"])) == 2 else None
     reference = next(r for r in table if r["key"] == "never")["metrics"]["cost_per_1000"]
@@ -804,59 +959,19 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     table.sort(key=lambda r: r["metrics"]["cost_per_1000"])
     p = test_p[champion]
 
-    log.info("ML: запись scored_test.parquet и месячной сетки прогнозов")
+    log.info("ML: запись независимого scored_test.parquet")
     scored = pl.DataFrame({"store_id": s.test.store_id, "product_id": s.test.product_id,
                            "dt": s.test.dt, "target_date": s.test.target_date,
                            "horizon": s.test.horizon, "y": y["test"]})
-    write_parquet_tables(cfg.PROCESSED / "scored_test.parquet", (
+    pending_test = cfg.PROCESSED / f"scored_test_{run_id}.parquet"
+    write_parquet_tables(pending_test, (
         scored.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(k).alias("model"),
                             pl.Series("p", v.astype(float, copy=False)), pl.lit(threshold).alias("threshold")).to_arrow()
         for k, v in test_p.items()))
-    # Храним вероятности даже для неизвестного факта. Отсутствие наблюдения = null.
-    actuals = pl.DataFrame({"plan_index": pl.Series(matched, dtype=pl.UInt32), "y": y["test"]})
-    grid = s.grid.select("plan_index", "store_id", "product_id", "city_id", "first_category_id",
-                         "dt", "target_date", "horizon").join(actuals, on="plan_index", how="left")
-    # join сохраняется по индексу, вероятность всегда соответствует своей строке.
-    grid = grid.sort("plan_index")
-    month_path = folder / "month_forecasts.parquet"
-    write_parquet_tables(month_path, (
-        grid.with_columns(pl.lit(key).alias("model"), pl.Series("p", values)).to_arrow()
-        for key, values in planned_p.items()))
-    days_by_model = {}
-    ix_all = s.planned.groupby("horizon").indices
-    ix_matched = s.test.groupby("horizon").indices
-    for key, values in planned_p.items():
-        daily = []
-        for h in range(1, MONTH_DAYS+1):
-            all_ix = ix_all[h]
-            ix = ix_matched.get(h, np.array([], dtype=int))
-            probs, actual = test_p[key][ix], y["test"][ix]
-            c = mt.confusion(actual, probs, threshold) if len(ix) else dict.fromkeys(("tn","fp","fn","tp"), 0)
-            daily.append({"date": str(s.asof + timedelta(days=h)), "horizon": h,
-                          "forecasts": len(all_ix), "n": len(ix),
-                          "expected": float(values[all_ix].sum()),
-                          "matched_expected": float(probs.sum()) if len(ix) else None,
-                          "actual": int(actual.sum()) if len(ix) else None,
-                          "alerts": int((values[all_ix] >= threshold).sum()),
-                          "accuracy": (c["tp"] + c["tn"]) / len(ix) if len(ix) else None,
-                          "cost_per_1000": (c["fp"] * cfg.COST_FP + c["fn"] * cfg.COST_FN) * 1000 / len(ix) if len(ix) else None,
-                          **c})
-        days_by_model[key] = daily
-    holdout = {"origin": str(s.asof), "first": str(test_start), "last": str(test_end),
-               "latest_observed": str(meta["date_max"]), "evaluation_through": str(s.latest), "days": MONTH_DAYS,
-               "method": "direct_multi_horizon", "planned": len(s.planned),
-               "evaluated": len(s.test), "pairs_at_origin": len(s.current),
-               "calibration_parts": s.calibration_parts, "daily_by_model": days_by_model}
-    timer.add("Оценка на закрытом месяце", "(FP · c_fp + FN · c_fn) · 1000 / n",
-              "30 горизонтов от одной даты + скрытый факт", "scored_test.parquet; month_forecasts.parquet",
-              len(p) * len(test_p))
-
-    log.info("ML: обучение дополнительных моделей начала и длительности дефицита")
-    # Час начала и длительность — только по случаям дефицита.
-    pos = y["train"] == 1
-    cap = np.flatnonzero(pos)[:: max(1, pos.sum() // 250_000)]
-    onset = OnsetModel().fit(x["train"].iloc[cap], s.train.target_onset.to_numpy()[cap].astype(int))
-    onset.m.save_model(str(folder / "onset.cbm"))
+    timer.add("Оценка ML Test", "Снимки до 30 дней, модель зафиксирована на Selection",
+              "Test", "scored_test.parquet", len(p) * len(test_p))
+    log.info("ML: оценка моделей начала и длительности дефицита на ML Test")
+    onset, duration, cap = _fit_auxiliary(s.train, x["train"], folder)
     dist_test = onset.distribution(x["test"])
     hit = y["test"] == 1
     actual = s.test.target_onset.to_numpy()[hit].astype(int)
@@ -869,14 +984,10 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                 "within_1h": float((error <= 1).mean()) if len(error) else None,
                 "n": int(hit.sum())}
 
-    timer.add("Час начала дефицита", "медиана P(час | дефицит), 24 класса",
-              "строки с дефицитом", "onset.cbm", len(cap))
-    duration = fit_duration(x["train"].iloc[cap], s.train.target_hours.to_numpy(float)[cap])
-    duration.save_model(str(folder / "duration.cbm"))
     n_open = len(cfg.forecast_hours())
     hours_test = p * np.clip(duration.predict(x["test"]), 0, n_open)
-    timer.add("Длительность дефицита", "p · E[часы | дефицит]", "строки с дефицитом",
-              "duration.cbm", len(cap))
+    timer.add("Начало и длительность дефицита", "p · E[часы | дефицит]", "строки с дефицитом",
+              "onset.cbm и duration.cbm", len(cap))
 
     # Оценка профиля спроса там, где товар был на полке и спрос виден.
     profile = np.stack(s.test.profile.to_numpy()).astype(float)
@@ -888,15 +999,11 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer.add("Скользящая проверка", "обучение до окна, оценка на следующих днях",
               "processed/features", f"{len(folds)} окна", sum(f["n"] for f in folds))
 
-    trend = [{"date": row["date"], "n": row["n"],
-              "actual": row["actual"] / row["n"] if row["n"] else None,
-              "predicted": row["matched_expected"] / row["n"] if row["n"] else None,
-              "cost_per_1000": row["cost_per_1000"]} for row in days_by_model[champion]]
     sample = s.train.sample(min(len(s.train), 50_000), random_state=cfg.SEED)
     monitored = ["sales_today", "oos_today", "available_rate7", "sales_mean7", "oos_rate28"]
     # Сдвиг признаков измеряется на действительно доступном исходном снимке,
     # а не на факте внутри закрытого месяца.
-    drift = [{"date": str(s.asof), **{f: mt.psi(sample[f], s.current[f]) for f in monitored}}]
+    drift = [{"date": s.info["test"]["end"], **{f: mt.psi(sample[f], s.test[f]) for f in monitored}}]
     segments = []
     for city, ix in s.test.groupby("city_id").indices.items():
         r = score(y["test"][ix], p[ix])
@@ -907,6 +1014,32 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     importance = np.abs(model.contributions(x["test"].iloc[few])).mean(0)
     timer.add("Дрейф, города, важность признаков", "PSI; mean |вклад в логит|",
               "тест и обучение", "artifacts/report.json", len(few))
+
+    # Freeze all evaluation results before the second fit. Do not mix the two vocabularies.
+    test_onset = {"model": onset_score(guess), "baseline": {**onset_score(np.full(len(actual), typical)),
+                                                           "label": cfg.cycle_label(typical)}}
+    test_duration = {"model": mt.regression(s.test.target_hours, hours_test),
+                     "baseline": mt.regression(s.test.target_hours, s.test.oos_mean7)}
+    test_demand = mt.regression(observed[available], profile[available])
+    test_sweep = mt.sweep(y["test"], p)
+    vocab = {k: v.tolist() for k, v in encode.vocab.items()}
+    del model, best_model, onset, duration, encode, x, test_x, y, test_p, sample, dist_test, observed, available, profile
+    # The large historical DataFrames are no longer used during operational inference.
+    s.train = s.calibration = s.selection = pd.DataFrame()
+    s.test = None
+    gc.collect()
+    encode, model, platt, onset, duration, refit = _refit_champion(s, champion, folder)
+    x = {"current": encode(s.current)}
+    planned_p[champion] = _predict_batches(model, platt, encode(s.planned), champion + " refit")
+    timer.add("Повторное обучение рабочей модели", "Новый Train и Platt без фактов закрытого месяца",
+              "История до отсечения", "forecast/", refit["train"]["rows"])
+    holdout = _evaluate_forecast(s, meta, run_id, folder, table, planned_p, threshold, refit)
+    timer.add("Сверка прогноза за месяц", "Горизонты 1–30 по одному снимку",
+              "Forecast и наблюдаемый факт", "month_forecasts.parquet", holdout["evaluated"] * len(table))
+    trend = [{"date": row["date"], "n": row["n"],
+              "actual": row["actual"] / row["n"] if row["n"] else None,
+              "predicted": row["matched_expected"] / row["n"] if row["n"] else None,
+              "cost_per_1000": row["cost_per_1000"]} for row in holdout["daily_by_model"][champion]]
 
     log.info("ML: объяснения и прогноз следующего цикла")
     # Прогноз следующего цикла для всех пар.
@@ -948,7 +1081,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "dataset": meta["dataset"],
         "revision": meta["revision"], "splits": s.info, "holdout": {"origin": str(s.asof), "days": MONTH_DAYS, "method": "direct_multi_horizon"}, "feature_names": FEATURE_NAMES,
         "calibration": {k: v.params() for k, v in calibrators.items()},
-        "vocabulary": {k: v.tolist() for k, v in encode.vocab.items()}})
+        "vocabulary": vocab, "refit": refit})
 
     curve = (cp[:, None] * np.cumsum(dist, 1)).sum(0)
     report = {
@@ -967,18 +1100,12 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "day_curve": [{"slot": i, "label": cfg.cycle_label(i), "pairs": float(v)}
                       for i, v in enumerate(curve)],
         "splits": s.info, "holdout": holdout, "prior": prior, "champion": champion, "models": table,
-        "threshold_sweep": mt.sweep(y["test"], p),
-        "onset": {"model": onset_score(guess),
-                  "baseline": {**onset_score(np.full(len(actual), typical)),
-                               "label": cfg.cycle_label(typical)}},
-        "duration": {"model": mt.regression(s.test.target_hours, hours_test),
-                     "baseline": mt.regression(s.test.target_hours, s.test.oos_mean7)},
-        "demand": mt.regression(observed[available], profile[available]),
+        "threshold_sweep": test_sweep, "onset": test_onset, "duration": test_duration, "demand": test_demand,
         "backtest": folds, "trend": trend, "drift": drift, "segments": segments,
         "importance": sorted(({"feature": f, "value": float(v)}
                               for f, v in zip(FEATURES, importance)),
                              key=lambda r: -r["value"])[:15],
-        "training": {"random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
+        "training": {"split_policy": "chronological_80_10_10", "random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
                      "train_cap": cfg.TRAIN_CAP, "eval_cap": cfg.EVAL_CAP,
                      "features": len(FEATURES), "predict_batch": cfg.PREDICT_BATCH},
         "cities": sorted(map(int, cur.city_id.unique())),
@@ -997,14 +1124,16 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
               len(s.planned))
     log.info("ML: сохранение полного CSV и публикация метрик")
     write_full_csv(report, folder / "model_metrics_full.csv")
+    mt.write_forecast_csv(report, folder / "forecast_metrics.csv")
     timer.add("Экспорт метрик в CSV", "сериализация 39 показателей",
-              "Test, Selection, ресурсы моделей", "model_metrics_full.csv", len(table), kind="storage")
+              "Test, Selection, ресурсы моделей и Forecast", "model_metrics_full.csv и forecast_metrics.csv", len(table), kind="storage")
     if publish:
         count = publish_model_metrics(report)
         timer.add("Запись метрик в ClickHouse", "INSERT INTO ml_model_metrics",
-                  "Test, Selection, ресурсы моделей", f"{cfg.DATABASE}.ml_model_metrics",
+                  "Test, Selection, Forecast, ресурсы моделей", f"{cfg.DATABASE}.ml_model_metrics",
                   count, kind="storage")
     report["stages"] = [*meta["stages"], *timer.rows]
+    os.replace(pending_test, cfg.PROCESSED / "scored_test.parquet")
     atomic_json(cfg.ART / "report.json", report)
     return report
 

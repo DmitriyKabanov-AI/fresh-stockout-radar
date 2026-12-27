@@ -125,6 +125,7 @@ function Check({ check, report }: { check: Eda['check']; report: Report }) {
       Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
       {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
       {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
+      {check.forecast && <> · Отдельный прогноз за месяц · проверено {check.forecast.checked_metrics.length} из {TEST_COLUMNS.length} метрик · макс. Δ {check.forecast.max_difference.toExponential(1).replace('.', ',')}</>}
     </div>
     <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
       style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>

@@ -41,6 +41,7 @@ export interface ModelRow {
   champion: boolean;
   cost_delta: number | null;
   metrics: ModelMetrics;
+  forecast_metrics?: ModelMetrics;
   validation: ModelMetrics;
   curves: {
     roc: [number, number][];
@@ -81,6 +82,7 @@ export interface HoldoutDay {
 export interface Holdout {
   origin: string; first: string; last: string; latest_observed: string; evaluation_through?: string;
   days: number; method: string; planned: number; evaluated: number; pairs_at_origin: number;
+  refit?: { champion: string; train: Split; calibration: Split };
   calibration_parts: { fit: Split; selection: Split };
   daily_by_model: Record<string, HoldoutDay[]>;
 }
@@ -167,6 +169,7 @@ export interface Eda {
     max_difference: number; tolerance: number; sql: string; seconds: number;
     relative_tolerance?: number;
     checked_metrics?: string[];
+    forecast?: { checked_metrics: string[]; max_difference: number };
     unavailable_report_metrics?: string[];
   } | null;
 }
