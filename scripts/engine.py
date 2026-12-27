@@ -41,11 +41,13 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
     from spark.pipeline import prepare as run
 
     with storage.pipeline_lock():
+        log.info("Spark ETL: начало подготовки, mode=%s", mode)
         meta = run(mode)
         if publish:
             for table, rows in (("hourly", meta["hourly_rows"]),
                                 ("daily", meta["quality"]["rows_valid"])):
                 started = time.perf_counter()
+                log.info("ClickHouse: начало публикации %s (%s строк)", table, f"{rows:,}")
                 storage.publish_facts(table, rows)
                 meta["stages"].append({
                     "stage": f"Загрузка {table} в ClickHouse", "kind": "storage",
@@ -72,29 +74,125 @@ def train(asof: str | None = None, publish: bool = True, random_forest: bool | N
         return run(meta, asof=asof, publish=publish, random_forest=random_forest)
 
 
-def submit(asof: str | None = None, timeout: int = 6 * 3600, *, random_forest: bool | None = None) -> str:
-    """Отправляет обучение в engine: там память под модели, в notebook её нет."""
+def _latest_job_id() -> str | None:
+    files = sorted(JOBS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return files[0].stem if files else None
+
+
+def _job_id(job: str | None) -> str:
+    job = job or _latest_job_id()
+    if not job or not re.fullmatch(r"[0-9a-f]{32}", job):
+        raise RuntimeError("Нет задачи ML или неверный job_id. Сначала выполните submit.")
+    return job
+
+
+def _read_new_log(job: str, offset: int) -> int:
+    """Shared models volume: stream log written by ML worker, including legacy worker.
+    Read only complete lines; an unterminated last line is retried next poll.
+    """
+    path = JOBS / f"{job}.log"
+    if not path.is_file():
+        return offset
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        chunk = stream.read(1024 * 1024)
+        boundary = chunk.rfind(b"\n") + 1
+        if boundary:
+            print(chunk[:boundary].decode("utf-8", errors="replace"), end="", flush=True)
+            return offset + boundary
+        return offset
+
+
+def watch_ml(job: str | None = None, timeout: int = 6 * 3600) -> str:
+    """Attach to an existing job without starting another training."""
     import requests
 
-    base = os.getenv("ENGINE_URL", "http://engine:8001")
+    job = _job_id(job)
+    base = os.getenv("ENGINE_URL", "http://engine:8001").rstrip("/")
+    print(f"ML job: {job} | наблюдение (Ctrl+C отключает только наблюдатель)", flush=True)
+    started = time.monotonic()
+    deadline = started + timeout
+    last_heartbeat, offset, failures = started - 30, 0, 0
+    interval = max(10, int(os.getenv("RADAR_PROGRESS_SECONDS", "30")))
+    while time.monotonic() < deadline:
+        offset = _read_new_log(job, offset)
+        try:
+            response = requests.get(f"{base}/jobs/{job}", timeout=15)
+            response.raise_for_status()
+            state = response.json()
+            failures = 0
+        except requests.RequestException as exc:
+            failures += 1
+            if failures >= 12:
+                raise RuntimeError(f"Связь с worker потеряна. job={job}; проверьте engine, затем watch --job-id {job}") from exc
+            print(f"ML: worker временно недоступен ({exc.__class__.__name__}); повтор через 5 с.", flush=True)
+            time.sleep(5)
+            continue
+        if state["state"] in {"success", "failed"}:
+            # The worker process has already closed the file; drain remaining bytes.
+            while True:
+                new_offset = _read_new_log(job, offset)
+                if new_offset == offset:
+                    break
+                offset = new_offset
+            if state["state"] == "failed":
+                details = state.get("diagnostics", {})
+                raise RuntimeError(f"ML job {job} failed: {details}\n" + "\n".join(state.get("log_tail", [])))
+            print(f"ML job {job}: SUCCESS", flush=True)
+            return job
+        now = time.monotonic()
+        if now - last_heartbeat >= interval:
+            age = int(now - started)
+            progress = state.get("diagnostics") or {}
+            memory = progress.get("memory.current") or progress.get("memory.usage_in_bytes")
+            mem = f" | engine RAM {int(memory)/2**30:.1f} GiB" if memory and str(memory).isdigit() else ""
+            print(f"ML heartbeat: {state['state']} | наблюдение {age//60}м {age%60}с{mem}", flush=True)
+            last_heartbeat = now
+        time.sleep(3)
+    raise TimeoutError(f"Истёк срок наблюдения. ML job {job} может работать; подключитесь командой watch --job-id {job}")
+
+
+def submit(asof: str | None = None, timeout: int = 6 * 3600, *, random_forest: bool | None = None) -> str:
+    """Отправляет ML в engine и показывает ход обучения в реальном времени."""
+    import requests
+
+    base = os.getenv("ENGINE_URL", "http://engine:8001").rstrip("/")
+    print(f"ML: отправка задачи в engine; конец Test={asof or cfg.FORECAST_END}", flush=True)
     response = requests.post(f"{base}/jobs", json={"asof": asof, "random_forest": random_forest}, timeout=30)
+    if response.status_code == 409:
+        raise RuntimeError("ML уже выполняется. Используйте python -m scripts.engine watch для подключения, не запускайте повторно.")
     response.raise_for_status()
     job = response.json()["job_id"]
-    log.info("Задача обучения %s", job)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        state = requests.get(f"{base}/jobs/{job}", timeout=30).json()
-        if state["state"] == "success":
-            return job
-        if state["state"] == "failed":
-            raise RuntimeError("Обучение не завершилось:\n" + "\n".join(state["log_tail"]))
-        time.sleep(5)
-    raise TimeoutError(f"Обучение {job} не завершилось за {timeout // 3600} ч")
+    return watch_ml(job, timeout)
+
+
+def print_status(job: str | None = None) -> None:
+    """Read shared job state and Spark service state; never launches calculations."""
+    selected = job or _latest_job_id()
+    if selected:
+        selected = _job_id(selected)
+        state_file = JOBS / f"{selected}.json"
+        if state_file.is_file():
+            state = read_json(state_file)
+            print(f"ML {selected}: {json.dumps(state, ensure_ascii=False)}", flush=True)
+            path = state_file.with_suffix(".log")
+            if path.exists():
+                print("\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]), flush=True)
+        else:
+            print(f"ML {selected}: файл состояния отсутствует", flush=True)
+    else:
+        print("ML: нет зарегистрированных задач", flush=True)
+    if os.getenv("SPARK_JOB_URL"):
+        try:
+            print(f"Spark: {active_job() or 'idle'}", flush=True)
+        except Exception as exc:
+            print(f"Spark: недоступен ({exc})", flush=True)
 
 
 def verify() -> dict:
     from spark.pipeline import verify as run
-    result = run()
+    with storage.pipeline_lock():
+        result = run()
     log.info("Spark SQL и отчёт совпадают, расхождение %.1e", result["max_difference"])
     return result
 
@@ -130,7 +228,8 @@ def cli_main() -> None:
     logging.getLogger("py4j").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="scripts.engine", description=__doc__)
     parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
-                                            "verify", "all", "demo", "analytics", "recovery"])
+                                            "verify", "all", "demo", "analytics", "recovery", "watch", "status"])
+    parser.add_argument("--job-id", help="ID ML-задачи для status/watch; по умолчанию последняя")
     parser.add_argument("--asof", help="последняя дата теста ГГГГ-ММ-ДД; по умолчанию FORECAST_END для реальных данных")
     parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
                         help="включить XGBRF (10 обучаемых моделей вместо 9)")
@@ -160,6 +259,10 @@ def cli_main() -> None:
             log.info("Исторический профиль восстановления готов: %s", path)
     elif args.command == "submit":
         submit(args.asof, random_forest=args.random_forest)
+    elif args.command == "watch":
+        watch_ml(args.job_id)
+    elif args.command == "status":
+        print_status(args.job_id)
     elif args.command == "demo":
         summary(demo(args.random_forest))
     else:
@@ -190,7 +293,7 @@ def create_worker() -> FastAPI:
     # Процесс не переживает перезапуск контейнера: такие задачи уже не завершатся.
     for path in JOBS.glob("*.json"):
         if read_json(path).get("state") == "running":
-            atomic_json(path, {"state": "failed", "returncode": None})
+            atomic_json(path, {**read_json(path), "state": "failed", "returncode": None, "reason": "engine restarted"})
 
     @app.get("/health")
     def health():
@@ -203,20 +306,37 @@ def create_worker() -> FastAPI:
             if active and active.poll() is None:
                 raise HTTPException(409, "Расчёт уже выполняется")
             job_id = uuid.uuid4().hex
-            command = [sys.executable, "-m", "scripts.engine", "train"]
+            command = [sys.executable, "-u", "-m", "scripts.engine", "train"]
             if job.random_forest is not None:
                 command.append("--random-forest" if job.random_forest else "--no-random-forest")
             if job.asof:
                 command += ["--asof", job.asof.isoformat()]
             path = JOBS / f"{job_id}.json"
-            atomic_json(path, {"state": "running"})
-            with (JOBS / f"{job_id}.log").open("w") as handle:
-                process = active = subprocess.Popen(
-                    command, cwd=cfg.ROOT, stdout=handle, stderr=subprocess.STDOUT)
+            before = read_cgroup()
+            initial = {"state": "running", "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                       "asof": job.asof.isoformat() if job.asof else None, "random_forest": job.random_forest}
+            atomic_json(path, initial)
+            try:
+                with (JOBS / f"{job_id}.log").open("w", encoding="utf-8") as handle:
+                    process = active = subprocess.Popen(
+                        command, cwd=cfg.ROOT, stdout=handle, stderr=subprocess.STDOUT,
+                        env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                initial["pid"] = process.pid
+                atomic_json(path, initial)
+            except Exception:
+                atomic_json(path, {**initial, "state": "failed", "reason": "cannot start child"})
+                raise
+            log.info("ML job %s started (PID %s)", job_id, process.pid)
 
             def finish():
                 code = process.wait()
-                atomic_json(path, {"state": "failed" if code else "success", "returncode": code})
+                after = read_cgroup()
+                diagnostics = {"before": before, "after": after,
+                               "oom_kill_increased": after.get("oom_kill", 0) > before.get("oom_kill", 0)}
+                atomic_json(path, {**initial, "state": "failed" if code else "success", "returncode": code,
+                                   "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                   "diagnostics": diagnostics})
+                log.info("ML job %s finished (%s)", job_id, code)
 
             threading.Thread(target=finish, daemon=True).start()
             return {"job_id": job_id}
@@ -224,11 +344,14 @@ def create_worker() -> FastAPI:
     @app.get("/jobs/{job_id}")
     def status(job_id: str):
         path = JOBS / f"{job_id}.json"
-        if not (len(job_id) == 32 and job_id.isalnum()) or not path.is_file():
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id) or not path.is_file():
             raise HTTPException(404, "Задача не найдена")
         result = read_json(path)
+        if result["state"] == "running":
+            result["diagnostics"] = read_cgroup()
         if result["state"] == "failed":
-            text = path.with_suffix(".log").read_text(encoding="utf-8", errors="replace")
+            logfile = path.with_suffix(".log")
+            text = logfile.read_text(encoding="utf-8", errors="replace") if logfile.exists() else ""
             result["log_tail"] = text.splitlines()[-40:]
         return result
 
@@ -267,6 +390,8 @@ def run_spark_job(stage):
     job_id = ticket['id']
     print(f"Spark engine: {stage} | job {job_id[:8]} | {'started' if ticket['created'] else 'attached'}", flush=True)
     cursor = failures = 0
+    started = last_heartbeat = time.monotonic()
+    interval = max(10, int(os.getenv("RADAR_PROGRESS_SECONDS", "30")))
     while True:
         try:
             state = _request('GET', f'/jobs/{job_id}', params={'after': cursor})
@@ -282,6 +407,10 @@ def run_spark_job(stage):
             if number > cursor:
                 print(line, flush=True)
                 cursor = number
+        now = time.monotonic()
+        if now - last_heartbeat >= interval:
+            print(f"Spark heartbeat: {stage} | {state['status']} | {int(now-started)} с", flush=True)
+            last_heartbeat = now
         if state['status'] == 'succeeded':
             return state['result']
         if state['status'] == 'failed':
@@ -326,7 +455,22 @@ def job_environment():
         raise ValueError(f'Expected local Spark master, received {master!r}')
     if not re.fullmatch(r'[1-9]\d*[kKmMgGtT]', memory):
         raise ValueError('Invalid Spark driver memory')
+    requested = memory
+    info = read_cgroup()
+    limit = info.get("memory.max") or info.get("memory.limit_in_bytes")
+    if limit is not None and str(limit).isdigit() and 0 < int(limit) < 2**50:
+        limit = int(limit)
+        units = {"k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+        requested_bytes = int(memory[:-1]) * units[memory[-1].lower()]
+        safe = min(int(limit * .75), limit - 1024**3)
+        safe_mib = safe // 1024**2
+        if safe_mib < 512:
+            raise ValueError("Лимит engine слишком мал для Spark; увеличьте ENGINE_MEM_LIMIT")
+        if requested_bytes > safe_mib * 1024**2:
+            memory = f"{safe_mib}m"
+            print(f"Spark heap: запрошено {requested}, ограничено до {memory} (cgroup {limit/2**30:.1f} GiB, резерв вне JVM)", flush=True)
     env.update({
+        'RADAR_ETL_REQUESTED_DRIVER_MEMORY': requested,
         'SPARK_MASTER': master,
         'SPARK_MASTER_URL': master,
         'SPARK_DRIVER_MEMORY': memory,
@@ -376,6 +520,7 @@ class Jobs:
         with self.lock:
             job['seq'] += 1
             job['lines'].append((job['seq'], line.rstrip()[-4000:]))
+        print(f"Spark[{job['stage']}:{job['id'][:8]}] {line.rstrip()[-4000:]}", flush=True)
 
     def _run(self, job):
         before = read_cgroup()

@@ -347,13 +347,18 @@ def publish_facts(table: str, expected: int) -> int:
         columns = [r[0] for r in c.query(f"DESCRIBE TABLE {table}").result_rows]
         c.command(f"TRUNCATE TABLE {table}_stage")
         total, pending, size = 0, [], 0
+        last_log = time.monotonic()
 
         def flush():
-            nonlocal total, pending, size
+            nonlocal total, pending, size, last_log
             if pending:
                 tab = pa.Table.from_batches(pending).combine_chunks()
                 c.insert_arrow(f"{table}_stage", tab)
                 total, pending, size = total + len(tab), [], 0
+                now = time.monotonic()
+                if now-last_log >= 30 or total == expected:
+                    log.info("ClickHouse %s: %s/%s (%.1f%%)", table, f"{total:,}", f"{expected:,}", 100*total/max(1, expected))
+                    last_log = now
 
         # По одному разделу: в каждой вставке не больше одного месяца, иначе
         # ClickHouse получает слишком много мелких кусков.

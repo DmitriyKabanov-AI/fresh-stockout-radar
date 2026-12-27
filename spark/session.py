@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import os
+import logging
+import threading
 
-from scripts.config import DATA, SPARK_STATE
+from scripts.storage import DATA, SPARK_STATE
+
+log = logging.getLogger("radar.spark")
 
 
 def build_session(app_name: str):
@@ -45,7 +49,9 @@ def build_session(app_name: str):
     builder = SparkSession.builder.appName(app_name).master(master)
     for key, value in conf.items():
         builder = builder.config(key, value)
+    log.info("Spark: запуск JVM (%s; heap %s)", master, driver_memory)
     spark = builder.getOrCreate()
+    log.info("Spark: JVM готова, app=%s, UI=%s", spark.sparkContext.applicationId, spark.sparkContext.uiWebUrl)
     spark.sparkContext.setLogLevel("WARN")
     return spark
 
@@ -61,3 +67,33 @@ def describe(spark) -> dict:
         "executor_memory": conf.get("spark.executor.memory"),
         "executor_cores": conf.get("spark.executor.cores"),
     }
+
+
+class spark_progress:
+    """Heartbeat via status tracker; task counts describe active stages, not global %."""
+    def __init__(self, spark):
+        self.spark = spark
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(timeout=3)
+
+    def _run(self):
+        interval = max(10, int(os.getenv("RADAR_PROGRESS_SECONDS", "30")))
+        while not self.done.wait(interval):
+            try:
+                tracker = self.spark.sparkContext.statusTracker()
+                jobs = tracker.getActiveJobsIds()
+                stages = []
+                for sid in tracker.getActiveStageIds():
+                    info = tracker.getStageInfo(sid)
+                    if info is not None:
+                        stages.append(f"stage {sid}: {info.numCompletedTasks}/{info.numTasks} tasks; active={info.numActiveTasks}, failed={info.numFailedTasks}")
+                log.info("Spark heartbeat: jobs=%s | %s", jobs, " | ".join(stages) or "нет активных задач в этот момент")
+            except Exception as exc:
+                log.warning("Spark heartbeat: status tracker недоступен: %s", exc)

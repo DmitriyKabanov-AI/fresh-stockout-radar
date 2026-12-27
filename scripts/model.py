@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import gc
 import os
 import time
 import uuid
@@ -206,7 +207,9 @@ def load_splits(meta: dict, asof: str | None = None) -> Splits:
     for name in ("train", "calibration", "selection"):
         start, end = blocks[name]
         cap = cfg.TRAIN_CAP if name == "train" else max(1, cfg.EVAL_CAP // 2)
+        log.info("ML: подготовка %s (%s — %s), cap=%s", name, start, end, f"{cap:,}")
         out[name], total = training_block(data, start, end, cap)
+        log.info("ML: %s готово: %s из %s строк", name, f"{len(out[name]):,}", f"{total:,}")
         info[name] = describe_split(out[name], start, end, total)
     # Отдельная внутренняя часть Cal нужна для выбора модели после Platt.
     # Снаружи остаются ровно три этапа.
@@ -216,8 +219,10 @@ def load_splits(meta: dict, asof: str | None = None) -> Splits:
                                          fit["rows_available"] + sel["rows_available"])
     start, end = blocks["test"]
     origin = start - timedelta(days=1)
+    log.info("ML: прогнозная сетка от %s на %s дней", origin, MONTH_DAYS)
     grid = forecast_grid(data, origin)
     planned = grid.to_pandas()
+    log.info("ML: прогнозная сетка — %s строк", f"{len(planned):,}")
     current = planned[planned.horizon == 1].copy().reset_index(drop=True)
     return Splits(**out, current=current, planned=planned, grid=grid, asof=origin, latest=latest, info=info,
                   calibration_parts={"fit": fit, "selection": sel})
@@ -606,6 +611,7 @@ def materialize_analytics(report: dict, *, encoder=None, classifier=None, onset=
     writer = None
     try:
         for h in range(1, days + 1):
+            log.info("Аналитика: начало H=%s/%s", h, days)
             day = grid.filter(pl.col("horizon") == h).sort("plan_index")
             prepared = day.to_pandas()
             x = encoder(prepared)
@@ -683,6 +689,7 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
         cut = start - timedelta(days=1)
         if (cut - orig).days < 3 * days:
             continue
+        log.info("Backtest: %d/%d (%s — %s), %s", cfg.BACKTEST_FOLDS-k+1, cfg.BACKTEST_FOLDS, start, end, champion)
         tr, _ = training_block(data, orig, cut, max(1, cfg.TRAIN_CAP // 2))
         te = matched_labels(data, forecast_grid(data, cut, days), end + timedelta(days=lag))
         if te.empty or tr.target_any.nunique() < 2:
@@ -703,6 +710,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     if random_forest is None:
         random_forest = cfg.INCLUDE_RANDOM_FOREST
     timer = Timer()
+    log.info("ML: подготовка выборок, cap Train=%s, Eval=%s, threads=%s, iterations=%s", f"{cfg.TRAIN_CAP:,}", f"{cfg.EVAL_CAP:,}", cfg.THREADS, cfg.ITERATIONS)
     s = load_splits(meta, asof)
     timer.add("Хронологические выборки", "Train:Calibration = 8:1 до границы; Test = 30 дней",
               "processed/features", "Train, Calibration (fit + selection), закрытый месяц",
@@ -711,6 +719,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
          for k in ("train", "calibration", "selection")}
     if any(len(np.unique(v)) < 2 for v in y.values()):
         raise ValueError("В Train и двух частях Calibration нужны оба класса.")
+    log.info("ML: кодирование признаков Train, Calibration, Selection и сетки")
     encode = Encoder(s.train)
     x = {k: encode(getattr(s, k)) for k in (*y, "current", "planned")}
     prior = float(y["train"].mean())
@@ -722,47 +731,56 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     run_id = uuid.uuid4().hex
     folder = cfg.ART / run_id
     folder.mkdir(parents=True)
-    fitted, calibrators, planned_p, test_p, table = {}, {}, {}, {}, []
-    # Обучение и выбор рабочей модели завершены до чтения факта Test.
-    for key, cls in MODELS.items():
-        if key == "random_forest" and not random_forest:
-            continue
+    calibrators, planned_p, test_p, table = {}, {}, {}, []
+    fitted_keys = []
+    best_model, best_key, best_cost = None, None, float("inf")
+    candidates = [(k, cls) for k, cls in MODELS.items() if k != "random_forest" or random_forest]
+    # Fit/calibrate/infer one candidate at a time; keep only the current
+    # selection leader in RAM. All model weights remain on disk. Test labels
+    # are not accessed until *every* candidate has predicted the full grid.
+    for index, (key, cls) in enumerate(candidates, 1):
+        log.info("ML [%d/%d] %s: начало fit (%s строк)", index, len(candidates), cls.name, f"{len(y['train']):,}")
         started = time.perf_counter()
-        model = cls().fit(x["train"], y["train"])
+        item = cls().fit(x["train"], y["train"])
         train_seconds = time.perf_counter() - started
-        platt = Platt().fit(model.raw(x["calibration"]), y["calibration"])
-        fitted[key], calibrators[key] = model, platt
-        size = model.save(folder).stat().st_size
-        table.append({"key": key, "name": cls.name, "kind": "model",
-                      "validation": score(y["selection"], platt(model.raw(x["selection"]))),
-                      "train_seconds": round(train_seconds, 2), "size_bytes": size})
+        log.info("ML [%d/%d] %s: fit %.1f с; Platt, Selection и сохранение", index, len(candidates), cls.name, train_seconds)
+        calibrator = Platt().fit(item.raw(x["calibration"]), y["calibration"])
+        calibrators[key] = calibrator
+        size = item.save(folder).stat().st_size
+        validation = score(y["selection"], calibrator(item.raw(x["selection"])))
+        row = {"key": key, "name": cls.name, "kind": "model",
+               "validation": validation, "train_seconds": round(train_seconds, 2), "size_bytes": size}
+        fitted_keys.append(key)
+        table.append(row)
         timer.add(f"Обучение, {cls.name}", "σ(a · logit(f(x, h)) + b), калибровка Платта",
                   f"{len(FEATURES)} признаков", FILES[key], len(y["train"]))
-    for key, (name, fn) in BASELINES.items():
-        table.append({"key": key, "name": name, "kind": "baseline",
-                      "validation": score(y["selection"], fn(s.selection)),
-                      "train_seconds": None, "size_bytes": None})
-    champion = min((r for r in table if r["kind"] == "model"),
-                   key=lambda r: r["validation"]["cost_per_1000"])["key"]
-    model, platt = fitted[champion], calibrators[champion]
-    inference = {}
-    for key, item in fitted.items():
-        started = time.perf_counter()
+        if validation["cost_per_1000"] < best_cost:
+            best_model, best_key, best_cost = item, key, validation["cost_per_1000"]
+        log.info("ML [%d/%d] %s: inference %s строк, Selection Cost=%.4f", index, len(candidates),
+                 cls.name, f"{len(x['planned']):,}", validation["cost_per_1000"])
+        started = last_log = time.perf_counter()
         planned_p[key] = np.empty(len(x["planned"]), dtype=float)
         for start in range(0, len(x["planned"]), cfg.PREDICT_BATCH):
             end = min(start + cfg.PREDICT_BATCH, len(x["planned"]))
-            planned_p[key][start:end] = calibrators[key](item.raw(x["planned"].iloc[start:end]))
-        inference[key] = (time.perf_counter() - started) * 1_000_000 / len(x["planned"])
-    for row in table:
-        row["inference_ms_per_1000"] = inference.get(row["key"])
-    fitted_keys = tuple(fitted)
-    # Only the champion is needed for subsequent analytics/explanations.
-    for key in fitted_keys:
-        if key != champion:
-            del fitted[key]
-    del item
-    for key, (_, fn) in BASELINES.items():
+            planned_p[key][start:end] = calibrator(item.raw(x["planned"].iloc[start:end]))
+            now = time.perf_counter()
+            if now - last_log >= 30 or end == len(x["planned"]):
+                log.info("ML %s inference: %s/%s (%.1f%%)", cls.name, f"{end:,}", f"{len(x['planned']):,}",
+                         100*end/len(x["planned"]))
+                last_log = now
+        row["inference_ms_per_1000"] = (time.perf_counter() - started) * 1_000_000 / len(x["planned"])
+        timer.add(f"Инференс, {cls.name}", "predict + Platt; без чтения Test", "прогнозная сетка",
+                  "вероятности", len(x["planned"]))
+        del item
+        gc.collect()
+    for key, (name, fn) in BASELINES.items():
+        table.append({"key": key, "name": name, "kind": "baseline",
+                      "validation": score(y["selection"], fn(s.selection)),
+                      "train_seconds": None, "size_bytes": None, "inference_ms_per_1000": None})
         planned_p[key] = fn(s.planned)
+    champion = best_key
+    model, platt = best_model, calibrators[champion]
+    log.info("ML: champion=%s (выбран на Selection); присоединение независимого Test", champion)
     # Отложенный факт читается только после формирования полного набора
     # прогнозов ВСЕХ моделей и фиксации champion. Никакого переобучения.
     test_start = s.asof + timedelta(days=1)
@@ -776,6 +794,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     x["test"] = x["planned"].iloc[matched].reset_index(drop=True)
     for r in table:
         key = r["key"]
+        log.info("ML Test: метрики %s", r["name"])
         test_p[key] = planned_p[key][matched]
         r["metrics"] = score(y["test"], test_p[key])
         r["curves"] = mt.curves(y["test"], test_p[key]) if r["kind"] == "model" and len(np.unique(y["test"])) == 2 else None
@@ -786,6 +805,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     table.sort(key=lambda r: r["metrics"]["cost_per_1000"])
     p = test_p[champion]
 
+    log.info("ML: запись scored_test.parquet и месячной сетки прогнозов")
     scored = pl.DataFrame({"store_id": s.test.store_id, "product_id": s.test.product_id,
                            "dt": s.test.dt, "target_date": s.test.target_date,
                            "horizon": s.test.horizon, "y": y["test"]})
@@ -832,6 +852,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
               "30 горизонтов от одной даты + скрытый факт", "scored_test.parquet; month_forecasts.parquet",
               len(p) * len(test_p))
 
+    log.info("ML: обучение дополнительных моделей начала и длительности дефицита")
     # Час начала и длительность — только по случаям дефицита.
     pos = y["train"] == 1
     cap = np.flatnonzero(pos)[:: max(1, pos.sum() // 250_000)]
@@ -863,6 +884,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     observed = np.stack(s.test.target_hour_sales.to_numpy()).astype(float)
     available = np.stack(s.test.target_status.to_numpy()) == 0
 
+    log.info("ML: исторический backtest")
     folds = backtest(meta, champion, date.fromisoformat(s.info["test"]["start"]))
     timer.add("Скользящая проверка", "обучение до окна, оценка на следующих днях",
               "processed/features", f"{len(folds)} окна", sum(f["n"] for f in folds))
@@ -887,6 +909,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer.add("Дрейф, города, важность признаков", "PSI; mean |вклад в логит|",
               "тест и обучение", "artifacts/report.json", len(few))
 
+    log.info("ML: объяснения и прогноз следующего цикла")
     # Прогноз следующего цикла для всех пар.
     cur = s.current
     cp = planned_p[champion][:len(cur)]
@@ -963,7 +986,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "categories": sorted(map(int, cur.first_category_id.unique())),
         "feature_names": FEATURE_NAMES, "stages": [*meta["stages"], *timer.rows],
     }
+    log.info("ML: операционная аналитика, 30 горизонтов и профиль восстановления")
     materialize_analytics(report, encoder=encode, classifier=model, onset=onset, duration=duration)
+    log.info("ML: сохранение полного CSV и публикация метрик")
     write_full_csv(report, folder / "model_metrics_full.csv")
     if publish:
         started = time.perf_counter()

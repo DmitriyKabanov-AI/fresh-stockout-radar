@@ -1,77 +1,12 @@
 """Spark: сессия, проверка данных, признаки, EDA и независимая проверка метрик SQL."""
 from __future__ import annotations
 
-import os
-from scripts.storage import DATA, SPARK_STATE
 import logging
 import math
 import time
 from scripts import storage as cfg
 from scripts.storage import atomic_json, check_manifest, raw_files
-from pathlib import Path
-from scripts.storage import atomic_json, read_json
-
-
-
-
-def build_session(app_name: str):
-    from pyspark.sql import SparkSession
-
-    master = os.getenv("SPARK_MASTER", "spark://spark-master:7077")
-    driver_memory = os.getenv("SPARK_DRIVER_MEMORY", "2g")
-    # Размер кучи драйвера задаётся до старта JVM, позже он не меняется.
-    os.environ["PYSPARK_SUBMIT_ARGS"] = f"--driver-memory {driver_memory} pyspark-shell"
-    (DATA / "spark-temp").mkdir(parents=True, exist_ok=True)
-    SPARK_STATE.mkdir(parents=True, exist_ok=True)
-
-    conf = {
-        "spark.driver.memory": driver_memory,
-        "spark.driver.maxResultSize": "512m",
-        "spark.sql.shuffle.partitions": os.getenv("SPARK_SHUFFLE_PARTITIONS", "256"),
-        "spark.sql.adaptive.enabled": "true",
-        "spark.sql.session.timeZone": "UTC",
-        "spark.sql.parquet.compression.codec": "zstd",
-        "spark.network.timeout": "600s",
-        "spark.executor.heartbeatInterval": "60s",
-        "spark.local.dir": str(DATA / "spark-temp"),
-        "spark.eventLog.enabled": "true",
-        "spark.eventLog.dir": SPARK_STATE.as_uri(),
-        "spark.ui.port": os.getenv("SPARK_UI_PORT", "4040"),
-        "spark.ui.showConsoleProgress": "false",
-    }
-    if not master.startswith("local"):
-        conf |= {
-            "spark.submit.deployMode": "client",
-            "spark.driver.host": os.getenv("SPARK_DRIVER_HOST", "notebook"),
-            "spark.driver.bindAddress": "0.0.0.0",
-            "spark.driver.port": os.getenv("SPARK_DRIVER_PORT", "37001"),
-            "spark.blockManager.port": os.getenv("SPARK_BLOCKMANAGER_PORT", "37002"),
-            "spark.executor.memory": os.getenv("SPARK_EXECUTOR_MEMORY", "16g"),
-            "spark.executor.cores": os.getenv("SPARK_EXECUTOR_CORES", "6"),
-            "spark.cores.max": os.getenv("SPARK_CORES_MAX", "6"),
-        }
-    builder = SparkSession.builder.appName(app_name).master(master)
-    for key, value in conf.items():
-        builder = builder.config(key, value)
-    spark = builder.getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
-    return spark
-
-
-def describe(spark) -> dict:
-    """Фактические параметры приложения для раздела «Расчёт»."""
-    sc, conf = spark.sparkContext, spark.sparkContext.getConf()
-    return {
-        "spark_version": spark.version, "master": sc.master, "app_id": sc.applicationId,
-        "parallelism": sc.defaultParallelism,
-        "shuffle_partitions": int(spark.conf.get("spark.sql.shuffle.partitions")),
-        "driver_memory": conf.get("spark.driver.memory"),
-        "executor_memory": conf.get("spark.executor.memory"),
-        "executor_cores": conf.get("spark.executor.cores"),
-    }
-
-
-
+from .session import build_session, describe, spark_progress
 
 
 log = logging.getLogger("radar.spark")
@@ -107,7 +42,10 @@ def prepare(mode: str = "real") -> dict:
     manifest = check_manifest() if mode == "real" else None
     spark = build_session("Fresh Stockout Radar · FreshRetailNet-LT")
     stages = StageLog()
+    monitor = spark_progress(spark)
+    monitor.start()
     try:
+        log.info("Spark: чтение исходных Parquet (%s)", mode)
         if mode == "real":
             parts = [spark.read.parquet(str(p)).withColumn("source_split", F.lit(s))
                      for s, p in raw_files().items()]
@@ -118,17 +56,20 @@ def prepare(mode: str = "real") -> dict:
         if missing:
             raise ValueError(f"В датасете нет столбцов: {missing}")
 
+        log.info("Spark: проверка качества и ключей (может занять несколько минут)")
         daily, quality = _validate(source, F, StorageLevel)
         stages.add("Чтение и проверка", "size(hours_*) = 24, status ∈ {0, 1}, sales ≥ 0",
                    "train.parquet, eval.parquet", "дневные строки без брака и дублей",
                    quality["rows_valid"])
 
         hourly_rows = quality["rows_valid"] * 24
+        log.info("Spark: запись %s почасовых строк и дневных фактов", f"{hourly_rows:,}")
         _write_facts(daily, F)
         stages.add("Разворот по часам", "posexplode(arrays_zip(hours_sale, hours_stock_status))",
                    "hours_sale, hours_stock_status", "processed/hourly, processed/daily",
                    hourly_rows)
 
+        log.info("Spark: оконные признаки, лаги и метки")
         features = _features(daily, F)
         path = str(cfg.PROCESSED / "features")
         features.write.mode("overwrite").partitionBy("month").parquet(path)
@@ -138,6 +79,7 @@ def prepare(mode: str = "real") -> dict:
                    "дни ≤ t для признаков, t+1 для метки", "processed/features",
                    features.count())
 
+        log.info("Spark: агрегаты EDA по часам, городам и категориям")
         eda = _eda(spark, daily, features, F)
         stages.add("Профили для интерфейса", "avg(oos) GROUP BY hour, city_id, month",
                    "processed/hourly", "artifacts/eda.json", None)
@@ -154,6 +96,7 @@ def prepare(mode: str = "real") -> dict:
         atomic_json(cfg.ART / "spark.json", meta)
         return meta
     finally:
+        monitor.stop()
         spark.stop()
 
 
@@ -170,8 +113,10 @@ def _validate(source, F, StorageLevel):
     for column in cfg.IDS:
         ok = ok & F.col(column).isNotNull() & (F.col(column) >= 0)
     d = d.withColumn("_ok", F.coalesce(ok, F.lit(False))).persist(StorageLevel.DISK_ONLY)
-    total = d.count()
-    invalid = d.filter(~F.col("_ok")).count()
+    log.info("DQ: подсчёт исходных и невалидных строк")
+    counts = d.agg(F.count("*").alias("total"), F.sum((~F.col("_ok")).cast("long")).alias("invalid")).first()
+    total, invalid = counts["total"], counts["invalid"] or 0
+    log.info("DQ: строк %s, невалидных %s; проверка уникальности", f"{total:,}", f"{invalid:,}")
     if not total or invalid / total > cfg.MAX_INVALID_SHARE:
         raise ValueError(f"Некорректных строк {invalid} из {total}: больше допустимой доли "
                          f"{cfg.MAX_INVALID_SHARE:.1%}")
@@ -192,10 +137,12 @@ def _validate(source, F, StorageLevel):
         F.expr(f"aggregate(slice(hours_stock_status, {cfg.OPEN_HOUR + 1}, "
                f"{len(cfg.OPEN_HOURS)}), 0, (a, x) -> a + int(x))"),
     ).persist(StorageLevel.DISK_ONLY)
-    n = clean.count()
-    mismatch = clean.filter("oos_today <> stock_hour6_22_cnt").count()
+    log.info("DQ: подсчёт чистых строк и расхождений счётчика")
+    counts = clean.agg(F.count("*").alias("n"), F.sum(F.when(F.col("oos_today") != F.col("stock_hour6_22_cnt"), 1).otherwise(0)).alias("mismatch")).first()
+    n, mismatch = counts["n"], counts["mismatch"] or 0
     d.unpersist()
 
+    log.info("DQ: временные диапазоны Train/Eval и непрерывность рядов")
     # Как train и eval датасета соотносятся по времени и рядам.
     by_split = {
         r["source_split"]: {"rows": r["n"], "date_min": str(r["a"]), "date_max": str(r["b"]),
@@ -265,9 +212,11 @@ def _write_facts(d, F) -> None:
         F.coalesce("discount", F.lit(1.0)).cast("float").alias("discount"),
         F.coalesce("activity_flag", F.lit(0)).cast("short").alias("activity"))
     for name, frame in (("hourly", hourly), ("daily", daily)):
+        log.info("Spark: запись processed/%s", name)
         # Раздел «месяц + город»: разбивка по дням дала бы десятки тысяч мелких файлов.
         (frame.repartition("month", "city_id").write.mode("overwrite")
          .partitionBy("month", "city_id").parquet(str(cfg.PROCESSED / name)))
+        log.info("Spark: processed/%s готов", name)
 
 
 # ── Признаки и метки ────────────────────────────────────────────────────────
@@ -440,44 +389,5 @@ def _eda(spark, daily, features, F) -> dict:
 
 
 
-CHECKED = ["cost_per_1000", "sensitivity", "precision", "specificity", "f1",
-           "brier_score", "roc_auc", "average_precision"]
-TOLERANCE = 1e-9
-
-
-def verify() -> dict:
-    report = read_json(cfg.ART / "report.json")
-    query = (Path(__file__).with_name("metrics.sql")).read_text(encoding="utf-8")
-    started = time.perf_counter()
-    spark = build_session("Fresh Stockout Radar · сверка метрик")
-    try:
-        scored = spark.read.parquet(str(cfg.PROCESSED / "scored_test.parquet"))
-        run_ids = [r[0] for r in scored.select("run_id").distinct().collect()]
-        if run_ids != [report["run_id"]]:
-            raise RuntimeError(f"Прогнозы из расчёта {run_ids}, отчёт — {report['run_id']}")
-        scored.createOrReplaceTempView("scored")
-        sql = query.format(cost_fp=report["cost"]["fp"], cost_fn=report["cost"]["fn"])
-        rows = [r.asDict() for r in spark.sql(sql).collect()]
-        cluster = describe(spark)
-    finally:
-        spark.stop()
-
-    expected = {m["key"]: m["metrics"] for m in report["models"]}
-    if {r["model"] for r in rows} != set(expected):
-        raise RuntimeError("Набор моделей в прогнозах и в отчёте различается")
-    worst = 0.0
-    for row in rows:
-        for metric in CHECKED:
-            ours, theirs = row[metric], expected[row["model"]][metric]
-            row[metric] = ours = None if ours is None else float(ours)
-            if (ours is None) != (theirs is None):
-                worst = math.inf
-            elif ours is not None:
-                worst = max(worst, abs(ours - theirs))
-    if worst > TOLERANCE:
-        raise RuntimeError(f"Метрики Spark и отчёта расходятся на {worst:.2e}")
-    result = {"run_id": report["run_id"], "rows": rows, "max_difference": worst,
-              "tolerance": TOLERANCE, "sql": query.strip(), "cluster": cluster,
-              "seconds": round(time.perf_counter() - started, 1)}
-    atomic_json(cfg.ART / "spark_metrics.json", result)
-    return result
+# Retain the public API consumed by scripts.engine and tests.
+from .metrics import CHECKED, TOLERANCE, run as verify
