@@ -13,7 +13,7 @@ export SPARK_HOME
   --work-dir /tmp/spark-work \
   "${SPARK_MASTER_URL:-spark://spark-master:7077}" &
 
-uvicorn scripts.worker:create_worker --factory --host 0.0.0.0 --port "${ENGINE_PORT:-8001}" &
+uvicorn scripts.engine:create_worker --factory --host 0.0.0.0 --port "${ENGINE_PORT:-8001}" &
 
 trap 'kill $(jobs -p) 2>/dev/null || true' TERM INT EXIT
 # Если упал любой из процессов, контейнер перезапускается целиком.
