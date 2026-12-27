@@ -1,7 +1,7 @@
-import type { ModelMetrics, ModelRow } from '../../api/types';
+import type { HoldoutDay, ModelMetrics, ModelRow, Report } from '../../api/types';
 import { bytes, duration, number, percent } from '../../lib/format';
 
-export type MetricKey = keyof ModelMetrics | 'train_seconds' | 'size_bytes' | 'inference_ms_per_1000' | 'validation_cost';
+export type MetricKey = NumericKey | keyof ModelMetrics | 'train_seconds' | 'size_bytes' | 'inference_ms_per_1000' | 'validation_cost';
 export interface Column {
   key: MetricKey;
   label: string;
@@ -11,7 +11,7 @@ export interface Column {
   priority: number;
 }
 
-export const COLUMNS: Column[] = [
+const originalColumns: Column[] = [
   { key: 'cost_per_1000', label: 'Цена / 1 000', short: 'Цена\n/ 1 000', hint: 'Цена ошибок на 1 000 прогнозов', better: 'low', priority: 1 },
   { key: 'sensitivity', label: 'Sensitivity / TPR', short: 'Sensitivity\nTPR', hint: 'Доля дефицитов, о которых предупредили', better: 'high', priority: 2 },
   { key: 'precision', label: 'Precision (+)', short: 'Precision\n(+)', hint: 'Доля предупреждений, которые сбылись', better: 'high', priority: 3 },
@@ -55,7 +55,112 @@ export const COLUMNS: Column[] = [
 
 const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
 const divide = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && b > 0 ? a / b : null;
-export const TEST_COLUMNS = COLUMNS.filter(c => !['validation_cost', 'train_seconds', 'size_bytes', 'inference_ms_per_1000'].includes(c.key));
+// Источник прогноза — закрытый месяц. Показатели времени и спроса приходят
+// только для рабочего расчёта на ML Test. В сверку 35 SQL-метрик они не входят.
+const numericColumns = [
+  ['forecast_mae', 'MAE · прогноз, поз./день', 'MAE\nпрогноз', 'Средняя абсолютная ошибка числа позиций с дефицитом за день', 'low'],
+  ['forecast_rmse', 'RMSE · прогноз, поз./день', 'RMSE\nпрогноз', 'Корень из средней квадратичной ошибки числа позиций за день', 'low'],
+  ['forecast_wape', 'WAPE · прогноз', 'WAPE\nпрогноз', 'Сумма абсолютных ошибок по дням, делённая на суммарный факт', 'low'],
+  ['forecast_bias', 'Bias · прогноз, поз./день', 'Bias\nпрогноз', 'Среднее отклонение за день. Плюс означает завышение, минус — занижение', 'neutral'],
+  ['forecast_smape', 'sMAPE · прогноз', 'sMAPE\nпрогноз', 'Среднее 2 × |прогноз − факт| / (|прогноз| + |факт|). При двух нулях ошибка равна нулю', 'low'],
+  ['forecast_r2', 'R² · прогноз', 'R²\nпрогноз', 'Коэффициент детерминации по дням месяца. При постоянном факте не определён', 'high'],
+  ['forecast_days', 'Прогноз · дней с фактом', 'Дней\nс фактом', 'Число дней с наблюдаемым фактом и прогнозом для тех же позиций', 'neutral'],
+  ['forecast_mae_1_7', 'MAE · дни 1–7, поз./день', 'MAE\nдни 1–7', 'Средняя абсолютная ошибка числа позиций за первые 7 дней', 'low'],
+  ['forecast_mae_8_14', 'MAE · дни 8–14, поз./день', 'MAE\nдни 8–14', 'Средняя абсолютная ошибка числа позиций за дни 8–14', 'low'],
+  ['forecast_mae_15_30', 'MAE · дни 15–30, поз./день', 'MAE\nдни 15–30', 'Средняя абсолютная ошибка числа позиций за дни 15–30', 'low'],
+  ['duration_mae', 'MAE · длительность, ч', 'MAE\nдлит., ч', 'Средняя абсолютная ошибка прогноза часов дефицита на позицию', 'low'],
+  ['duration_rmse', 'RMSE · длительность, ч', 'RMSE\nдлит., ч', 'Корень из средней квадратичной ошибки длительности дефицита', 'low'],
+  ['duration_wape', 'WAPE · длительность', 'WAPE\nдлит.', 'Сумма абсолютных ошибок длительности относительно суммы фактических часов дефицита', 'low'],
+  ['duration_bias', 'Bias · длительность, ч', 'Bias\nдлит., ч', 'Среднее отклонение прогноза длительности от факта, в часах', 'neutral'],
+  ['onset_mae', 'MAE · начало дефицита, ч', 'MAE\nначало, ч', 'Средняя абсолютная ошибка часа начала при фактическом дефиците', 'low'],
+  ['onset_within_1h', 'Начало дефицита · ±1 ч', 'Начало\n±1 ч', 'Доля попаданий в пределах одного часа при фактическом дефиците', 'high'],
+  ['demand_mae', 'MAE · спрос, норм. ед.', 'MAE\nспрос', 'Средняя абсолютная ошибка почасового спроса в часы наличия товара', 'low'],
+  ['demand_rmse', 'RMSE · спрос, норм. ед.', 'RMSE\nспрос', 'Корень из средней квадратичной ошибки почасового спроса в часы наличия', 'low'],
+  ['demand_wape', 'WAPE · спрос', 'WAPE\nспрос', 'Сумма абсолютных ошибок относительно суммы продаж в часы наличия', 'low'],
+  ['demand_bias', 'Bias · спрос, норм. ед.', 'Bias\nспрос', 'Среднее отклонение прогноза от нормализованных продаж в часы наличия', 'neutral'],
+] as const;
+
+type NumericKey = typeof numericColumns[number][0];
+type NumericScores = Partial<Record<NumericKey, number | null>>;
+type ComparisonRow = ModelRow & { numeric?: NumericScores };
+
+const extra: Column[] = numericColumns.map(([key, label, short, text, better], index) => {
+  const forecast = key.startsWith('forecast_');
+  return {
+    key, label, short, better, priority: 60 + index,
+    hint: text + (forecast
+      ? '. Отдельный месяц, только пары с известным фактом'
+      : '. ML Test, только рабочая модель'),
+  };
+});
+
+// Не смешиваем исходные показатели и добавленные вычисления в SparkPanel.
+export const TEST_COLUMNS = originalColumns.filter(c =>
+  !['validation_cost', 'train_seconds', 'size_bytes', 'inference_ms_per_1000'].includes(c.key));
+export const COLUMNS = [...originalColumns.slice(0, 5), ...extra, ...originalColumns.slice(5)];
+
+export function dailyErrors(rows?: HoldoutDay[]): NumericScores {
+  if (!rows) return {};
+  const samples = rows.flatMap(({ horizon, n, matched_expected, actual }) => {
+    // Полный expected включает позиции без факта и для сравнения не подходит.
+    if (!(n > 0) || finite(matched_expected) === null || finite(actual) === null) return [];
+    return [{ horizon, actual: actual!, predicted: matched_expected!, error: matched_expected! - actual! }];
+  });
+  const count = samples.length;
+  if (!count) return { forecast_days: 0 };
+  const total = samples.reduce((s, d) => s + d.actual, 0);
+  const mean = total / count;
+  const variation = samples.reduce((s, d) => s + (d.actual - mean) ** 2, 0);
+  const squared = samples.reduce((s, d) => s + d.error ** 2, 0);
+  const absolute = samples.reduce((s, d) => s + Math.abs(d.error), 0);
+  const band = (start: number, end: number) => {
+    const days = samples.filter(d => d.horizon >= start && d.horizon <= end);
+    return divide(days.reduce((s, d) => s + Math.abs(d.error), 0), days.length);
+  };
+  return {
+    forecast_days: count,
+    forecast_mae: absolute / count,
+    forecast_rmse: Math.sqrt(squared / count),
+    forecast_wape: divide(absolute, total),
+    forecast_bias: samples.reduce((s, d) => s + d.error, 0) / count,
+    forecast_smape: samples.reduce((s, d) => {
+      const scale = Math.abs(d.predicted) + Math.abs(d.actual);
+      return s + (scale ? 2 * Math.abs(d.error) / scale : 0);
+    }, 0) / count,
+    forecast_r2: variation ? 1 - squared / variation : null,
+    forecast_mae_1_7: band(1, 7),
+    forecast_mae_8_14: band(8, 14),
+    forecast_mae_15_30: band(15, 30),
+  };
+}
+
+export function comparisonRows(report: Report): ComparisonRow[] {
+  return report.models.map(row => {
+    const numeric = dailyErrors(report.holdout?.daily_by_model?.[row.key]);
+    if (row.key === report.champion) {
+      const hours = report.duration?.model;
+      const demand = report.demand;
+      const onset = report.onset?.model;
+      if (hours?.n > 0) {
+        numeric.duration_mae = hours.mae;
+        numeric.duration_rmse = hours.rmse;
+        numeric.duration_wape = hours.wape;
+        numeric.duration_bias = hours.bias;
+      }
+      if (onset?.n > 0) {
+        numeric.onset_mae = onset.mae;
+        numeric.onset_within_1h = onset.within_1h;
+      }
+      if (demand?.n > 0) {
+        numeric.demand_mae = demand.mae;
+        numeric.demand_rmse = demand.rmse;
+        numeric.demand_wape = demand.wape;
+        numeric.demand_bias = demand.bias;
+      }
+    }
+    return { ...row, numeric };
+  });
+}
 
 export function relativeCost(row: ModelRow, models: ModelRow[]): number | null {
   const base = models.find(m => m.kind === 'baseline' && m.key === 'never');
@@ -63,7 +168,10 @@ export function relativeCost(row: ModelRow, models: ModelRow[]): number | null {
   const reference = base && value(base, 'cost_per_1000');
   return reference != null && reference > 0 && cost !== null ? cost / reference - 1 : null;
 }
-export const value = (m: ModelRow, key: MetricKey): number | null => {
+export const value = (m: ComparisonRow, key: MetricKey): number | null => {
+  if (m.numeric && Object.prototype.hasOwnProperty.call(m.numeric, key)) {
+    return finite(m.numeric[key as NumericKey]);
+  }
   // Selection and resource measurements are separate from Test.
   if (key === 'validation_cost') return finite(m.validation?.cost_per_1000);
   if (key === 'train_seconds' || key === 'size_bytes' || key === 'inference_ms_per_1000') return finite(m[key]);
@@ -100,18 +208,20 @@ export const value = (m: ModelRow, key: MetricKey): number | null => {
     case 'youden_j': v = tpr === null || tnr === null ? null : tpr + tnr - 1; break;
     case 'kappa': v = n && chance !== 1 ? ((tp + tn) / n - chance) / (1 - chance) : null; break;
     case 'prevalence': v = divide(tp + fn, n); break;
-    default: v = m.metrics[key];
+    default: return null;
   }
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 };
 
 export const show = (key: MetricKey, v: number | null) =>
   key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) :
-  ['alert_share', 'prevalence'].includes(key) ? percent(v, 2) :
+  ['alert_share', 'prevalence', 'forecast_smape', 'onset_within_1h'].includes(key) || key.endsWith('_wape') ? percent(v, 2) :
+  key === 'forecast_days' ? number(v) :
+  (key.startsWith('forecast_') && key !== 'forecast_r2') || key.startsWith('duration_') || key === 'onset_mae' ? number(v, 2) :
   number(v, ['tp','tn','fp','fn','n'].includes(key) ? 0 :
     ['cost_per_1000','validation_cost','inference_ms_per_1000'].includes(key) ? 2 : 4);
 
-export function sortModels(models: ModelRow[], key: MetricKey, reverse = false): ModelRow[] {
+export function sortModels<T extends ModelRow>(models: T[], key: MetricKey, reverse = false): T[] {
   const column = COLUMNS.find(c => c.key === key)!;
   const sign = (column.better === 'high' ? -1 : 1) * (reverse ? -1 : 1);
   return [...models].sort((a, b) => {
@@ -123,7 +233,17 @@ export function sortModels(models: ModelRow[], key: MetricKey, reverse = false):
   });
 }
 
-// Все метрики видны при любой ширине; на десктопе горизонтальная прокрутка.
-export function visibleColumns(_width: number, _all: boolean, _sort: MetricKey) {
-  return COLUMNS;
+// Keep the sorting column in view even after closing the full table.
+const compact: MetricKey[] = [
+  'cost_per_1000', 'forecast_mae', 'duration_mae', 'precision', 'sensitivity', 'forecast_wape',
+  'specificity', 'average_precision', 'train_seconds', 'forecast_rmse', 'roc_auc', 'demand_mae',
+  'brier_score', 'mcc', 'onset_mae', 'forecast_bias',
+];
+
+export function visibleColumns(width: number, all: boolean, sort: MetricKey) {
+  if (all) return COLUMNS;
+  const count = width < 530 ? 6 : Math.max(4, Math.floor((width - 182) / 93));
+  const shown = compact.slice(0, count);
+  if (!shown.includes(sort)) shown[shown.length - 1] = sort;
+  return COLUMNS.filter(c => shown.includes(c.key));
 }

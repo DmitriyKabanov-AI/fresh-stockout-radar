@@ -1,9 +1,9 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { Eda, Report } from '../src/api/types';
+import type { Eda, HoldoutDay, Report } from '../src/api/types';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { COLUMNS, TEST_COLUMNS, relativeCost, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
+import { COLUMNS, TEST_COLUMNS, comparisonRows, dailyErrors, relativeCost, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
 import { makeCsv } from '../src/features/monitoring/ReportTools';
 import { SparkPanel } from '../src/features/monitoring/SparkPanel';
 import raw from '../src/mocks/fixtures/report.json';
@@ -15,11 +15,13 @@ const report = raw as unknown as Report;
 const eda = analysis as unknown as Eda;
 
 describe('Сравнение моделей', () => {
-  it('все метрики видны при любой ширине', () => {
+  it('полный режим показывает все метрики, краткий сохраняет цену и активную сортировку', () => {
     for (const width of [320, 650, 800, 1100, 1300]) {
       for (const c of COLUMNS) {
         const keys = visibleColumns(width, false, c.key).map(col => col.key);
-        expect(keys).toEqual(COLUMNS.map(col => col.key));
+        expect(visibleColumns(width, true, c.key)).toEqual(COLUMNS);
+        expect(keys.length).toBeLessThan(COLUMNS.length);
+        expect(keys).toContain(c.key);
         expect(keys).toContain('cost_per_1000');
         expect(new Set(keys).size).toBe(keys.length);
       }
@@ -34,10 +36,14 @@ describe('Сравнение моделей', () => {
     }
   });
 
-  it('сразу показывает все метрики, меняет порядок и позволяет выбрать строку', async () => {
+  it('раскрывает все метрики, меняет порядок и позволяет выбрать строку', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<ModelTable report={report} selected={report.champion} onSelect={onSelect} />);
+    expect(screen.getAllByRole('columnheader').length).toBeLessThan(COLUMNS.length + 1);
+    expect(screen.getByText('Рабочая модель')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /MAE · прогноз/ })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Все метрики' }));
     expect(screen.getAllByRole('columnheader')).toHaveLength(COLUMNS.length + 1);
     await user.click(screen.getByRole('button', { name: 'Average Precision' }));
     const th = screen.getByRole('columnheader', { name: 'Average Precision' });
@@ -48,6 +54,55 @@ describe('Сравнение моделей', () => {
     await user.click(within(rf).getAllByRole('cell')[2]);
     expect(onSelect).toHaveBeenLastCalledWith('random_forest');
     expect(screen.getByRole('button', { name: 'Всегда «хватит»' }).closest('tr')!.querySelector('[data-best=true]')).toBeNull();
+  });
+
+  it('считает прогноз по совпавшим парам, пропускает неизвестный факт и сохраняет нулевой', () => {
+    const day = (horizon: number, matched_expected: number | null, actual: number | null, n = 20) =>
+      ({ horizon, n, actual, matched_expected, expected: 999 } as HoldoutDay);
+    const scores = dailyErrors([day(1, 4, 2), day(2, null, null, 0), day(8, 2, 6), day(20, 0, 0)]);
+    expect(scores.forecast_days).toBe(3);
+    expect(scores.forecast_mae).toBe(2);
+    expect(scores.forecast_rmse).toBeCloseTo(Math.sqrt(20 / 3));
+    expect(scores.forecast_wape).toBeCloseTo(0.75);
+    expect(scores.forecast_smape).toBeCloseTo((2 / 3 + 1) / 3);
+    expect(scores.forecast_bias).toBeCloseTo(-2 / 3);
+    expect(scores.forecast_r2).toBeCloseTo(1 - 20 / (40 - 64 / 3));
+    expect(scores.forecast_mae_1_7).toBe(2);
+    expect(scores.forecast_mae_8_14).toBe(4);
+    expect(scores.forecast_mae_15_30).toBe(0);
+    expect(dailyErrors([day(1, 1, 0)])).toMatchObject({forecast_wape: null, forecast_r2: null, forecast_mae_8_14: null});
+    expect(dailyErrors([day(1, 0, 0, 0)])).toEqual({forecast_days: 0});
+    expect(dailyErrors(undefined)).toEqual({});
+  });
+
+  it('отделяет показатели рабочего расчёта от прогноза каждой модели', () => {
+    const rows = comparisonRows(report);
+    const current = rows.find(m => m.key === report.champion)!;
+    expect(value(current, 'duration_rmse')).toBe(report.duration.model.rmse);
+    expect(value(current, 'demand_wape')).toBe(report.demand.wape);
+    expect(value(current, 'onset_within_1h')).toBe(report.onset.model.within_1h);
+    for (const row of rows) {
+      expect(value(row, 'forecast_days')).toBe(30);
+      if (row !== current) expect(value(row, 'duration_rmse')).toBeNull();
+    }
+    expect(new Set(rows.map(r => value(r, 'forecast_mae'))).size).toBeGreaterThan(1);
+    expect(TEST_COLUMNS).toHaveLength(35);
+    expect(COLUMNS).toHaveLength(59);
+    expect(new Set(COLUMNS.map(c => c.key)).size).toBe(COLUMNS.length);
+    expect(sortModels(rows, 'duration_mae', true)[0]).toBe(current);
+  });
+
+  it('сохраняет выбранный столбец, направление и звезду при сворачивании', async () => {
+    const user = userEvent.setup();
+    const {container} = render(<ModelTable report={report} selected={report.champion} onSelect={vi.fn()} />);
+    const star = () => container.querySelector('.mc-star')?.closest('button')?.getAttribute('aria-label');
+    const before = star();
+    await user.click(screen.getByRole('button', { name: 'Все метрики' }));
+    await user.click(screen.getByRole('button', {name: 'MAE · дни 15–30, поз./день'}));
+    await user.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getByRole('columnheader', {name: 'MAE · дни 15–30, поз./день'})).toHaveAttribute('aria-sort','ascending');
+    expect(screen.getByRole('button', { name: 'Все метрики' })).toHaveAttribute('aria-expanded', 'false');
+    expect(star()).toBe(before);
   });
 
   it('показывает новые модели из API и не подменяет отсутствующие измерения', () => {

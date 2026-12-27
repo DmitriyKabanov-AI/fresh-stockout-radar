@@ -1,11 +1,11 @@
-import { useId, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ModelRow, Report } from '../../api/types';
 import { ripple } from '../../components/ui';
 import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, show, sortModels, value, relativeCost, type MetricKey } from './modelMetrics';
+import { COLUMNS, comparisonRows, show, sortModels, value, relativeCost, visibleColumns, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
@@ -70,7 +70,7 @@ function ModelName({
           </b>
           <small>
             {row.champion
-              ? 'Выбор до Test'
+              ? 'Рабочая модель'
               : !trained
                 ? 'Базовое правило'
                 : descriptions[row.key] ?? 'Обученная модель'}
@@ -88,17 +88,31 @@ interface Props {
 }
 
 export function ModelTable({ report, selected, onSelect }: Props) {
-  const { models, cost } = report;
+  const { cost } = report;
+  const models = useMemo(() => comparisonRows(report), [report]);
+  const [all, setAll] = useState(false);
+  const [width, setWidth] = useState(1180);
+  const wrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = wrap.current!;
+    const measure = () => { if (node.clientWidth) setWidth(node.clientWidth); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [sort, setSort] = useState<MetricKey>('cost_per_1000');
   const [reverse, setReverse] = useState(false);
   const id = useId();
   const rows = sortModels(models, sort, reverse);
-  const columns = COLUMNS;
+  const columns = visibleColumns(width, all, sort);
   const cheapest = leaders(models);
   const ranked = models.filter((m) => m.kind === 'model');
   const best = Object.fromEntries(
     columns.map((c) => {
       const values = ranked.map((m) => value(m, c.key)).filter((v): v is number => v !== null);
+      // A single published working-model score has no competitors.
+      if (values.length < 2) return [c.key, null];
       return [c.key, c.better === 'low' ? Math.min(...values) : Math.max(...values)];
     }),
   );
@@ -161,6 +175,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
             </button>
             <select
               aria-label="Сортировка моделей"
+              style={{ maxWidth: 'min(230px, 55vw)' }}
               value={sort}
               onChange={(e) => chooseSort(e.target.value as MetricKey)}
             >
@@ -171,15 +186,30 @@ export function ModelTable({ report, selected, onSelect }: Props) {
               ))}
             </select>
           </div>
+          <button
+            type="button"
+            className="report-tool"
+            aria-pressed={all}
+            aria-expanded={all}
+            aria-controls={id + '-table'}
+            onClick={() => {
+              if (wrap.current) wrap.current.scrollLeft = 0;
+              setAll(!all);
+            }}
+          >
+            {all ? 'Свернуть' : 'Все метрики'}
+          </button>
           <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
         </div>
       </div>
-      <div className="mc-table-wrap" tabIndex={0} aria-label="Все метрики, горизонтальная прокрутка">
-        <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={true}>
+      <div ref={wrap} className="mc-table-wrap" tabIndex={0}
+        aria-label={all ? 'Все метрики, горизонтальная прокрутка' : 'Основные метрики'}>
+        <table id={id + '-table'} className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={all}>
           <colgroup>
             <col className="mc-model-col" />
             {columns.map((c) => (
-              <col key={c.key} className={'mc-col-' + c.key} />
+              <col key={c.key} className={'mc-col-' + c.key}
+                style={all ? { width: c.priority >= 60 ? 96 : 83 } : undefined} />
             ))}
           </colgroup>
           <thead role="rowgroup">
@@ -261,8 +291,12 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       <div className="mc-foot">
         <div className="mc-legend">
           <span>Лучшее среди моделей</span>
-          <span>{models.filter(m => m.kind === 'model').length} моделей · {models.filter(m => m.kind === 'baseline').length} правил · {COLUMNS.length} метрик</span>
+          <span>{ranked.length} моделей · {models.length - ranked.length} правил · {columns.length} из {COLUMNS.length} метрик</span>
           <span>Δ к правилу «Всегда хватит»</span>
+          <span>Прогноз · позиции с дефицитом за день</span>
+          <span title="Прочерк означает отсутствие оценки или неопределённую метрику">
+            Часы и спрос · только рабочая модель на Test
+          </span>
         </div>
         {current && (
           <div className="mc-focus num" aria-live="polite">

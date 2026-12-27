@@ -512,7 +512,7 @@ export const useScenario = (runId: string, q: ScenarioQuery) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\types.ts
-### SIZE: 11409 B   MODIFIED: 2026-12-27 16:35:49
+### SIZE: 11580 B   MODIFIED: 2026-12-27 22:32:44
 ════════════════════════════════════════════════════════════════════════
 
 export interface ModelMetrics {
@@ -558,6 +558,7 @@ export interface ModelRow {
   champion: boolean;
   cost_delta: number | null;
   metrics: ModelMetrics;
+  forecast_metrics?: ModelMetrics;
   validation: ModelMetrics;
   curves: {
     roc: [number, number][];
@@ -598,6 +599,7 @@ export interface HoldoutDay {
 export interface Holdout {
   origin: string; first: string; last: string; latest_observed: string; evaluation_through?: string;
   days: number; method: string; planned: number; evaluated: number; pairs_at_origin: number;
+  refit?: { champion: string; train: Split; calibration: Split };
   calibration_parts: { fit: Split; selection: Split };
   daily_by_model: Record<string, HoldoutDay[]>;
 }
@@ -684,6 +686,7 @@ export interface Eda {
     max_difference: number; tolerance: number; sql: string; seconds: number;
     relative_tolerance?: number;
     checked_metrics?: string[];
+    forecast?: { checked_metrics: string[]; max_difference: number };
     unavailable_report_metrics?: string[];
   } | null;
 }
@@ -3556,7 +3559,7 @@ export function SplitTimeline({ report }: { report: Report }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\HoldoutPanel.tsx
-### SIZE: 4689 B   MODIFIED: 2026-12-21 23:54:02
+### SIZE: 5878 B   MODIFIED: 2026-12-27 22:32:44
 ════════════════════════════════════════════════════════════════════════
 
 import { useCallback } from 'react';
@@ -3569,6 +3572,9 @@ import { CsvButton } from './ReportTools';
 
 export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: ModelRow }) {
   const rows = holdout.daily_by_model[active.key] ?? [];
+  const monthly = active.forecast_metrics;
+  const version = !holdout.refit ? '' : active.kind === 'baseline' ? ' · базовое правило'
+    : active.key === holdout.refit.champion ? ' · рабочая модель после повторного обучения' : ' · исходная модель';
   const option = useCallback((c: ChartColors) => ({
     grid: {left: 10, right: 12, top: 38, bottom: 8, containLabel: true},
     legend: {top: 0, left: 0, textStyle: {color:c.muted}},
@@ -3580,19 +3586,26 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
       {type:'line',name:'Факт',data:rows.map(r=>r.actual),symbol:'circle',symbolSize:4,lineStyle:{width:2,color:c.series[3]},itemStyle:{color:c.series[3]}},
     ],
   }),[rows]);
-  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
+  return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+version+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
     action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
       ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
       ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),
     ]}/>}>
     <Facts className="grid-cols-2 lg:grid-cols-4" items={[
       ['Дата отсечения',formatFull(holdout.origin)],
-      ['Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
+      [holdout.refit ? 'Прогноз' : 'Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
       ['Прогнозов',number(holdout.planned)],
       ['С известным фактом',number(holdout.evaluated),holdout.planned?percent(holdout.evaluated/holdout.planned,1):'—'],
     ]}/>
+    {monthly && <div className="pill-row num mt-3" aria-label="Итоги прогноза за месяц">
+      <span className="pill">Accuracy · {percent(monthly.accuracy, 1)}</span>
+      <span className="pill">Cost / 1000 · {number(monthly.cost_per_1000, 2)}</span>
+      <span className="pill mint">Верно · {number(monthly.tp + monthly.tn)}</span>
+      <span className="pill amber">Ложных тревог · {number(monthly.fp)}</span>
+      <span className="pill amber">Пропущено случаев дефицита · {number(monthly.fn)}</span>
+    </div>}
     <div className="mt-4"><Chart option={option} label="Закрытый месяц: прогноз и фактический дефицит" height={285}/></div>
-    <p className="text-xs text-muted my-3">Сравнение на одинаковых парах «магазин и товар». Неизвестный факт исключён из метрик, но не из прогноза. Рабочая модель выбрана до просмотра Test; звезда отмечает результат на Test, не заменяя рабочую модель.</p>
+    <p className="text-xs text-muted my-3">Сравнение по парам «магазин и товар» с известным фактом. Пропуски остаются в прогнозе и исключаются из метрик. Звезда отмечает лидера Test. Рабочая модель выбрана на этапе Selection.</p>
     <div className="max-h-[440px] overflow-auto"><table className="w-full min-w-[790px] text-sm num" aria-label="Результаты закрытого месяца по дням">
       <thead className="sticky top-0 bg-surface"><tr>{['Дата','День','С фактом / всего','Прогноз*','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'].map((h,i)=><th key={h} className={'th border-b border-line '+(i?'text-right':'text-left')}>{h}</th>)}</tr></thead>
       <tbody>{rows.map(r=><tr key={r.date} className="border-b border-line/60 hover:bg-sunken">
@@ -3603,7 +3616,8 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
         <td className="td text-right">{number(r.cost_per_1000,1)}</td>
       </tr>)}</tbody>
     </table></div>
-    <p className="mt-3 text-xs text-muted">* Сумма вероятностей только на позициях с известным фактом. Калибровка: {formatShort(holdout.calibration_parts.fit.start)}–{formatShort(holdout.calibration_parts.fit.end)}; выбор рабочей модели: {formatShort(holdout.calibration_parts.selection.start)}–{formatShort(holdout.calibration_parts.selection.end)}.</p>
+    <p className="mt-3 text-xs text-muted">* Сумма вероятностей только на позициях с известным фактом. Для сравнения моделей калибровка проходила {formatShort(holdout.calibration_parts.fit.start)}–{formatShort(holdout.calibration_parts.fit.end)}, выбор модели — {formatShort(holdout.calibration_parts.selection.start)}–{formatShort(holdout.calibration_parts.selection.end)}.
+      {holdout.refit && active.key === holdout.refit.champion && <> Для прогноза повторная калибровка проходила {formatShort(holdout.refit.calibration.start)}–{formatShort(holdout.refit.calibration.end)}.</>}</p>
   </Panel>;
 }
 
@@ -4453,7 +4467,7 @@ export function splitParts(splits: Report['splits']) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SparkPanel.tsx
-### SIZE: 12346 B   MODIFIED: 2026-12-27 16:35:49
+### SIZE: 12616 B   MODIFIED: 2026-12-27 22:32:44
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useState } from 'react';
@@ -4583,6 +4597,7 @@ function Check({ check, report }: { check: Eda['check']; report: Report }) {
       Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
       {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
       {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
+      {check.forecast && <> · Отдельный прогноз за месяц · проверено {check.forecast.checked_metrics.length} из {TEST_COLUMNS.length} метрик · макс. Δ {check.forecast.max_difference.toExponential(1).replace('.', ',')}</>}
     </div>
     <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
       style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>
@@ -4661,7 +4676,7 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SplitStrip.tsx
-### SIZE: 2499 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 2873 B   MODIFIED: 2026-12-27 22:32:44
 ════════════════════════════════════════════════════════════════════════
 
 import { Database, Layers3 } from 'lucide-react';
@@ -4694,7 +4709,14 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
           {number(features)} {plural(features, 'признак', 'признака', 'признаков')}
         </span>
       </div>
-      {report.holdout && <p className="text-xs text-muted">Train : Calibration = 8 : 1 по календарю до отсечения · Test — последние 30 дней. Доли ниже рассчитаны по строкам.</p>}
+      {report.holdout && (
+        <p className="text-xs text-muted">
+          {report.holdout.refit
+            ? <>Доли по использованным строкам. Calibration включает калибровку и выбор модели.
+                Прогноз за {formatFull(report.holdout.first)} – {formatFull(report.holdout.last)} учтён отдельно.</>
+            : <>Train : Calibration = 8 : 1 по календарю до отсечения · Test — последние 30 дней. Доли ниже рассчитаны по строкам.</>}
+        </p>
+      )}
       <div className="split-legend">
         {parts.map((p) => (
           <span
@@ -6550,7 +6572,7 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Data.tsx
-### SIZE: 7501 B   MODIFIED: 2026-12-22 01:22:13
+### SIZE: 7673 B   MODIFIED: 2026-12-27 22:32:44
 ════════════════════════════════════════════════════════════════════════
 
 import { reportDates } from '../lib/reportDates';
@@ -6632,9 +6654,11 @@ export default function Data() {
         />
         <Panel
           title="Выборки по времени"
-          note={report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
+          note={report.holdout?.refit
+            ? `ML Test с ${formatFull(report.splits.test.start)} по ${formatFull(report.splits.test.end)}. Модель выбрана до начала теста.`
+            : report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
         >
-          <p className="text-xs text-muted mb-3">Весь исходный набор (включая закрытый Test): {formatFull(s.date_min)} — {formatFull(s.date_max)}. Прогноз: {formatFull(dates.forecastStart)} — {formatFull(dates.forecastEnd)}.</p>
+          <p className="text-xs text-muted mb-3">Весь исходный набор с {formatFull(s.date_min)} по {formatFull(s.date_max)}. Прогноз с {formatFull(dates.forecastStart)} по {formatFull(dates.forecastEnd)}.</p>
           <SplitStrip report={report} />
           <SplitTimeline report={report} />
         </Panel>
@@ -6834,7 +6858,7 @@ export default function Forecast() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Models.tsx
-### SIZE: 8835 B   MODIFIED: 2026-12-27 16:35:49
+### SIZE: 9078 B   MODIFIED: 2026-12-27 22:32:45
 ════════════════════════════════════════════════════════════════════════
 
 import Data from './Data';
@@ -6877,7 +6901,7 @@ export default function Models() {
           </span>
         }
       >
-        Тест с {formatFull(test.start)} по {formatFull(test.end)} · {number(test.rows)} прогнозов · порог{' '}
+        {report.holdout?.refit ? 'ML Test' : 'Тест'} с {formatFull(test.start)} по {formatFull(test.end)} · {number(test.rows)} прогнозов · порог{' '}
         {percent(report.cost.threshold, 1)}
       </PageTitle>
       <div className="space-y-5">
@@ -6969,7 +6993,13 @@ export default function Models() {
           <SegmentTable report={report} />
         </Panel>
         {report.holdout ? <Panel title="Расчёт горизонтов 1–30 дней" note="Единая ML-модель с признаком горизонта">
-          <p className="text-sm text-muted">Каждый день закрытого месяца прогнозируется напрямую по данным до даты отсечения и календарю целевой даты. Фактические продажи и остатки теста не подаются в модель; с ними сравниваются уже рассчитанные вероятности. Порог и рабочая модель зафиксированы до Test. Новые товары вне исходного снимка не входят в прогноз.</p>
+          <p className="text-sm text-muted">
+            {report.holdout.refit && <>Для ML Test снимок обновляется каждые 30 дней. После оценки {champion.name} заново обучена
+              на истории по {formatFull(report.holdout.refit.train.end)} и откалибрована по {formatFull(report.holdout.origin)}. </>}
+            Все 30 дней прогноза рассчитаны по одному снимку на {formatFull(report.holdout.origin)}.
+            Учитываются только пары «магазин и товар» из этого снимка.
+            Факт показывает часы отсутствия товара. Данных об остатках в штуках в наборе нет.
+          </p>
         </Panel> : <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
           <div className="grid gap-4 md:grid-cols-2 text-sm text-muted">
             <div><b className="text-ink">Первый день</b><p>p₁ — сохранённая калиброванная вероятность рабочей модели.</p></div>
@@ -10945,6 +10975,58 @@ it('совместный сценарий закупки и почасовых �
   expect(graph('scenario')).toBeTruthy();
   await user.click(toggle('06:00'));
   expect(graph('supplies')).toBeUndefined();
+});
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: tests\forecastSplit.test.tsx
+### SIZE: 3091 B   MODIFIED: 2026-12-27 22:32:43
+════════════════════════════════════════════════════════════════════════
+
+import { render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import type { Report } from '../src/api/types';
+import { ModelPicker } from '../src/features/monitoring/ModelPicker';
+import { HoldoutPanel } from '../src/features/monitoring/HoldoutPanel';
+import { activeModel, splitParts } from '../src/features/monitoring/selection';
+import { reportDates } from '../src/lib/reportDates';
+import raw from '../src/mocks/fixtures/report.json';
+
+const old = raw as unknown as Report;
+const [first, second] = old.models.filter(m => m.kind === 'model');
+const working = { ...first, champion: true, metrics: { ...first.metrics, cost_per_1000: 12 },
+  forecast_metrics: { ...first.metrics, cost_per_1000: 2, accuracy: 0.923 } };
+const leader = { ...second, champion: false, metrics: { ...second.metrics, cost_per_1000: 10 },
+  forecast_metrics: { ...second.metrics, cost_per_1000: 15, accuracy: 0.851 } };
+const splits = {
+  train: { ...old.splits.train, start: '2023-06-05', end: '2025-01-22', rows: 400000 },
+  calibration: { ...old.splits.calibration, start: '2025-01-23', end: '2025-04-06', rows: 50000 },
+  test: { ...old.splits.test, start: '2025-04-07', end: '2025-06-20', rows: 50000 },
+};
+const holdout = { ...old.holdout!, first: '2025-06-21', last: '2025-07-20', origin: splits.test.end,
+  evaluation_through: '2025-07-20', planned: 300512, evaluated: 300000, daily_by_model: {},
+  refit: { champion: working.key, train: splits.train, calibration: splits.calibration } };
+const run = { ...old, splits, holdout, champion: working.key, models: [working, leader] };
+
+it('отделяет 80/10/10 от последнего месяца и выбирает лидера ML Test', () => {
+  expect(splitParts(run.splits).map(p => p.share)).toEqual([0.8, 0.1, 0.1]);
+  expect(reportDates(run)).toMatchObject({cutoff: '2025-06-20', forecastStart: '2025-06-21',
+    forecastEnd: '2025-07-20', maxDays: 30});
+  expect(activeModel(run).key).toBe(leader.key);
+  const {container} = render(<ModelPicker active={activeModel(run)} report={run} onSelect={vi.fn()} />);
+  expect(screen.getByRole('img', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
+  expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(screen.queryByText(/Test — последние 30 дней/)).not.toBeInTheDocument();
+});
+
+it('показывает месячную точность выбранной модели и отличает повторное обучение', () => {
+  const {rerender} = render(<HoldoutPanel holdout={holdout} active={working} />);
+  expect(screen.getByText(/после повторного обучения/)).toBeInTheDocument();
+  expect(screen.getByText('Accuracy · 92,3%')).toBeInTheDocument();
+  expect(screen.getByText('21.06 – 20.07')).toBeInTheDocument();
+  rerender(<HoldoutPanel holdout={holdout} active={leader} />);
+  expect(screen.getByText(/исходная модель/)).toBeInTheDocument();
+  expect(screen.getByText('Accuracy · 85,1%')).toBeInTheDocument();
 });
 
 

@@ -35,6 +35,8 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\pro
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\risks
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\stores
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\mocks\fixtures
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\0a567fb001f447a8a82b864f2520b2e9
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\1315670210284ffa91dd8b1b97dc8de9
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\notebooks
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\models\artifacts\c52a8451de5940888731648752d1d95d
