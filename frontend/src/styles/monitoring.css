@@ -75,7 +75,7 @@
   line-height: 1.25;
   text-align: right;
 }
-.mc-table[data-full=true] { min-width: 1290px; }
+.mc-table[data-full=true] { min-width: 3400px; }
 .mc-model-col { width: 182px; }
 .mc-col-cost_per_1000 { width: 83px; }
 .mc-col-train_seconds { width: 85px; }

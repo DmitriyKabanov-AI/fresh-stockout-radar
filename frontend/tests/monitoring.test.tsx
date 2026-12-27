@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Eda, Report } from '../src/api/types';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { COLUMNS, sortModels, visibleColumns } from '../src/features/monitoring/modelMetrics';
+import { COLUMNS, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
 import { makeCsv } from '../src/features/monitoring/ReportTools';
 import { SparkPanel } from '../src/features/monitoring/SparkPanel';
 import raw from '../src/mocks/fixtures/report.json';
@@ -15,11 +15,11 @@ const report = raw as unknown as Report;
 const eda = analysis as unknown as Eda;
 
 describe('Сравнение моделей', () => {
-  it('краткая таблица сохраняет выбранную метрику при изменении ширины', () => {
+  it('все метрики видны при любой ширине', () => {
     for (const width of [320, 650, 800, 1100, 1300]) {
       for (const c of COLUMNS) {
         const keys = visibleColumns(width, false, c.key).map(col => col.key);
-        expect(keys).toContain(c.key);
+        expect(keys).toEqual(COLUMNS.map(col => col.key));
         expect(keys).toContain('cost_per_1000');
         expect(new Set(keys).size).toBe(keys.length);
       }
@@ -34,12 +34,11 @@ describe('Сравнение моделей', () => {
     }
   });
 
-  it('открывает 18 метрик, меняет порядок и позволяет выбрать строку', async () => {
+  it('сразу показывает все метрики, меняет порядок и позволяет выбрать строку', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<ModelTable report={report} selected={report.champion} onSelect={onSelect} />);
-    await user.click(screen.getByRole('button', { name: 'Все 18' }));
-    expect(screen.getAllByRole('columnheader')).toHaveLength(19);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(COLUMNS.length + 1);
     await user.click(screen.getByRole('button', { name: 'Average Precision' }));
     const th = screen.getByRole('columnheader', { name: 'Average Precision' });
     expect(th).toHaveAttribute('aria-sort', 'descending');
@@ -49,6 +48,17 @@ describe('Сравнение моделей', () => {
     await user.click(within(rf).getAllByRole('cell')[2]);
     expect(onSelect).toHaveBeenLastCalledWith('random_forest');
     expect(screen.getByRole('button', { name: 'Всегда «хватит»' }).closest('tr')!.querySelector('[data-best=true]')).toBeNull();
+  });
+
+  it('показывает новые модели из API и не подменяет отсутствующие измерения', () => {
+    const row = {...report.models[0], key: 'extra_trees', name: 'Extra Trees', champion: false};
+    render(<ModelTable report={{...report, models: [...report.models, row]}} selected={row.key} onSelect={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Extra Trees' })).toBeVisible();
+    const {tp, tn, fp, fn} = row.metrics;
+    expect(value(row, 'balanced_accuracy')).toBeCloseTo((tp/(tp+fn)+tn/(tn+fp))/2);
+    expect(value(row, 'fpr')).toBeCloseTo(fp/(fp+tn));
+    expect(value(row, 'inference_ms_per_1000')).toBeNull();
+    expect(value({...row, inference_ms_per_1000: 12.5}, 'inference_ms_per_1000')).toBe(12.5);
   });
 
   it('экспорт не меняет точность значений, экранирует имена и сохраняет пустые ячейки', () => {

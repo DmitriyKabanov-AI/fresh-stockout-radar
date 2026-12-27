@@ -1,16 +1,19 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import type { ModelRow, Report } from '../../api/types';
 import { ripple } from '../../components/ui';
 import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, show, sortModels, value, visibleColumns, type MetricKey } from './modelMetrics';
+import { COLUMNS, show, sortModels, value, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
 const shortNames: Record<string, string> = {
   logreg: 'LogReg',
+  sklearn_rf: 'RF · sklearn',
+  random_forest: 'RF · XGBoost',
+  gaussian_nb: 'Gaussian NB',
   history: 'Дефицит за 28 дней',
 };
 
@@ -21,6 +24,12 @@ function delta(row: ModelRow) {
   return (d > 0 ? '+' : '') + percent(d, 1);
 }
 
+const descriptions: Record<string, string> = {
+  catboost: 'Градиентный бустинг', lightgbm: 'Градиентный бустинг', xgboost: 'Градиентный бустинг',
+  random_forest: 'XGBRFClassifier', sklearn_rf: 'Случайный лес', extra_trees: 'Случайные разбиения',
+  decision_tree: 'Дерево решений', logreg: 'Логистическая регрессия',
+  sgd: 'Линейная SGD / Elastic Net', gaussian_nb: 'Наивный Байес',
+};
 function ModelName({
   row,
   active,
@@ -64,13 +73,7 @@ function ModelName({
               ? 'Выбор до Test'
               : !trained
                 ? 'Базовое правило'
-                : row.key === 'random_forest'
-                  ? 'XGBRFClassifier'
-                  : row.key === 'logreg'
-                    ? 'Логистическая регрессия'
-                    : ['catboost', 'lightgbm', 'xgboost'].includes(row.key)
-                      ? 'Градиентный бустинг'
-                      : 'Обученная модель'}
+                : descriptions[row.key] ?? 'Обученная модель'}
           </small>
         </span>
       </span>
@@ -88,18 +91,9 @@ export function ModelTable({ report, selected, onSelect }: Props) {
   const { models, cost } = report;
   const [sort, setSort] = useState<MetricKey>('cost_per_1000');
   const [reverse, setReverse] = useState(false);
-  const [all, setAll] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1280);
   const id = useId();
-  useLayoutEffect(() => {
-    const node = box.current!;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
   const rows = sortModels(models, sort, reverse);
-  const columns = visibleColumns(width, all, sort);
+  const columns = COLUMNS;
   const cheapest = leaders(models);
   const ranked = models.filter((m) => m.kind === 'model');
   const best = Object.fromEntries(
@@ -108,7 +102,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       return [c.key, c.better === 'low' ? Math.min(...values) : Math.max(...values)];
     }),
   );
-  const ascending = (COLUMNS.find((c) => c.key === sort)!.better === 'low') !== reverse;
+  const ascending = (COLUMNS.find((c) => c.key === sort)!.better !== 'high') !== reverse;
   const current = models.find((m) => m.key === selected);
   const arrow = ascending ? '↑' : '↓';
   const chooseSort = (key: MetricKey) => {
@@ -177,23 +171,11 @@ export function ModelTable({ report, selected, onSelect }: Props) {
               ))}
             </select>
           </div>
-          <button
-            className="report-tool"
-            type="button"
-            aria-pressed={all}
-            title={all ? 'Вернуть краткую таблицу' : 'Показать все метрики'}
-            onClick={() => {
-              setAll(!all);
-              if (box.current) box.current.scrollLeft = 0;
-            }}
-          >
-            {all ? 'Кратко' : 'Все ' + COLUMNS.length}
-          </button>
           <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
         </div>
       </div>
-      <div className="mc-table-wrap" ref={box} tabIndex={all && width < 1300 && width >= 600 ? 0 : undefined}>
-        <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={all}>
+      <div className="mc-table-wrap" tabIndex={0} aria-label="Все метрики, горизонтальная прокрутка">
+        <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={true}>
           <colgroup>
             <col className="mc-model-col" />
             {columns.map((c) => (
@@ -251,7 +233,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                   </th>
                   {columns.map((c) => {
                     const v = value(m, c.key);
-                    const top = m.kind === 'model' && v !== null && v === best[c.key];
+                    const top = m.kind === 'model' && c.better !== 'neutral' && v !== null && v === best[c.key];
                     return (
                       <td
                         key={c.key}
@@ -279,6 +261,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       <div className="mc-foot">
         <div className="mc-legend">
           <span>Лучшее среди моделей</span>
+          <span>{models.filter(m => m.kind === 'model').length} моделей · {models.filter(m => m.kind === 'baseline').length} правил · {COLUMNS.length} метрик</span>
           <span>Δ к правилу «Всегда хватит»</span>
         </div>
         {current && (

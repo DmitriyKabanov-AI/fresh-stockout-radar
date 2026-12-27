@@ -6,9 +6,12 @@ export type Family = (typeof families)[number];
 export function familyOf(row: ModelRow): Family {
   if (row.kind === 'baseline') return 'Baseline';
   switch (row.key) {
+    case 'sgd':
     case 'logreg':
     case 'logistic_regression':
       return 'Линейные';
+    case 'sklearn_rf':
+    case 'extra_trees':
     case 'random_forest':
     case 'decision_tree':
     case 'rf':

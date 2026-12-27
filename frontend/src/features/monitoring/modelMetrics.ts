@@ -1,13 +1,13 @@
 import type { ModelMetrics, ModelRow } from '../../api/types';
-import { bytes, duration, number } from '../../lib/format';
+import { bytes, duration, number, percent } from '../../lib/format';
 
-export type MetricKey = keyof ModelMetrics | 'train_seconds' | 'size_bytes';
+export type MetricKey = keyof ModelMetrics | 'train_seconds' | 'size_bytes' | 'inference_ms_per_1000' | 'validation_cost';
 export interface Column {
   key: MetricKey;
   label: string;
   short: string;
   hint: string;
-  better: 'low' | 'high';
+  better: 'low' | 'high' | 'neutral';
   priority: number;
 }
 
@@ -28,21 +28,73 @@ export const COLUMNS: Column[] = [
   { key: 'roc_auc', label: 'ROC-AUC', short: 'ROC-AUC', hint: 'Качество ранжирования по риску', better: 'high', priority: 15 },
   { key: 'f1', label: 'F1', short: 'F1', hint: 'Гармоническое среднее точности и полноты', better: 'high', priority: 16 },
   { key: 'ece', label: 'ECE', short: 'ECE', hint: 'Ошибка калибровки вероятностей', better: 'low', priority: 17 },
+  { key: 'validation_cost', label: 'Цена · Validation', short: 'Цена\nValidation', hint: 'Цена на независимой части Calibration; критерий выбора до Test', better: 'low', priority: 30 },
+  { key: 'accuracy', label: 'Accuracy', short: 'Accuracy', hint: 'Доля всех правильных решений', better: 'high', priority: 31 },
+  { key: 'balanced_accuracy', label: 'Balanced Accuracy', short: 'Balanced\nAccuracy', hint: 'Среднее TPR и TNR', better: 'high', priority: 32 },
+  { key: 'fpr', label: 'FPR', short: 'FPR', hint: 'FP / (FP + TN): доля ложных тревог среди наличия', better: 'low', priority: 33 },
+  { key: 'fnr', label: 'FNR', short: 'FNR', hint: 'FN / (FN + TP): доля пропущенных дефицитов', better: 'low', priority: 34 },
+  { key: 'fdr', label: 'FDR', short: 'FDR', hint: 'FP / (TP + FP): доля ошибочных предупреждений', better: 'low', priority: 35 },
+  { key: 'forate', label: 'FOR', short: 'FOR', hint: 'FN / (TN + FN): доля пропусков среди прогнозов наличия', better: 'low', priority: 36 },
+  { key: 'f1_neg', label: 'F1 · наличие', short: 'F1\nналичие', hint: 'Гармоническое среднее NPV и TNR', better: 'high', priority: 37 },
+  { key: 'macro_f1', label: 'Macro F1', short: 'Macro\nF1', hint: 'Среднее F1 обоих классов', better: 'high', priority: 38 },
+  { key: 'gmean', label: 'G-Mean', short: 'G-Mean', hint: 'Корень из произведения TPR и TNR', better: 'high', priority: 39 },
+  { key: 'kappa', label: 'Cohen Kappa', short: 'Cohen\nKappa', hint: 'Согласие с поправкой на случайное', better: 'high', priority: 40 },
+  { key: 'youden_j', label: 'Youden J', short: 'Youden J', hint: 'TPR + TNR − 1', better: 'high', priority: 41 },
+  { key: 'log_loss', label: 'Log Loss', short: 'Log Loss', hint: 'Логарифмическая потеря вероятностей', better: 'low', priority: 42 },
+  { key: 'alert_share', label: 'Доля предупреждений', short: 'Доля\nтревог', hint: '(TP + FP) / N; нагрузка закупки, не цель сама по себе', better: 'neutral', priority: 43 },
+  { key: 'prevalence', label: 'Доля фактических дефицитов', short: 'Доля\nдефицитов', hint: '(TP + FN) / N, одинаковая выборка для всех', better: 'neutral', priority: 44 },
+  { key: 'tp', label: 'TP · найдено', short: 'TP', hint: 'Верно предупреждённые дефициты', better: 'high', priority: 45 },
+  { key: 'tn', label: 'TN · наличие', short: 'TN', hint: 'Верно предсказанное наличие', better: 'high', priority: 46 },
+  { key: 'fp', label: 'FP · ложная тревога', short: 'FP', hint: 'Ложные тревоги', better: 'low', priority: 47 },
+  { key: 'fn', label: 'FN · пропуск', short: 'FN', hint: 'Пропущенные дефициты', better: 'low', priority: 48 },
+  { key: 'n', label: 'N · наблюдений', short: 'N', hint: 'Число прогнозов с фактом', better: 'neutral', priority: 49 },
+  { key: 'inference_ms_per_1000', label: 'Инференс, мс / 1000', short: 'Инференс\nмс / 1000', hint: 'Время predict + Platt на полном месячном прогнозе на 1000 строк, без ETL', better: 'low', priority: 50 },
   { key: 'train_seconds', label: 'Время обучения', short: 'Время\nобучения', hint: 'Без подготовки признаков', better: 'low', priority: 10 },
   { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Файл на диске', better: 'low', priority: 18 },
 ];
 
+const divide = (a: number, b: number) => b > 0 ? a / b : null;
 export const value = (m: ModelRow, key: MetricKey): number | null => {
-  const v = key === 'train_seconds' || key === 'size_bytes' ? m[key] : m.metrics[key];
+  // Prefer persisted API measurements; only derive missing fields for earlier reports.
+  if (Object.prototype.hasOwnProperty.call(m.metrics, key)) {
+    const saved = m.metrics[key as keyof ModelMetrics];
+    return typeof saved === 'number' && Number.isFinite(saved) ? saved : null;
+  }
+  const { tp, tn, fp, fn } = m.metrics;
+  const n = tp + tn + fp + fn;
+  const tpr = divide(tp, tp + fn), tnr = divide(tn, tn + fp);
+  const f1neg = divide(2 * tn, 2 * tn + fn + fp);
+  const f1pos = divide(2 * tp, 2 * tp + fp + fn);
+  const chance = n ? ((tp + fp) * (tp + fn) + (tn + fn) * (tn + fp)) / n ** 2 : 1;
+  let v: number | null | undefined;
+  switch (key) {
+    case 'train_seconds': case 'size_bytes': case 'inference_ms_per_1000': v = m[key]; break;
+    case 'validation_cost': v = m.validation?.cost_per_1000; break;
+    case 'balanced_accuracy': v = tpr === null || tnr === null ? null : (tpr + tnr) / 2; break;
+    case 'fpr': v = divide(fp, fp + tn); break;
+    case 'fnr': v = divide(fn, fn + tp); break;
+    case 'fdr': v = divide(fp, fp + tp); break;
+    case 'forate': v = divide(fn, fn + tn); break;
+    case 'f1_neg': v = f1neg; break;
+    case 'macro_f1': v = f1neg === null || f1pos === null ? null : (f1pos + f1neg) / 2; break;
+    case 'gmean': v = tpr === null || tnr === null ? null : Math.sqrt(tpr * tnr); break;
+    case 'youden_j': v = tpr === null || tnr === null ? null : tpr + tnr - 1; break;
+    case 'kappa': v = n && chance !== 1 ? ((tp + tn) / n - chance) / (1 - chance) : null; break;
+    case 'prevalence': v = divide(tp + fn, n); break;
+    default: v = m.metrics[key];
+  }
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 };
 
 export const show = (key: MetricKey, v: number | null) =>
-  key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) : number(v, key === 'cost_per_1000' ? 2 : 4);
+  key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) :
+  ['alert_share', 'prevalence'].includes(key) ? percent(v, 2) :
+  number(v, ['tp','tn','fp','fn','n'].includes(key) ? 0 :
+    ['cost_per_1000','validation_cost','inference_ms_per_1000'].includes(key) ? 2 : 4);
 
 export function sortModels(models: ModelRow[], key: MetricKey, reverse = false): ModelRow[] {
   const column = COLUMNS.find(c => c.key === key)!;
-  const sign = (column.better === 'low' ? 1 : -1) * (reverse ? -1 : 1);
+  const sign = (column.better === 'high' ? -1 : 1) * (reverse ? -1 : 1);
   return [...models].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'model' ? -1 : 1;
     const x = value(a, key);
@@ -52,12 +104,7 @@ export function sortModels(models: ModelRow[], key: MetricKey, reverse = false):
   });
 }
 
-// В кратком режиме выбранная для сортировки метрика всегда видна.
-export function visibleColumns(width: number, all: boolean, sort: MetricKey) {
-  if (all) return COLUMNS;
-  const limit = width < 600 ? 4 : width < 760 ? 5 : width < 940 ? 7 : width < 1160 ? 10 : 14;
-  const cols = [...COLUMNS].sort((a, b) => a.priority - b.priority).slice(0, limit);
-  const target = COLUMNS.find(c => c.key === sort);
-  if (target && !cols.includes(target)) cols[cols.length - 1] = target;
-  return COLUMNS.filter(c => cols.includes(c));
+// Все метрики видны при любой ширине; на десктопе горизонтальная прокрутка.
+export function visibleColumns(_width: number, _all: boolean, _sort: MetricKey) {
+  return COLUMNS;
 }

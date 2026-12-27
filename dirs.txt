@@ -28,6 +28,8 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\mocks
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\pages
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\styles
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\components\middle
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\analytics
+C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\forecast
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\monitoring
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\products
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\src\features\risks

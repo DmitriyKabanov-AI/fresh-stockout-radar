@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from sklearn import metrics as m
+from .ml_metrics import confusion_extras
 
 
 def ratio(a: float, b: float) -> float | None:
@@ -54,7 +55,7 @@ def classification(y, p, t: float, prior: float, fp_cost: float, fn_cost: float)
         "brier_skill_score": 1 - brier / reference if reference else None,
         "log_loss": float(m.log_loss(y, np.clip(p, 1e-9, 1 - 1e-9), labels=[0, 1])),
         "ece": sum(abs(b["prob"] - b["actual"]) * b["n"] for b in bins) / len(y),
-        "alert_share": float(flagged.mean()), "n": len(y), **c,
+        "alert_share": float(flagged.mean()), "n": len(y), **c, **confusion_extras(c),
     }
 
 

@@ -42,4 +42,9 @@ export function chartColors(theme: Theme): ChartColors {
 /** Цвет закреплён за моделью, а не за местом в таблице. */
 const MODEL_SLOT: Record<string, number> = { catboost: 0, lightgbm: 1, xgboost: 2, logreg: 3 };
 export const modelColor = (key: string, c: ChartColors) =>
+  key === 'decision_tree' ? (c.surface === '#ffffff' ? '#657d22' : '#b0c76b') :
+  key === 'sklearn_rf' ? (c.surface === '#ffffff' ? '#347b9b' : '#76b4d2') :
+  key === 'extra_trees' ? (c.surface === '#ffffff' ? '#966e34' : '#dbb878') :
+  key === 'sgd' ? (c.surface === '#ffffff' ? '#8065a6' : '#b8a1e4') :
+  key === 'gaussian_nb' ? (c.surface === '#ffffff' ? '#64748b' : '#a9b8cb') :
   key === 'random_forest' ? (c.surface === '#ffffff' ? '#8550c8' : '#bc9df3') : c.series[MODEL_SLOT[key] ?? 0];

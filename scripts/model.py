@@ -14,7 +14,9 @@ import pandas as pd
 import polars as pl
 from . import storage as cfg
 import sys
-from .storage import atomic_json, publish_predictions
+from .storage import atomic_json, publish_predictions, publish_model_metrics
+from .ml_metrics import confusion_extras, write_full_csv
+from .ml_artifacts import write_parquet_tables
 from sklearn import metrics as m
 
 
@@ -387,6 +389,11 @@ FILES = {"catboost": "catboost.cbm", "lightgbm": "lightgbm.txt",
          "xgboost": "xgboost.ubj", "logreg": "logreg.joblib", "random_forest": "random_forest.ubj"}
 
 
+from .model_candidates import EXTRA_MODELS, EXTRA_FILES
+MODELS.update(EXTRA_MODELS)
+FILES.update(EXTRA_FILES)
+
+
 class Platt:
     """Калибровка: логистическая регрессия на логите сырой вероятности."""
 
@@ -517,6 +524,8 @@ def category_demand_profile(report: dict, history: pl.LazyFrame, cohort: pl.Data
 def restore_explainer(folder: Path, key: str):
     """Восстанавливаем сохранённую модель без обучения и без чтения Test."""
     instance = MODELS[key]()
+    if key in EXTRA_MODELS:
+        return instance.restore(folder)
     if key == "catboost":
         from catboost import CatBoostClassifier
         instance.m = CatBoostClassifier(thread_count=cfg.THREADS)
@@ -535,8 +544,9 @@ def restore_explainer(folder: Path, key: str):
             return None
         instance.prep, instance.m, instance.center = saved["prep"], saved["model"], saved["center"]
     else:
-        from xgboost import XGBClassifier
-        instance.m = XGBClassifier(n_jobs=cfg.THREADS)
+        from xgboost import XGBClassifier, XGBRFClassifier
+        klass = XGBRFClassifier if key == "random_forest" else XGBClassifier
+        instance.m = klass(n_jobs=cfg.THREADS)
         instance.m.load_model(str(folder / FILES[key]))
     return instance
 
@@ -735,8 +745,22 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     champion = min((r for r in table if r["kind"] == "model"),
                    key=lambda r: r["validation"]["cost_per_1000"])["key"]
     model, platt = fitted[champion], calibrators[champion]
+    inference = {}
     for key, item in fitted.items():
-        planned_p[key] = calibrators[key](item.raw(x["planned"]))
+        started = time.perf_counter()
+        planned_p[key] = np.empty(len(x["planned"]), dtype=float)
+        for start in range(0, len(x["planned"]), cfg.PREDICT_BATCH):
+            end = min(start + cfg.PREDICT_BATCH, len(x["planned"]))
+            planned_p[key][start:end] = calibrators[key](item.raw(x["planned"].iloc[start:end]))
+        inference[key] = (time.perf_counter() - started) * 1_000_000 / len(x["planned"])
+    for row in table:
+        row["inference_ms_per_1000"] = inference.get(row["key"])
+    fitted_keys = tuple(fitted)
+    # Only the champion is needed for subsequent analytics/explanations.
+    for key in fitted_keys:
+        if key != champion:
+            del fitted[key]
+    del item
     for key, (_, fn) in BASELINES.items():
         planned_p[key] = fn(s.planned)
     # Отложенный факт читается только после формирования полного набора
@@ -765,9 +789,10 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     scored = pl.DataFrame({"store_id": s.test.store_id, "product_id": s.test.product_id,
                            "dt": s.test.dt, "target_date": s.test.target_date,
                            "horizon": s.test.horizon, "y": y["test"]})
-    pl.concat([scored.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(k).alias("model"),
-                                   pl.Series("p", v.astype(float)), pl.lit(threshold).alias("threshold"))
-               for k, v in test_p.items()]).write_parquet(cfg.PROCESSED / "scored_test.parquet")
+    write_parquet_tables(cfg.PROCESSED / "scored_test.parquet", (
+        scored.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(k).alias("model"),
+                            pl.Series("p", v.astype(float, copy=False)), pl.lit(threshold).alias("threshold")).to_arrow()
+        for k, v in test_p.items()))
     # Храним вероятности даже для неизвестного факта. Отсутствие наблюдения = null.
     actuals = pl.DataFrame({"plan_index": pl.Series(matched, dtype=pl.UInt32), "y": y["test"]})
     grid = s.grid.select("plan_index", "store_id", "product_id", "city_id", "first_category_id",
@@ -775,8 +800,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     # join сохраняется по индексу, вероятность всегда соответствует своей строке.
     grid = grid.sort("plan_index")
     month_path = folder / "month_forecasts.parquet"
-    pl.concat([grid.with_columns(pl.lit(key).alias("model"), pl.Series("p", values))
-               for key, values in planned_p.items()]).write_parquet(month_path, compression="zstd")
+    write_parquet_tables(month_path, (
+        grid.with_columns(pl.lit(key).alias("model"), pl.Series("p", values)).to_arrow()
+        for key, values in planned_p.items()))
     days_by_model = {}
     ix_all = s.planned.groupby("horizon").indices
     ix_matched = s.test.groupby("horizon").indices
@@ -895,7 +921,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     else:
         atomic_json(cfg.ART / "predictions" / f"{run_id}.json", rows)
     atomic_json(folder / "model.json", {
-        "run_id": run_id, "files": {k: FILES[k] for k in fitted},
+        "run_id": run_id, "files": {k: FILES[k] for k in fitted_keys},
         "champion": champion, "features": FEATURES, "threshold": threshold,
         "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "dataset": meta["dataset"],
         "revision": meta["revision"], "splits": s.info, "holdout": {"origin": str(s.asof), "days": MONTH_DAYS, "method": "direct_multi_horizon"}, "feature_names": FEATURE_NAMES,
@@ -932,12 +958,20 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                              key=lambda r: -r["value"])[:15],
         "training": {"random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
                      "train_cap": cfg.TRAIN_CAP, "eval_cap": cfg.EVAL_CAP,
-                     "features": len(FEATURES)},
+                     "features": len(FEATURES), "predict_batch": cfg.PREDICT_BATCH},
         "cities": sorted(map(int, cur.city_id.unique())),
         "categories": sorted(map(int, cur.first_category_id.unique())),
         "feature_names": FEATURE_NAMES, "stages": [*meta["stages"], *timer.rows],
     }
     materialize_analytics(report, encoder=encode, classifier=model, onset=onset, duration=duration)
+    write_full_csv(report, folder / "model_metrics_full.csv")
+    if publish:
+        started = time.perf_counter()
+        count = publish_model_metrics(report)
+        report["stages"].append({"stage": "Запись метрик в ClickHouse", "kind": "storage",
+                                 "expression": "INSERT INTO ml_model_metrics",
+                                 "inputs": "Test, Selection, ресурсы моделей", "output": f"{cfg.DATABASE}.ml_model_metrics",
+                                 "rows": count, "seconds": round(time.perf_counter() - started, 3)})
     atomic_json(cfg.ART / "report.json", report)
     return report
 
@@ -993,7 +1027,7 @@ def classification(y, p, t: float, prior: float, fp_cost: float, fn_cost: float)
         "brier_skill_score": 1 - brier / reference if reference else None,
         "log_loss": float(m.log_loss(y, np.clip(p, 1e-9, 1 - 1e-9), labels=[0, 1])),
         "ece": sum(abs(b["prob"] - b["actual"]) * b["n"] for b in bins) / len(y),
-        "alert_share": float(flagged.mean()), "n": len(y), **c,
+        "alert_share": float(flagged.mean()), "n": len(y), **c, **confusion_extras(c),
     }
 
 

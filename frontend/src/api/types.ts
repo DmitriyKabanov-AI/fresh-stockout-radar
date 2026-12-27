@@ -20,6 +20,18 @@ export interface ModelMetrics {
   ece: number;
   alert_share: number;
   n: number;
+  // Available on expanded runs; old reports are derived from confusion counts.
+  balanced_accuracy?: number | null;
+  fpr?: number | null;
+  fnr?: number | null;
+  fdr?: number | null;
+  forate?: number | null;
+  f1_neg?: number | null;
+  macro_f1?: number | null;
+  gmean?: number | null;
+  kappa?: number | null;
+  youden_j?: number | null;
+  prevalence?: number | null;
 }
 
 export interface ModelRow {
@@ -37,6 +49,7 @@ export interface ModelRow {
   } | null;
   train_seconds: number | null;
   size_bytes: number | null;
+  inference_ms_per_1000?: number | null;
 }
 
 export interface Stage {

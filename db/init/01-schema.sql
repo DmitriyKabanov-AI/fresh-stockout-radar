@@ -59,3 +59,27 @@ CREATE TABLE IF NOT EXISTS radar_lt.predictions (
     created_at DateTime DEFAULT now()
 ) ENGINE = MergeTree
 ORDER BY (run_id, store_id, product_id);
+
+-- История ML-экспериментов: 35 показателей Test и Selection, 3 ресурса.
+-- Добавление таблицы не меняет операционные predictions, daily и hourly.
+CREATE TABLE IF NOT EXISTS radar_lt.ml_model_metrics (
+    run_id String,
+    dataset LowCardinality(String),
+    revision String,
+    source LowCardinality(String),
+    origin Date,
+    test_end Date,
+    target_window LowCardinality(String),
+    model_key LowCardinality(String),
+    model_name String,
+    kind LowCardinality(String),
+    is_champion UInt8,
+    evaluation_split LowCardinality(String),
+    metric LowCardinality(String),
+    value Nullable(Float64),
+    threshold Float64,
+    cost_fp Float64,
+    cost_fn Float64,
+    created_at DateTime DEFAULT now()
+) ENGINE = MergeTree
+ORDER BY (run_id, model_key, evaluation_split, metric);

@@ -133,7 +133,7 @@ def cli_main() -> None:
                                             "verify", "all", "demo", "analytics", "recovery"])
     parser.add_argument("--asof", help="последняя дата теста ГГГГ-ММ-ДД; по умолчанию FORECAST_END для реальных данных")
     parser.add_argument("--random-forest", action=argparse.BooleanOptionalAction, default=None,
-                        help="добавить XGBRF к четырём основным моделям")
+                        help="включить XGBRF (10 обучаемых моделей вместо 9)")
     args = parser.parse_args()
 
     if args.command == "init-db":

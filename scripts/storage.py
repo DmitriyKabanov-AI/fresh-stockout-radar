@@ -59,13 +59,14 @@ def forecast_hours() -> list[int]:
 
 # ── Обучение ────────────────────────────────────────────────────────────────
 SEED = 42
-INCLUDE_RANDOM_FOREST = os.getenv("INCLUDE_RANDOM_FOREST", "0").lower() in {"1", "true", "yes"}
+INCLUDE_RANDOM_FOREST = os.getenv("INCLUDE_RANDOM_FOREST", "1").lower() in {"1", "true", "yes"}
 COST_FP = float(os.getenv("COST_FP", "1"))
 COST_FN = float(os.getenv("COST_FN", "5"))
 TRAIN_CAP = int(os.getenv("TRAIN_CAP", "1000000"))
 EVAL_CAP = int(os.getenv("EVAL_CAP", "400000"))
 THREADS = int(os.getenv("ML_THREADS", "6"))
 ITERATIONS = int(os.getenv("ML_ITERATIONS", "350"))
+PREDICT_BATCH = max(1, int(os.getenv("ML_PREDICT_BATCH", "100000")))
 HOLDOUT_DAYS = 30
 BACKTEST_FOLDS = int(os.getenv("BACKTEST_FOLDS", "3"))
 
@@ -313,7 +314,7 @@ def ensure_schema() -> list[str]:
     finally:
         c.close()
     present = [r[0] for r in rows]
-    missing = {"hourly", "hourly_stage", "daily", "daily_stage", "predictions"} - set(present)
+    missing = {"hourly", "hourly_stage", "daily", "daily_stage", "predictions", "ml_model_metrics"} - set(present)
     if missing:
         raise RuntimeError(f"В схеме ClickHouse нет таблиц: {sorted(missing)}")
     return present
@@ -387,6 +388,32 @@ def publish_predictions(run_id: str, rows: list[dict]) -> None:
         raise RuntimeError(f"Прогнозы: отправлено {len(rows)}, сохранено {stored}")
 
 
+
+
+def publish_model_metrics(report: dict) -> int:
+    """Publish the complete model comparison without modifying operational tables."""
+    from .ml_metrics import clickhouse_rows
+
+    columns = [
+        "run_id", "dataset", "revision", "source", "origin", "test_end", "target_window",
+        "model_key", "model_name", "kind", "is_champion", "evaluation_split", "metric",
+        "value", "threshold", "cost_fp", "cost_fn",
+    ]
+    rows = clickhouse_rows(report)
+    with clickhouse() as c:
+        # A run_id is unique. If already published, fail rather than duplicating history.
+        existing = c.query("SELECT count() FROM ml_model_metrics WHERE run_id={r:String}",
+                           parameters={"r": report["run_id"]}).result_rows[0][0]
+        if existing:
+            raise RuntimeError(f"Метрики расчёта {report['run_id']} уже опубликованы")
+        c.insert("ml_model_metrics", rows, column_names=columns)
+        count, unique = c.query(
+            "SELECT count(), uniqExact(tuple(model_key, evaluation_split, metric)) "
+            "FROM ml_model_metrics WHERE run_id={r:String}",
+            parameters={"r": report["run_id"]}).result_rows[0]
+    if count != len(rows) or unique != len(rows):
+        raise RuntimeError(f"Метрики: отправлено {len(rows)}, сохранено {count}, уникальных {unique}")
+    return count
 
 
 # ── Сохранённые прогнозы и проверка ───────────────────────────────────────────────

@@ -344,12 +344,12 @@ declare const __MOCK__: boolean;
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\client.ts
-### SIZE: 5545 B   MODIFIED: 2026-12-22 15:52:04
+### SIZE: 6893 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 import { createContext, useContext } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { AnalyticsParams, AnalyticsSnapshot, AvailabilityMonth, Eda, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
+import type { AnalyticsParams, AnalyticsSnapshot, AvailabilityMonth, Eda, GroupDetail, GroupRow, Pair, PredictionPage, PredictionQuery, Report, Status, ScenarioQuery, ScenarioResult } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -390,6 +390,9 @@ async function get<T>(path: string, params: object = {}): Promise<T> {
 // Only the Analytics subtree supplies this context; Forecast keeps its existing API contract.
 export const AnalyticsQueryContext = createContext<AnalyticsParams>({});
 export const useAnalyticsParams = () => useContext(AnalyticsQueryContext);
+// Display-only adjustment: the API cache, model probabilities and facts remain original.
+export const AnalyticsLossFactorContext = createContext(1);
+export const useAnalyticsLossFactor = () => useContext(AnalyticsLossFactorContext);
 export const useAnalytics = (runId: string, scope: AnalyticsParams) =>
   useQuery({
     queryKey: ['analytics', runId, scope],
@@ -426,9 +429,11 @@ export const useEda = (runId?: string) =>
 
 export const usePredictions = (runId: string | undefined, q: PredictionQuery) => {
   const params = { ...q, ...useAnalyticsParams() };
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['predictions', runId, params],
     queryFn: () => get<PredictionPage>('/predictions', params),
+    select: data => factor===1 ? data : {...data,lost_demand:data.lost_demand*factor,rows:data.rows.map(r=>({...r,lost_demand:r.lost_demand*factor}))},
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
@@ -443,11 +448,27 @@ export const usePair = (runId: string | undefined, store?: number, product?: num
   });
 };
 
+export const useGroupDetail = (runId: string, kind: 'stores' | 'products', id?: number, filter?: number) => {
+  const scope = useAnalyticsParams();
+  const params = {...scope, ...(kind === 'stores' ? {city: filter} : {category: filter})};
+  return useQuery({
+    queryKey: ['group-detail', runId, kind, id, params],
+    queryFn: async () => {
+      const result = await get<GroupDetail>(`/groups/${kind}/${id}`, params);
+      if (result.run_id !== runId) throw new ApiError(409, 'Расчёт обновился. Обновите данные.');
+      return result;
+    },
+    enabled: !!runId && id !== undefined,
+  });
+};
+
 export const useStores = (runId?: string, city?: number) => {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['stores', runId, city, scope],
     queryFn: () => get<GroupRow[]>('/stores', { city, ...scope }),
+    select: data => factor===1 ? data : data.map(r=>({...r,lost_demand:r.lost_demand*factor})),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
@@ -455,9 +476,11 @@ export const useStores = (runId?: string, city?: number) => {
 
 export const useProducts = (runId?: string, category?: number) => {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   return useQuery({
     queryKey: ['products', runId, category, scope],
     queryFn: () => get<GroupRow[]>('/products', { category, ...scope }),
+    select: data => factor===1 ? data : data.map(r=>({...r,lost_demand:r.lost_demand*factor})),
     enabled: !!runId,
     placeholderData: keepPreviousData,
   });
@@ -489,7 +512,7 @@ export const useScenario = (runId: string, q: ScenarioQuery) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\types.ts
-### SIZE: 10687 B   MODIFIED: 2026-12-22 20:27:38
+### SIZE: 10886 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 export interface ModelMetrics {
@@ -665,6 +688,10 @@ export interface Pair {
   prediction: PredictionFull;
   history: { date: string; sales: number; oos_hours: number; activity: number }[];
 }
+export interface GroupDetail {
+  run_id: string; target_date: string; rows: PredictionFull[];
+  history: (Pair['history'][number] & {positions: number})[];
+}
 export interface GroupRow {
   store_id?: number; product_id?: number; city_id: number; first_category_id: number;
   pairs: number; alerts: number; observed_pairs?: number; observed_stockouts?: number | null; mean_risk: number; expected_hours: number;
@@ -679,6 +706,7 @@ export interface AvailabilityCategory {
 }
 export interface AvailabilityMonthDay {
   horizon: number; target_date: string; categories: AvailabilityCategory[];
+  demand?: number; lost_demand?: number;
 }
 export interface AvailabilityMonth {
   run_id: string; days: AvailabilityMonthDay[];
@@ -828,11 +856,12 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\app\ForecastContext.tsx
-### SIZE: 2391 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 3643 B   MODIFIED: 2026-12-23 04:18:33
 ════════════════════════════════════════════════════════════════════════
 
 import { createContext, useContext, useState } from 'react';
 import type { Report, ScenarioQuery } from '../api/types';
+import type { Supply } from '../features/analytics/supplyScenario';
 import { clampHorizon, reportDates, scenarioDate } from '../lib/reportDates';
 export { scenarioDate } from '../lib/reportDates';
 
@@ -845,8 +874,13 @@ interface ForecastSelection {
   forecastStart: string;
   forecastEnd: string;
   maxDays: number;
+  purchasePercent: number;
+  setPurchasePercent: (value: number) => void;
+  supplySettings: Record<string, Supply[]>;
+  setSupplySettings: (scope: string, rows: Supply[]) => void;
   patch: (patch: Partial<ScenarioQuery>) => void;
   run: (query: ScenarioQuery) => void;
+  reset: () => void;
 }
 
 export const ForecastContext = createContext<ForecastSelection | null>(null);
@@ -859,11 +893,15 @@ interface SavedSelection {
 
 /** Состояние живёт в Layout, а не в размонтируемых при переходе страницах. */
 export function useForecastState(report: Report | undefined): ForecastSelection | null {
+  const [purchase, setPurchase] = useState<{ key: string; percent: number } | null>(null);
+  const [supplies, setSupplies] = useState<{ key: string; settings: Record<string, Supply[]> } | null>(null);
   const [saved, setSaved] = useState<SavedSelection | null>(null);
   const dates = report ? reportDates(report) : null;
   const key = report && dates ? [report.run_id, dates.cutoff, dates.forecastStart, dates.forecastEnd].join(':') : null;
   // При смене расчёта не переносим фильтры, горизонт или старый результат.
   if (saved && saved.key !== key) setSaved(null);
+  if (purchase && purchase.key !== key) setPurchase(null);
+  if (supplies && supplies.key !== key) setSupplies(null);
   if (!report || !dates || key === null) return null;
   const initial: ScenarioQuery = { days: Math.min(7, dates.maxDays), threshold: report.cost.threshold, group_by: 'product' };
   const defaults: SavedSelection = { key, draft: initial, query: initial };
@@ -876,7 +914,20 @@ export function useForecastState(report: Report | undefined): ForecastSelection 
     const next = { ...q, days: clampHorizon(q.days, dates.maxDays) };
     setSaved({ key, draft: next, query: next });
   };
-  return { ...dates, initial, draft, query, patch, run, targetDate: scenarioDate(dates.forecastStart, draft.days) };
+  // Separate network/category scenarios survive navigation, but not a new
+  // forecast run or the explicit global refresh.
+  const setSupplySettings = (scope: string, rows: Supply[]) => setSupplies(old => ({
+    key,
+    settings: { ...(old?.key === key ? old.settings : {}), [scope]: rows },
+  }));
+  const reset = () => {
+    setSaved(null);
+    setPurchase(null);
+    setSupplies(null);
+  };
+  return { ...dates, initial, draft, query, patch, run, reset,
+    supplySettings: supplies?.key === key ? supplies.settings : {}, setSupplySettings, purchasePercent: purchase?.key === key ? purchase.percent : 0,
+    setPurchasePercent: value => setPurchase({key, percent: Number.isFinite(value) ? Math.max(0,value) : 0}), targetDate: scenarioDate(dates.forecastStart, draft.days) };
 }
 
 export function useForecastSelection() {
@@ -888,14 +939,14 @@ export function useForecastSelection() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\app\Layout.tsx
-### SIZE: 6749 B   MODIFIED: 2026-12-21 19:10:47
+### SIZE: 7274 B   MODIFIED: 2026-12-23 04:12:39
 ════════════════════════════════════════════════════════════════════════
 
 import { ChartNoAxesCombined, Database, LayoutDashboard, Radar } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Suspense, useEffect } from 'react';
-import { NavLink, useLocation, useOutlet } from 'react-router-dom';
+import { Suspense, useEffect, useState } from 'react';
+import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
 import { useReport } from '../api/client';
 import { Button, Message, PageSkeleton } from '../components/ui';
 import { formatDay, formatFull } from '../lib/format';
@@ -971,6 +1022,18 @@ export function Layout() {
   const client = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
+  const navigate = useNavigate();
+  const [resetVersion, setResetVersion] = useState(0);
+  const refresh = () => {
+    // Restore both shared forecast settings and page-local controls. Keep the
+    // current section and theme; filters and open cards are URL parameters.
+    forecast?.reset();
+    if (location.search) {
+      void navigate({ pathname: location.pathname, search: '', hash: location.hash }, { replace: true });
+    }
+    setResetVersion(v => v + 1);
+    void client.invalidateQueries();
+  };
   // Фигурные скобки нужны: в новых Chrome scrollTo возвращает Promise.
   useEffect(() => {
     if (!location.hash) void window.scrollTo(0, 0);
@@ -1015,7 +1078,7 @@ export function Layout() {
                 </span>
               </div>
             )}
-            <Button onClick={() => client.invalidateQueries()} aria-label="Обновить данные" icon>
+            <Button onClick={refresh} aria-label="Обновить данные" icon>
               <svg
                 viewBox="0 0 24 24"
                 className={isFetching ? 'animate-spin' : ''}
@@ -1049,7 +1112,7 @@ export function Layout() {
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.15 }}
                 >
-                  <ErrorBoundary>
+                  <ErrorBoundary key={resetVersion}>
                     <Suspense fallback={<PageSkeleton />}>{outlet}</Suspense>
                   </ErrorBoundary>
                 </motion.div>
@@ -1622,7 +1685,7 @@ export function Chart({ option, label, height = 260, onSelect }: {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\Explorer.tsx
-### SIZE: 7575 B   MODIFIED: 2026-12-22 01:22:13
+### SIZE: 7991 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 import { Search } from 'lucide-react';
@@ -1634,6 +1697,8 @@ import { CsvButton } from '../../features/monitoring/ReportTools';
 import { categoryName, cityName, formatDay, number, percent, slotTime } from '../../lib/format';
 import { Button, Field, Message, Panel, Skeleton } from '../ui';
 import { RankList } from './RankList';
+import { GroupDrawer } from '../../features/risks/GroupDrawer';
+import { useQueryState } from '../../lib/useQueryState';
 
 const sorts = [
   ['lost_demand', 'Потери спроса'],
@@ -1657,6 +1722,9 @@ export function Explorer({
 }) {
   const report = useReportData();
   const stores = kind === 'stores';
+  const {getNumber,set} = useQueryState();
+  const groupParam = stores?'group_store':'group_product';
+  const groupId = getNumber(groupParam);
   const title = stores ? 'Магазины' : 'Товары';
   const label = stores ? 'Город' : 'Категория';
   const name = stores ? 'Магазин' : 'Товар';
@@ -1791,7 +1859,7 @@ export function Explorer({
               />
             ) : (
               <>
-                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} filter={filter} />
+                <RankList rows={rows} limit={limit} idKey={idKey} name={name} detail={detail} />
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
                   <span>
                     Показано {number(Math.min(rows.length, limit))} из {number(rows.length)}
@@ -1803,6 +1871,7 @@ export function Explorer({
           </Panel>
         )}
       </div>
+      {groupId !== undefined && <GroupDrawer key={kind+groupId} report={report} kind={kind} id={groupId} filter={filter} onClose={()=>set({[groupParam]:undefined})}/>}
     </>
   );
 }
@@ -1810,10 +1879,10 @@ export function Explorer({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\RankList.tsx
-### SIZE: 3143 B   MODIFIED: 2026-12-22 01:22:13
+### SIZE: 3390 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
 import type { GroupRow } from '../../api/types';
 import { number, percent, slotTime } from '../../lib/format';
@@ -1824,17 +1893,22 @@ export function RankList({
   name,
   detail,
   limit,
-  filter,
 }: {
   rows: GroupRow[];
   idKey: 'store_id' | 'product_id';
   name: string;
   detail: (r: GroupRow) => string;
   limit?: number;
-  filter?: number;
 }) {
   const max = Math.max(...rows.map((r) => r.lost_demand), 1e-9);
-  const param = idKey === 'store_id' ? 'store' : 'product';
+  const location = useLocation();
+  const param = idKey === 'store_id' ? 'group_store' : 'group_product';
+  const groupLink = (id: number) => {
+    const params = new URLSearchParams(location.search);
+    params.delete('group_store'); params.delete('group_product');
+    params.set(param, String(id));
+    return {pathname: location.pathname, search: params.toString(), hash: idKey === 'store_id' ? '#store-analytics' : '#product-analytics'};
+  };
   return (
     <table className="ledger ranking num" aria-label={'Рейтинг · ' + name} role="table">
       <thead role="rowgroup">
@@ -1854,7 +1928,7 @@ export function RankList({
         {rows.slice(0, limit).map((r) => (
           <tr role="row" key={r[idKey]}>
             <td role="cell">
-              <Link to={'/analytics?' + param + '=' + r[idKey] + (filter == null ? '' : '&' + (idKey === 'store_id' ? 'city' : 'category') + '=' + filter) + '#positions'}>
+              <Link to={groupLink(r[idKey]!)}>
                 {name} {r[idKey]} <ArrowUpRight className="inline" size={14} aria-hidden />
               </Link>
               <small>{detail(r)}</small>
@@ -1891,7 +1965,7 @@ export function RankList({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\components\middle\ShelfDay.tsx
-### SIZE: 22465 B   MODIFIED: 2026-12-22 20:45:28
+### SIZE: 25101 B   MODIFIED: 2026-12-23 04:30:27
 ════════════════════════════════════════════════════════════════════════
 
 import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
@@ -1901,8 +1975,9 @@ import { CYCLE_SLOTS, type Supply, type NightCoverage, type ImpactDay } from '..
 import { formatDay, formatFull, number, percent, slotTime } from '../../lib/format';
 import { Button, Message, Skeleton } from '../ui';
 
-type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; impact?: ImpactDay };
-type Series = 'baseline' | 'scenario';
+type MonthDay = { horizon: number; targetDate: string; baseline: number[]; scenario: number[]; purchase?: number[]; supplies?: number[]; impact?: ImpactDay };
+type Series = 'baseline' | 'scenario' | 'purchase' | 'supplies';
+const seriesKeys: Series[] = ['baseline','purchase','supplies','scenario'];
 type Layers = Record<Series | 'ribbon' | 'events', boolean>;
 const last = CYCLE_SLOTS - 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
@@ -1912,7 +1987,7 @@ const modelNotes: Record<NightCoverage, string> = {
 };
 
 function verticalScale(days: MonthDay[]) {
-  const peak = Math.max(4, ...days.flatMap(day => [...day.baseline, ...day.scenario]));
+  const peak = Math.max(4, ...days.flatMap(day => [...day.baseline, ...day.scenario, ...(day.purchase??[]), ...(day.supplies??[])]));
   const unit = 10 ** Math.floor(Math.log10(peak / 5));
   const step = Math.max(1, Math.round(([1, 2, 2.5, 5, 10].find(n => n * unit >= peak / 6) ?? 10) * unit));
   const top = Math.ceil(peak * 1.035 / step) * step;
@@ -1922,9 +1997,9 @@ function verticalScale(days: MonthDay[]) {
   };
 }
 
-function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, playing }: {
+function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, playing, scenarioLabel, baselineLabel }: {
   days: MonthDay[]; whole: boolean; day: number; slot: number; supplies: Supply[];
-  layers: Layers; select: (value: number) => void; playing: boolean;
+  layers: Layers; select: (value: number) => void; playing: boolean; scenarioLabel: string; baselineLabel: string;
 }) {
   const uid = useId().replaceAll(':', '');
   const [hover, setHover] = useState<number | null>(null);
@@ -1941,10 +2016,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
 
   // Суточные базовые прогнозы и последовательный сценарий с переносом.
   const coords = (day: MonthDay, i: number, series: Series) =>
-    day[series].map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
-  const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario')}));
-  const path = (key: Series) => lines.map(d => 'M' + d[key].join(' L')).join(' ');
-  const joins = (key: Series) => lines.slice(1).map((d,i) => days[i+1].horizon === days[i].horizon + 1
+    (day[series]??[]).map((v,h) => x(i * CYCLE_SLOTS + h).toFixed(4) + ' ' + y(v).toFixed(4));
+  const lines = days.map((d,i) => ({baseline: coords(d,i,'baseline'), scenario: coords(d,i,'scenario'), purchase: coords(d,i,'purchase'), supplies: coords(d,i,'supplies')}));
+  const path = (key: Series) => lines.filter(d=>d[key].length).map(d => 'M' + d[key].join(' L')).join(' ');
+  const joins = (key: Series) => lines.slice(1).map((d,i) => days[i+1].horizon === days[i].horizon + 1 && lines[i][key].length && d[key].length
     ? 'M' + lines[i][key][last] + ' L' + d[key][0] : '').join(' ');
   const ribbon = layers.ribbon && layers.baseline && layers.scenario
     ? lines.map(d => 'M' + d.scenario.join(' L') + ' L' + [...d.baseline].reverse().join(' L') + ' Z').join(' ') : '';
@@ -1979,15 +2054,15 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   // Размещаем подсказку со свободной стороны курсора, над или под рядом.
   const tipRight = chartX > 50;
   const tipSample = Math.round(count * .4);
-  const side = (series: Series) => days.flatMap(d => d[series]).slice(
+  const side = (series: Series) => days.flatMap(d => d[series]??[]).slice(
     tipRight ? Math.max(0,probe-tipSample) : probe, tipRight ? probe+1 : probe+tipSample+1
   ).map(y);
   const upper = layers.scenario ? side('scenario') : [];
   const lower = layers.baseline ? side('baseline') : [];
   const space = Math.min(...lower) - Math.max(...upper);
-  const between = !whole && upper.length && lower.length && space > 52;
+  const between = !whole && !active?.purchase && upper.length && lower.length && space > 52;
   const centerY = between ? Math.max(...upper) + space / 2 : undefined;
-  const visible = [...upper, ...lower];
+  const visible = [...upper, ...lower, ...(layers.purchase?side('purchase'):[]), ...(layers.supplies?side('supplies'):[])];
   const tipBelow = !between && visible.filter(y => y < 48).length > visible.length / 2;
   return <div className={'aw-supply-plot ' + (whole ? 'aw-month-plot' : 'aw-day-plot')}
     data-days={days.length} data-points={count} data-dense={days.length>14}
@@ -2019,7 +2094,7 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
       </defs>
       {ribbon && <path className="sh-ribbon" d={ribbon} fill={'url(#'+uid+')'}/>}
       {area && <path d={area} fill={'url(#'+uid+')'} opacity=".55"/>}
-      {(['baseline','scenario'] as const).map(key => layers[key] &&
+      {seriesKeys.map(key => layers[key] && days.some(d=>d[key]?.length) &&
         <g key={key} className={'sh-line sh-'+key} fill="none" strokeLinecap="round" strokeLinejoin="round">
           <path data-series={key} d={path(key)} vectorEffect="non-scaling-stroke"/>
           {whole && <path d={joins(key)} opacity=".75" vectorEffect="non-scaling-stroke"/>}
@@ -2040,8 +2115,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
         style={{[tipRight ? 'right':'left']:'min(calc(100% - var(--tip-width)), calc('+(tipRight?100-chartX:chartX)+'% + 13px))',
           ...(centerY === undefined ? {} : {top:centerY+'%', transform:'translateY(-50%)'})}}>
         <div className="sh-tip-head"><span>День {active.horizon} · {formatDay(active.targetDate)}</span><b>{slotTime(hour)}</b></div>
-        {layers.scenario && <div className="sh-tip-value sh-adjusted"><i/>С поставками<b>{number(adjusted)}</b></div>}
-        {layers.baseline && <div className="sh-tip-value sh-base"><i/>Без поставок<b>{number(base)}</b></div>}
+        {layers.scenario && <div className="sh-tip-value sh-adjusted"><i/>{scenarioLabel}<b>{number(adjusted)}</b></div>}
+        {layers.baseline && <div className="sh-tip-value sh-base"><i/>{baselineLabel}<b>{number(base)}</b></div>}
+        {layers.purchase && active.purchase && <div className="sh-tip-value sh-purchase"><i/>Только закупка<b>{number(active.purchase[hour])}</b></div>}
+        {layers.supplies && active.supplies && <div className="sh-tip-value sh-timed"><i/>Только пополнения<b>{number(active.supplies[hour])}</b></div>}
         {layers.baseline && layers.scenario && <div className="sh-tip-value sh-blue"><i/>Прирост наличия<b>+{number(Math.max(0,adjusted-base))}</b></div>}
         <div className="sh-tip-foot">
           <span>{change===null ? 'Начало дня' : 'За час '+(change>0?'+':'')+number(change)}</span>
@@ -2055,10 +2132,10 @@ function AvailabilityPlot({ days, whole, day, slot, supplies, layers, select, pl
   </div>;
 }
 
-export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
+export function ShelfDay({ report, slot, onChange, baseline, scenario, purchase, supplyOnly, purchaseActive, purchaseClosed, supplyClosed, covered, reserve, carryIn, waitingForPeriod, supplies, scope, night,
   month, impact, horizon, requestedHorizon, requestedDate, maxDays, onPeriodChange, monthError, retryMonth }: {
   report: Report; slot: number; onChange: (slot: number) => void;
-  baseline: number[]; scenario: number[]; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
+  baseline: number[]; scenario: number[]; purchase?:number[]; supplyOnly?:number[]; purchaseActive:boolean; purchaseClosed:number; supplyClosed:number; covered: number; reserve: number; carryIn: number; waitingForPeriod: boolean; supplies: Supply[]; scope: string; night:NightCoverage;
   month?:MonthDay[]; impact?:ImpactDay; horizon:number; requestedHorizon:number; requestedDate:string; maxDays:number;
   onPeriodChange:(day:number,hour:number)=>void; monthError?:string; retryMonth:()=>void;
 }) {
@@ -2067,16 +2144,16 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
   const [zoom, setZoom] = useState(maxDays);
   const [start, setStart] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [layers, setLayers] = useState<Layers>({baseline:true, scenario:true, ribbon:true, events:true});
+  const [layers, setLayers] = useState<Layers>({baseline:true, scenario:true, purchase:true, supplies:true, ribbon:true, events:true});
   const pending = requestedHorizon !== horizon;
   const day = whole ? requestedHorizon : horizon;
   const date = whole ? requestedDate : report.target_date;
   const sliderMax = whole ? maxDays*CYCLE_SLOTS-1 : last;
   const sliderValue = whole ? (day-1)*CYCLE_SLOTS+slot : slot;
-  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact};
+  const selected = whole ? month?.find(d => d.horizon === day) : {baseline,scenario,impact,purchase,supplies:supplyOnly};
   const first = clamp(start, Math.max(0,day-zoom), Math.min(day-1,Math.max(0,maxDays-zoom)));
   const days = whole ? (month??[]).filter(d => d.horizon>first && d.horizon<=first+zoom)
-    : [{horizon, targetDate:report.target_date, baseline, scenario}];
+    : [{horizon, targetDate:report.target_date, baseline, scenario, purchase, supplies:supplyOnly}];
   // При перетаскивании оставляем видимое окно неподвижным, пока курсор внутри него.
   useEffect(() => { if (whole && first !== start) setStart(first); }, [first,start,whole]);
 
@@ -2104,6 +2181,8 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     return () => document.removeEventListener('visibilitychange',pause);
   }, []);
   const enabled = supplies.filter(s=>s.enabled && s.qty>0).sort((a,b)=>a.slot-b.slot);
+  const baselineLabel = purchaseActive ? 'Без закупки и поставок' : 'Без поставок';
+  const scenarioLabel = purchaseActive ? (enabled.length ? 'Закупка + поставки' : 'С доп. закупкой') : 'С поставками';
   const next = enabled.find(s=>s.slot>slot);
   const capacity = enabled.filter(s=>s.slot<=slot).reduce((sum,s)=>sum+s.qty,0);
   const tomorrow = !next && horizon<maxDays ? enabled[0] : undefined;
@@ -2140,11 +2219,19 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     </div>
     <div className="sh-legend" role="group" aria-label="Линии графика">
       <button type="button" className="sh-base" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}>
-        <span><i/>Без поставок</span><strong className="aw-label-base">{number(selected?.baseline[slot])}</strong>
+        <span><i/>{baselineLabel}</span><strong className="aw-label-base">{number(selected?.baseline[slot])}</strong>
       </button>
       <button type="button" className="sh-adjusted" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}>
-        <span><i/>С поставками</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
+        <span><i/>{scenarioLabel}</span><strong className="aw-label-scenario">{number(selected?.scenario[slot])}</strong>
       </button>
+      {selected?.purchase && selected?.supplies && <>
+        <button type="button" className="sh-purchase" aria-pressed={layers.purchase} onClick={()=>toggle('purchase')}>
+          <span><i/>Только доп. закупка</span><strong className="aw-label-purchase">{number(selected.purchase[slot])}</strong>
+        </button>
+        <button type="button" className="sh-timed" aria-pressed={layers.supplies} onClick={()=>toggle('supplies')}>
+          <span><i/>Только пополнения</span><strong className="aw-label-timed">{number(selected.supplies[slot])}</strong>
+        </button>
+      </>}
     </div>
     <div className="sh-loss" aria-label="Ожидаемые потери продаж" aria-live={playing?'off':'polite'}>
       <div className="sh-loss-heading" title="Ожидаемый спрос по категории при наличии × число отсутствующих позиций. В нормализованных единицах датасета.">
@@ -2154,11 +2241,11 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
         ? <div className="sh-legend sh-loss-values" role="group" aria-label="Сценарии потерь продаж">
           <button type="button" className="sh-base sh-loss-item" aria-pressed={layers.baseline} onClick={()=>toggle('baseline')}
             title="Показать или скрыть линию без поставок на графике">
-            <span><i aria-hidden="true"/>Без поставок</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
+            <span><i aria-hidden="true"/>{baselineLabel}</span><strong>{number((whole?selected.impact.periodBaselineLoss:selected.impact.baselineLoss)[slot],1)}</strong>
           </button>
           <button type="button" className="sh-adjusted sh-loss-item" aria-pressed={layers.scenario} onClick={()=>toggle('scenario')}
-            title="Показать или скрыть линию с поставками на графике">
-            <span><i aria-hidden="true"/>С поставками</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
+            title="Показать или скрыть итоговый сценарий на графике">
+            <span><i aria-hidden="true"/>{scenarioLabel}</span><strong>{number((whole?selected.impact.periodScenarioLoss:selected.impact.scenarioLoss)[slot],1)}</strong>
           </button>
         </div>
         : <small className="sh-loss-missing">{!selected?.impact || waitingForPeriod ? 'Ожидание расчёта периода' : 'Модель спроса недоступна · обновите recovery'}</small>}
@@ -2180,7 +2267,7 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     {whole && monthError ? <div className="sh-feedback"><Message title="Месячный график недоступен" action={<Button onClick={retryMonth}>Повторить</Button>}>{monthError}</Message></div>
       : !days.length ? <div className="sh-feedback" role="status" aria-label="Загрузка графика на весь период"><Skeleton className="h-64"/></div>
       : <AvailabilityPlot key={whole?'month':'day'} days={days} whole={whole} day={day} slot={slot} supplies={enabled}
-          layers={layers} select={manual} playing={playing}/>}
+          layers={layers} select={manual} playing={playing} scenarioLabel={scenarioLabel} baselineLabel={baselineLabel}/>}
     <div className="sh-slider">
       <button type="button" className="sh-play" aria-label={playing?'Пауза':'Проиграть по часам'}
         disabled={!selected || (whole && !!monthError)} onClick={()=>{
@@ -2199,19 +2286,20 @@ export function ShelfDay({ report, slot, onChange, baseline, scenario, covered, 
     </div>
     {pending && <p className="sh-pending" role="status">Загрузка выбранного дня · показатели пока за {formatFull(report.target_date)}</p>}
     <div className="aw-hour-stats" aria-live={playing?'off':'polite'}>
-      <div className="sh-base"><small>Без поставок</small>
+      <div className="sh-base"><small>{baselineLabel}</small>
         <strong className="aw-hour-bad-val">{number(baseline[slot])}</strong>
         <div>{tag(baseline[slot])} Базовый прогноз</div></div>
-      <div className="sh-adjusted"><small>С поставками</small>
+      <div className="sh-adjusted"><small>{scenarioLabel}</small>
         <strong className="aw-hour-ok-val">{number(scenario[slot])}</strong>
         <div>{tag(scenario[slot])} Сценарий</div></div>
       <div className="sh-blue"><small>Закрыто дефицита</small>
         <strong className="aw-hour-supply-val">{number(covered)}</strong>
-        <div>{carryIn ? 'С учётом переноса' : capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
+        <div>{purchaseActive ? <>Закупка {number(purchaseClosed)} · поставки {number(supplyClosed)}</> : carryIn ? 'С учётом переноса' : capacity ? 'Из '+number(capacity)+' поз.' : 'Нет пополнений'}</div></div>
       <div><small>След. пополнение</small>
         <strong className="aw-hour-next">{upcoming?slotTime(upcoming.slot):'—'}</strong>
         <div>{upcoming ? '+'+number(upcoming.qty)+' поз. · '+(tomorrow?'завтра':'через '+(upcoming.slot-slot)+' ч') : enabled.length?'До конца периода нет':'Все отключены'}</div></div>
     </div>
+    {purchaseActive && enabled.length>0 && !waitingForPeriod && <p className="sh-combined-note">Итоговый сценарий учитывает доп. закупку, затем почасовые поставки по оставшемуся дефициту. {supplyClosed===0 && purchaseClosed>0 && reserve>0 && <>К выбранному часу дополнительного эффекта от поставок нет; неиспользованный объём остаётся в резерве.</>}</p>}
     <p className="aw-hour-reserve">{waitingForPeriod ? 'Перенос резерва недоступен без месячного прогноза' : <>К {slotTime(slot)}: пополнение <b>{number(capacity)}</b> · перенос <b>{number(carryIn)}</b> · свободный резерв <b>{number(reserve)}</b> поз.</>}</p>
   </section>;
 }
@@ -2305,13 +2393,15 @@ export function AnalyticsHorizon({ displayedDate }: { displayedDate?: string }) 
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\AnalyticsKpis.tsx
-### SIZE: 5304 B   MODIFIED: 2026-12-21 23:54:02
+### SIZE: 5720 B   MODIFIED: 2026-12-23 03:34:35
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, type CSSProperties } from 'react';
 import { Layers3, TriangleAlert, Clock3, BellRing, TrendingDown, type LucideIcon } from 'lucide-react';
 import type { AnalyticsSnapshot, AnalyticsTrend } from '../../api/types';
 import { formatFull, formatShort, number, percent } from '../../lib/format';
+
+import { lossAfterPurchase } from './purchaseScenario';
 
 type Key = 'observed_pairs' | 'observed_stockouts' | 'observed_hours' | 'alerts' | 'loss_rate';
 
@@ -2350,22 +2440,24 @@ function Delta({ current, previous, rate, neutral }: {current:number|null; previ
   </span>;
 }
 
-export function AnalyticsKpis({data,threshold}:{data:AnalyticsSnapshot;threshold:number}) {
+export function AnalyticsKpis({data,threshold,purchasePercent=0}:{data:AnalyticsSnapshot;threshold:number;purchasePercent?:number}) {
   const s=data.summary,d=data.dashboard;
   const date=formatFull(data.target_date);
+  const loss=lossAfterPurchase(s.demand,s.lost_demand,purchasePercent);
+  const trend=purchasePercent>0 ? d.trend.map((p,i)=>({...p,loss_rate:p.loss_rate==null?null:i===d.trend.length-1?(s.demand?loss/s.demand:null):Math.max(0,p.loss_rate-(1-p.loss_rate)*purchasePercent/100)})) : d.trend;
   const items:{key:Key;label:string;value:number|null;sub:string;Icon:LucideIcon;color:string;rate?:boolean}[]=[
     {key:'observed_pairs',label:'Позиций отслеживается',value:data.observed_pairs,sub:number(d.observed_stores)+' магазинов · '+number(d.observed_categories)+' категорий',Icon:Layers3,color:'var(--s1)'},
     {key:'observed_stockouts',label:'Позиции с дефицитом',value:data.observed_stockouts,sub:(data.observed_pairs && data.observed_stockouts!==null ? percent(data.observed_stockouts/data.observed_pairs,1)+' ассортимента' : 'Факт неизвестен')+' · '+date,Icon:TriangleAlert,color:'var(--s4)'},
     {key:'observed_hours',label:'Часы без товара',value:data.observed_hours,sub:(data.observed_stockouts && data.observed_hours!==null ? number(data.observed_hours/data.observed_stockouts,1)+' ч на позицию с дефицитом' : (data.day_curve.length===24?'За полный цикл':'За контрольный интервал'))+' · '+date,Icon:Clock3,color:'var(--s2)'},
     {key:'alerts',label:'Предупреждения',value:s.alerts,sub:'Риск от '+percent(threshold,1)+' · '+date,Icon:BellRing,color:'var(--s3)'},
-    {key:'loss_rate',label:'Ожидаемые потери спроса',value:s.demand?s.lost_demand/s.demand:null,sub:number(s.lost_demand,2)+' норм. ед. · '+date,Icon:TrendingDown,color:'var(--violet)',rate:true},
+    {key:'loss_rate',label:'Ожидаемые потери спроса',value:s.demand?loss/s.demand:null,sub:number(loss,2)+' норм. ед. · '+(purchasePercent>0?'с закупкой · ':'')+date,Icon:TrendingDown,color:'var(--violet)',rate:true},
   ];
   return <dl className="stats num analytics-kpis" aria-label="Ключевые показатели">
     {items.map(({key,label,value,sub,Icon,color,rate})=><div key={key} className="stat ak-card" style={{'--ak-color':color} as CSSProperties}>
       <dt><span><Icon size={17} aria-hidden/></span>{label}</dt>
       <dd>{rate?percent(value,1):number(value)}</dd>
-      <dd className="ak-meta"><Delta current={value} previous={d.trend.at(-2)?.[key]} rate={!!rate} neutral={key==='observed_pairs'}/><span className="ak-sub">{sub}</span></dd>
-      <dd className="ak-chart"><Sparkline series={d.trend} keyName={key} label={label}/></dd>
+      <dd className="ak-meta"><Delta current={value} previous={trend.at(-2)?.[key]} rate={!!rate} neutral={key==='observed_pairs'}/><span className="ak-sub">{sub}</span></dd>
+      <dd className="ak-chart"><Sparkline series={trend} keyName={key} label={label}/></dd>
     </div>)}
   </dl>;
 }
@@ -2477,17 +2569,53 @@ export function AvailabilityCard({report,categories,category,onCategory,forecast
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: src\features\analytics\purchaseScenario.ts
+### SIZE: 1522 B   MODIFIED: 2026-12-23 04:30:27
+════════════════════════════════════════════════════════════════════════
+
+import type { AvailabilityCategory, AvailabilityCounts } from '../../api/types';
+
+/** Ordinary procurement is the demand already covered by ML, in normalized
+ * units. The additional budget is allocated proportionally to daily lost
+ * demand across the network; counts are expectations, not physical units. */
+export function purchaseBalance(demand: number, loss: number, percent: number) {
+  const valid = [demand, loss, percent].every(Number.isFinite);
+  const ordinary = valid ? Math.round(Math.max(0, demand - Math.max(0, loss)) * 100) / 100 : 0;
+  const budget = valid ? Math.round(ordinary * Math.max(0, percent)) / 100 : 0;
+  const covered = valid ? Math.min(Math.max(0, loss), budget) : 0;
+  return {budget, covered, reserve: Math.max(0, budget - covered),
+    coverage: valid && loss > 0 ? covered / loss : 0};
+}
+
+export function purchaseCoverage(demand: number, loss: number, percent: number) {
+  return purchaseBalance(demand, loss, percent).coverage;
+}
+
+export function applyPurchaseCoverage(categories: AvailabilityCategory[], coverage: number): AvailabilityCategory[] {
+  if (!(coverage > 0)) return categories;
+  return categories.map(c => ({...c, forecast: c.forecast.map(([ok, risk, out, unknown]): AvailabilityCounts => {
+    const restored = out * Math.min(1, coverage);
+    return [ok + restored, risk, Math.max(0, out - restored), unknown];
+  })}));
+}
+
+export function lossAfterPurchase(demand: number, loss: number, percent: number) {
+  return loss * (1 - purchaseCoverage(demand, loss, percent));
+}
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\analytics\SupplyControls.tsx
-### SIZE: 4246 B   MODIFIED: 2026-12-22 20:27:38
+### SIZE: 4658 B   MODIFIED: 2026-12-23 04:30:27
 ════════════════════════════════════════════════════════════════════════
 
 import type { RecoveryProfile, RecoveryScope } from '../../api/types';
 import type { Supply } from './supplyScenario';
 import { formatShort, number, slotTime } from '../../lib/format';
 
-export function SupplyControls({supplies, meanWait, profile, recovery, scope, slot, maxPairs, covered, reserve, carryIn, waitingForPeriod, onChange}:{
+export function SupplyControls({supplies, meanWait, profile, recovery, scope, slot, maxPairs, covered, purchaseClosed, supplyClosed, reserve, carryIn, waitingForPeriod, onChange}:{
   supplies:Supply[]; meanWait:number|null; profile?:RecoveryScope; recovery:RecoveryProfile|null;
-  scope:string;slot:number;maxPairs:number;covered:number;reserve:number;carryIn:number;waitingForPeriod:boolean;onChange:(rows:Supply[])=>void;
+  scope:string;slot:number;maxPairs:number;covered:number;purchaseClosed?:number;supplyClosed:number;reserve:number;carryIn:number;waitingForPeriod:boolean;onChange:(rows:Supply[])=>void;
 }) {
   const count=supplies.filter(s=>s.enabled).length;
   const arrived=supplies.filter(s=>s.enabled&&s.slot<=slot).length;
@@ -2517,7 +2645,8 @@ export function SupplyControls({supplies, meanWait, profile, recovery, scope, sl
             onChange={e=>update(i,{qty:Math.max(0,Math.min(maxPairs,Math.trunc(Number(e.target.value)||0)))})}/></label>
         </div>)}
       </div>
-      <p className="aw-supply-note"><span className="num">{waitingForPeriod ? 'Для переноса резерва необходим месячный прогноз. Пока показан базовый срез.' : <>К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. за день. Перенос с прошлых дней {number(carryIn)} · закрыто {number(covered)} · резерв {number(reserve)} поз.</>}</span>
+      <p className="aw-supply-note"><span className="num">{waitingForPeriod ? 'Для переноса резерва необходим месячный прогноз. Пока показан базовый срез.' : <>К {slotTime(slot)}: {arrived} из {count} включённых · {number(capacity)} поз. за день. Перенос с прошлых дней {number(carryIn)} · закрыто {number(covered)} · резерв {number(reserve)} поз.
+          {purchaseClosed!==undefined&&<> Из закрытого: закупка <b>{number(purchaseClosed)}</b> · почасовые поставки <b>{number(supplyClosed)}</b> поз.{supplyClosed===0&&reserve>0&&purchaseClosed>0&&<> Неиспользованное пополнение остаётся в резерве.</>}</>}</>}</span>
 </p>
   </section>;
 }
@@ -2679,6 +2808,425 @@ export function scenarioImpact(days: {targetDate:string; rows:AvailabilityCatego
     }
     return result;
   });
+}
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\features\forecast\forecast.css
+### SIZE: 11273 B   MODIFIED: 2026-12-23 03:23:23
+════════════════════════════════════════════════════════════════════════
+
+/* Only the Forecast route imports this stylesheet. */
+.forecast-planning {min-width:0;}
+.forecast-planning .fp-nav {display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding:5px;border:1px solid var(--line);border-radius:13px;background:var(--surface);}
+.forecast-planning .fp-nav a {padding:8px 14px;border-radius:8px;color:var(--muted);font-size:13px;font-weight:600;}
+.forecast-planning .fp-nav a:hover,.forecast-planning .fp-nav a:focus-visible {background:var(--leaf-soft);color:var(--leaf);}
+.forecast-planning [id^="forecast-"] {scroll-margin-top:100px;}
+.forecast-planning .fp-order-summary {border:1px solid var(--line);border-radius:17px;background:var(--surface);overflow:hidden;}
+.forecast-planning .fp-order-intro {padding:22px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:linear-gradient(115deg,var(--leaf-soft),var(--surface) 85%);}
+.forecast-planning .fp-eyebrow {color:var(--leaf);display:flex;gap:8px;align-items:center;font-size:12px;font-weight:650;}
+.forecast-planning .fp-order-intro h2 {font:650 clamp(20px,2.4vw,27px)/1.25 'Golos Text Variable',sans-serif;letter-spacing:-.03em;margin:8px 0;}
+.forecast-planning .fp-order-intro p {font-size:13px;color:var(--muted);}
+.forecast-planning .fp-jump {display:flex;gap:8px;align-items:center;font-size:13px;color:var(--leaf);font-weight:600;}
+.forecast-planning .fp-order-kpis {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);}
+.forecast-planning .fp-order-kpis>div {display:flex;flex-direction:column;gap:7px;min-width:0;padding:16px 19px;border-right:1px solid var(--line);}
+.forecast-planning .fp-order-kpis>div:last-child {border:0;}
+.forecast-planning .fp-order-kpis span {display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);}
+.forecast-planning .fp-order-kpis strong {font:650 clamp(20px,2.1vw,30px)/1.2 'Golos Text Variable',sans-serif;letter-spacing:-.045em;overflow-wrap:anywhere;}
+.forecast-planning .fp-order-kpis small {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-proc-grid {display:grid;grid-template-columns:minmax(280px,.34fr) minmax(0,1fr);gap:16px;align-items:start;}
+.forecast-planning .fp-scale {display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin:3px 0 15px;}
+.forecast-planning .fp-math {border:1px solid var(--line);border-radius:12px;background:var(--sunken);overflow:hidden;}
+.forecast-planning .fp-math>div {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;border-bottom:1px solid var(--line);font-size:13px;}
+.forecast-planning .fp-math span {color:var(--muted);}
+.forecast-planning .fp-math .fp-math-total {background:var(--leaf-soft);border:0;color:var(--leaf);}
+.forecast-planning .fp-math-total b {font-size:19px;}
+.forecast-planning .fp-unit-note {display:flex;align-items:flex-start;gap:9px;color:var(--muted);font-size:12px;line-height:1.55;margin:13px 0;}
+.forecast-planning .fp-unit-note svg {color:var(--s2);flex-shrink:0;margin-top:2px;}
+.forecast-planning .fp-formula {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-formula summary {color:var(--leaf);cursor:pointer;font-weight:600;}
+.forecast-planning .fp-formula p {margin-top:8px;line-height:1.6;}
+.forecast-planning .fp-table-tools {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;}
+.forecast-planning .fp-search {flex:1;min-width:180px;display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:12px;height:40px;padding:0 12px;color:var(--muted);}
+.forecast-planning .fp-search input {width:100%;min-width:0;font-size:13px;color:var(--ink);background:transparent;}
+.forecast-planning .fp-check {display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;white-space:nowrap;}
+.forecast-planning .fp-check input {accent-color:var(--leaf);width:15px;height:15px;}
+.forecast-planning .fp-table-summary {display:flex;align-items:center;justify-content:space-between;gap:8px 18px;flex-wrap:wrap;background:var(--sunken);color:var(--muted);padding:11px 14px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;font-size:12px;}
+.forecast-planning .fp-table-summary b {color:var(--ink);}
+.forecast-planning .fp-table-scroll,.forecast-planning .fp-ranking-scroll {max-width:100%;overflow-x:auto;}
+.forecast-planning .fp-order-table {width:100%;min-width:750px;border-collapse:collapse;font-size:13px;}
+.forecast-planning .fp-order-table th {text-align:right;color:var(--muted);font-size:12px;font-weight:550;padding:9px 11px;background:var(--sunken);border-bottom:1px solid var(--line);white-space:nowrap;}
+.forecast-planning .fp-order-table td {text-align:right;padding:10px 11px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap;}
+.forecast-planning .fp-order-table :is(td,th):nth-child(-n+2) {text-align:left;}
+.forecast-planning .fp-order-table tbody tr:hover {background:var(--sunken);}
+.forecast-planning .fp-order-table small {display:block;font-size:11px;color:var(--muted);margin-top:3px;}
+.forecast-planning .fp-risk {display:inline-flex;font-weight:650;color:var(--muted);}
+.forecast-planning .fp-risk-high {color:var(--beet);background:var(--beet-soft);border-radius:6px;padding:3px 7px;}
+.forecast-planning .fp-quantity {width:105px;height:35px;text-align:right;font-variant-numeric:tabular-nums;}
+.forecast-planning .fp-order-cell b {color:var(--leaf);font-size:15px;}
+.forecast-planning .fp-table-foot {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:13px;}
+.forecast-planning .fp-table-foot p {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-table-foot>div {display:flex;align-items:center;gap:10px;font-size:13px;}
+@media(max-width:1100px){.forecast-planning .fp-proc-grid{grid-template-columns:minmax(0,1fr);}}
+@media(max-width:850px){.forecast-planning .fp-order-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}.forecast-planning .fp-order-kpis>div:nth-child(-n+2){border-bottom:1px solid var(--line);}.forecast-planning .fp-order-kpis>div:nth-child(even){border-right:0;}}
+@media(max-width:480px){.forecast-planning .fp-order-intro{padding:16px;}.forecast-planning .fp-order-kpis>div{padding:12px;}.forecast-planning .fp-order-kpis span{font-size:11px;}.forecast-planning .fp-table-tools>*:not(.fp-check){width:100%;}.forecast-planning .fp-nav a{padding:6px 9px;}}
+.forecast-planning .fp-coverage {display:grid;gap:8px;margin:0 0 16px;}
+.forecast-planning .fp-coverage-top {display:flex;justify-content:space-between;align-items:center;font-size:13px;}
+.forecast-planning .fp-coverage-top strong {color:var(--leaf);font-size:20px;}
+.forecast-planning .fp-coverage-track {height:10px;display:flex;overflow:hidden;border-radius:8px;background:var(--line);}
+.forecast-planning .fp-coverage-legend {display:grid;grid-template-columns:8px 1fr auto;align-items:center;gap:8px;color:var(--muted);font-size:11px;}
+.forecast-planning .fp-coverage-legend i {width:8px;height:8px;border-radius:2px;}
+.forecast-planning .fp-coverage-legend b {color:var(--ink);font-weight:550;}
+@media(min-width:1200px){
+  .forecast-planning .scenario-fields {grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;}
+  .forecast-planning .scenario-fields>label>select {width:100%;}
+  .forecast-planning .scenario-fields>label>input {width:100%;min-width:0;}
+}
+.forecast-planning .fp-order-intro {padding-block:17px;}
+/* Tables scroll inside their own panel; the surrounding page never widens. */
+.forecast-planning .fp-proc-grid > .panel {min-width:0;}
+.forecast-planning .fp-table-scroll {max-height:520px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:8px;}
+.forecast-planning .fp-order-table th {position:sticky;top:0;z-index:1;}
+.forecast-planning .fp-risk-filter {display:flex;align-items:end;gap:12px;flex:1 1 100%;min-width:0;}
+.forecast-planning .fp-risk-filter>label:first-child {flex:1;min-width:140px;}
+.forecast-planning .fp-risk-filter input[type=range] {width:100%;height:34px;min-width:0;}
+.forecast-planning .fp-risk-filter .fp-check {white-space:normal;min-height:34px;flex-wrap:nowrap;}
+.forecast-planning .fp-risk-filter .fp-check input {flex-shrink:0;}
+@media(max-width:480px){.forecast-planning .fp-risk-filter{flex-direction:column;align-items:stretch;gap:4px;}.forecast-planning .fp-risk-filter>label:first-child{min-width:0;}}
+
+/* One purchase planning card: controls and the effect share the same selection. */
+.forecast-planning .fp-proc-grid {grid-template-columns:minmax(0,1fr);}
+.forecast-planning .fp-order-body {display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);border-top:1px solid var(--line);}
+.forecast-planning .fp-order-controls,.forecast-planning .fp-order-effect {padding:20px;min-width:0;}
+.forecast-planning .fp-order-controls {border-right:1px solid var(--line);}
+.forecast-planning .fp-order-body h3 {font-family:inherit;font-weight:650;font-size:15px;margin-bottom:16px;}
+.forecast-planning .fp-order-controls input[type=range] {width:100%;margin-top:5px;}
+.forecast-planning .fp-plan-volume {display:grid;gap:7px;margin-bottom:15px;}
+.forecast-planning .fp-plan-volume label,.forecast-planning .fp-plan-volume small {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-order-limit-row {display:flex;gap:8px;align-items:center;}
+.forecast-planning .fp-order-limit-row input {min-width:0;flex:1;width:100%;}
+.forecast-planning .fp-effect-kpis {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:20px;}
+.forecast-planning .fp-effect-kpis>div {min-width:0;background:var(--sunken);border:1px solid var(--line);border-radius:11px;padding:12px;display:grid;gap:5px;}
+.forecast-planning .fp-effect-kpis span,.forecast-planning .fp-effect-kpis small {font-size:12px;color:var(--muted);}
+.forecast-planning .fp-effect-kpis strong {font-size:clamp(17px,2vw,24px);font-weight:650;letter-spacing:-.03em;overflow-wrap:anywhere;}
+.forecast-planning .fp-effect-status {font-size:13px;border-radius:10px;padding:12px;background:var(--leaf-soft);color:var(--leaf);}
+.forecast-planning .fp-effect-status[data-short=true] {background:var(--beet-soft);color:var(--beet);}
+.forecast-planning .fp-text-reserve {color:var(--s3);}
+.forecast-planning .fp-effect-status[data-reserve=true] {background:color-mix(in srgb,var(--s3) 14%,var(--surface));color:var(--s3);}
+.forecast-planning .fp-effect-note {margin-top:9px;color:var(--muted);font-size:12px;}
+.forecast-planning .fp-order-notes {padding:12px 20px 16px;border-top:1px solid var(--line);}
+.forecast-planning .fp-order-notes .fp-unit-note {margin:0 0 8px;}
+@media(max-width:850px){
+  .forecast-planning .fp-order-body {grid-template-columns:minmax(0,1fr);}
+  .forecast-planning .fp-order-controls {border-right:0;border-bottom:1px solid var(--line);}
+}
+@media(max-width:480px){
+  .forecast-planning .fp-order-controls,.forecast-planning .fp-order-effect,.forecast-planning .fp-order-notes {padding:14px;}
+  .forecast-planning .fp-effect-kpis {gap:5px;}
+  .forecast-planning .fp-effect-kpis>div {padding:8px;}
+  .forecast-planning .fp-effect-kpis span,.forecast-planning .fp-effect-kpis small {font-size:11px;}
+  .forecast-planning .fp-coverage-top strong {font-size:16px;}
+}
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\features\forecast\procurement.ts
+### SIZE: 7189 B   MODIFIED: 2026-12-23 00:40:11
+════════════════════════════════════════════════════════════════════════
+
+import { useQuery } from '@tanstack/react-query';
+import { exportUrl } from '../../api/client';
+import type { PredictionPage, ScenarioQuery, ScenarioResult } from '../../api/types';
+import { parseRiskCsv } from '../risks/riskExcel';
+import { slotTime } from '../../lib/format';
+
+export interface ProcurementRow {
+  date: string; city: number; store: number; product: number;
+  risk: number; onset: string; demand: number; loss: number;
+}
+export interface OrderRow extends ProcurementRow {
+  key: string; confirmed: number; suggested: number; covered: number; remaining: number;
+}
+export const rowKey = (r: ProcurementRow) => [r.date,r.store,r.product].join(':');
+export const nonnegative = (n: number) => Number.isFinite(n) ? Math.max(0,n) : 0;
+// Model loss is already probability-weighted. Do not multiply by risk a second time.
+export function planOrders(rows: ProcurementRow[], reserve: number, confirmed: Record<string, number>): OrderRow[] {
+  return rows.map(r => {
+    const key = rowKey(r);
+    const loss = nonnegative(r.loss);
+    const existing = nonnegative(confirmed[key] ?? 0);
+    // Round up to 0.01 normalized unit; this is not a physical pack quantity.
+    const gap = Math.max(0, loss * (1 + nonnegative(reserve)/100) - existing);
+    const suggested = gap > 0 ? Math.max(0, Math.ceil(gap*100 - 1e-8)/100) : 0;
+    return {...r, loss, key, confirmed: existing, suggested, covered: Math.min(loss, existing), remaining: Math.max(0,loss-existing)};
+  });
+}
+// Largest-remainder allocation in integer hundredths. The same amount is
+// used in the summary, each store/SKU row and the exported plan.
+function distributeCents(weights:number[], budget:number) {
+  const total=weights.reduce((a,b)=>a+b,0);
+  if(!total || !budget) return weights.map(()=>0);
+  if(budget===total) return weights;
+  const exact=weights.map(n=>n*budget/total);
+  const units=exact.map(Math.floor);
+  const rank=exact.map((n,i)=>({i,f:n-units[i]})).sort((a,b)=>b.f-a.f||a.i-b.i);
+  let left=budget-units.reduce((a,b)=>a+b,0);
+  for(const {i} of rank) if(left>0 && weights[i]>0) {units[i]++;left--;}
+  return units;
+}
+const cents=(n:number)=>Math.round(nonnegative(n)*100);
+const totalCents=(rows:OrderRow[])=>rows.reduce((sum,r)=>sum+cents(r.suggested),0);
+export const baseOrderAmount=(rows:OrderRow[])=>totalCents(rows)/100;
+// The dataset has no ordinary purchase quantities. Demand already covered
+// by the baseline ML forecast is the proxy for ordinary replenishment.
+// Extra confirmed replenishments are not part of this reference.
+export const ordinaryOrderAmount=(rows:ProcurementRow[])=>{
+  const totals=rows.reduce((a,r)=>({demand:a.demand+r.demand,loss:a.loss+r.loss}),{demand:0,loss:0});
+  return cents(Math.max(0,totals.demand-totals.loss))/100;
+};
+// 0% means ordinary procurement only; +10% means an additional 10% of it.
+export const orderAmountForPercent=(ordinary:number, percentage:number)=>
+  cents(ordinary*nonnegative(percentage)/100)/100;
+export const orderPercentForAmount=(ordinary:number, amount:number)=>
+  ordinary>0?nonnegative(amount)/ordinary*100:0;
+function withAllocation(rows:OrderRow[], units:number[]) {
+  return rows.map((r,i)=>{
+    const ordered=units[i]/100;
+    const closed=Math.min(r.remaining,ordered);
+    return {...r,ordered,closed,after:Math.max(0,r.remaining-closed),
+      reserveAfter:Math.max(0,r.confirmed+ordered-r.loss)};
+  });
+}
+// For a precomputed per-SKU recommendation, keep the target cap.
+export function allocateOrders(rows:OrderRow[], limit?:number) {
+  const targets=rows.map(r=>cents(r.suggested));
+  const target=targets.reduce((a,b)=>a+b,0);
+  const available=limit===undefined?target:Math.min(target,Math.floor(nonnegative(limit)*100+1e-8));
+  const needs=rows.map((r,i)=>Math.min(targets[i],Math.ceil(r.remaining*100-1e-8)));
+  const first=distributeCents(needs,Math.min(available,needs.reduce((a,b)=>a+b,0)));
+  const rest=distributeCents(targets.map((n,i)=>n-first[i]),available-first.reduce((a,b)=>a+b,0));
+  return withAllocation(rows,first.map((n,i)=>n+rest[i]));
+}
+// For the interactive volume, baseline rows are planned at 0% reserve.
+// An order below baseline covers part of the deficit; above baseline, the
+// surplus becomes a reserve allocated by the remaining needs of each pair.
+export function allocateScenarioOrders(rows:OrderRow[], amount:number) {
+  const needs=rows.map(r=>cents(r.suggested));
+  const base=needs.reduce((a,b)=>a+b,0);
+  const available=base?cents(amount):0;
+  if(available<=base) return withAllocation(rows,distributeCents(needs,available));
+  const surplus=distributeCents(needs,available-base);
+  return withAllocation(rows,needs.map((n,i)=>n+surplus[i]));
+}
+export function summarize(rows: OrderRow[]) {
+  return rows.reduce((a,r)=>({
+    demand:a.demand+r.demand, loss:a.loss+r.loss, confirmed:a.confirmed+r.confirmed,
+    suggested:a.suggested+r.suggested, covered:a.covered+r.covered, remaining:a.remaining+r.remaining,
+    count:a.count+Number(r.suggested>0)
+  }),{demand:0,loss:0,confirmed:0,suggested:0,covered:0,remaining:0,count:0});
+}
+export function useProcurement(runId:string, query:ScenarioQuery, result?:ScenarioResult) {
+  return useQuery({
+    queryKey:['forecast-procurement',runId,query.city,query.category,query.store,query.product,result?.target_date,result?.days,result?.summary.pairs],
+    enabled:!!result && result.method==='direct_ml' && result.summary.pairs>0,
+    staleTime: 60_000,
+    queryFn:async ({signal}):Promise<ProcurementRow[]> => {
+      if(!result) return [];
+      const params={city:query.city,category:query.category,store:query.store,product:query.product,horizon:result.days,sort:'lost_demand' as const,descending:true};
+      let rows:ProcurementRow[];
+      if(__MOCK__) {
+        const {handle}=await import('../../mocks/handlers');
+        const page=await handle('/predictions',{...params,limit:Infinity,offset:0}) as PredictionPage;
+        if(page.run_id!==runId) throw new Error('Расчёт обновился. Повторите прогноз.');
+        rows=page.rows.map(r=>({date:r.target_date, city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:slotTime(r.onset_slot),demand:r.demand_forecast,loss:r.lost_demand}));
+      } else {
+        const response=await fetch(exportUrl(params),{signal});
+        if(!response.ok) {
+          const body=await response.json().catch(()=>null);
+          throw new Error(body?.detail || 'Не удалось загрузить план закупок (HTTP '+response.status+').');
+        }
+        rows=parseRiskCsv(await response.text()).slice(1).map(r=>({date:String(r[0]),city:Number(r[1]),store:Number(r[2]),product:Number(r[3]),risk:Number(r[5]),onset:String(r[6]),demand:Number(r[9]),loss:Number(r[8])}));
+      }
+      if(rows.length!==result.summary.pairs || rows.some(r=>r.date!==result.target_date || ![r.city,r.store,r.product,r.risk,r.demand,r.loss].every(Number.isFinite) || r.risk<0 || r.risk>1 || r.demand<0 || r.loss<0) || new Set(rows.map(rowKey)).size!==rows.length) {
+        throw new Error('Срез закупок не совпадает с прогнозом. Повторите расчёт.');
+      }
+      return rows;
+    }
+  });
+}
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\features\forecast\Procurement.tsx
+### SIZE: 17494 B   MODIFIED: 2026-12-23 03:34:35
+════════════════════════════════════════════════════════════════════════
+
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, Download, PackagePlus, Search, Store, Target, TrendingDown } from 'lucide-react';
+import type { ProcurementRow } from './procurement';
+import { allocateScenarioOrders, baseOrderAmount, ordinaryOrderAmount, orderAmountForPercent, orderPercentForAmount, planOrders, summarize } from './procurement';
+import type { Report, ScenarioResult } from '../../api/types';
+import { Button, Field, Panel } from '../../components/ui';
+import { cityName, formatFull, number, percent } from '../../lib/format';
+import { downloadRiskExcel } from '../risks/riskExcel';
+
+type Sort='suggested'|'loss'|'risk'|'demand';
+const PAGE=20;
+function Quantity({label,value,onCommit}:{label:string;value:number|undefined;onCommit:(value:number)=>void}) {
+  const [draft,setDraft]=useState(value===undefined?'':String(value));
+  useEffect(()=>setDraft(value===undefined?'':String(value)),[value]);
+  return <input className="field fp-quantity" type="number" min="0" step="0.01" aria-label={label}
+    value={draft} placeholder="0" onChange={e=>setDraft(e.target.value)}
+    onBlur={()=>{const number=Number(draft);const next=Number.isFinite(number)?Math.max(0,number):0;setDraft(next?String(next):'');onCommit(next);}}
+    onKeyDown={e=>{if(e.key==='Enter') e.currentTarget.blur();}}/>;
+}
+export function Procurement({rows,report,result,reserve,setReserve,confirmed,setConfirmed}:{rows:ProcurementRow[];report:Report;result:ScenarioResult;reserve:number;setReserve:(n:number)=>void;confirmed:Record<string,number>;setConfirmed:React.Dispatch<React.SetStateAction<Record<string,number>>>}) {
+  const [onlyAlerts,setOnlyAlerts]=useState(false);
+  const [risk,setRisk]=useState(0);
+  const alertRisk=Math.round(result.threshold*1000)/1000;
+  const minRisk=onlyAlerts?result.threshold:risk;
+  const [search,setSearch]=useState('');
+  const [sort,setSort]=useState<Sort>('suggested');
+  const [store,setStore]=useState<number|undefined>();
+  const [page,setPage]=useState(0);
+  const [orderDraft,setOrderDraft]=useState<string|undefined>();
+  const planned=useMemo(()=>planOrders(rows,0,confirmed),[rows,confirmed]);
+  // The dropdown includes every store in the applied ML scope, even if a local risk filter excludes it.
+  const stores=useMemo(()=>[...new Set(rows.map(r=>r.store))].sort((a,b)=>a-b),[rows]);
+  const selection=useMemo(()=>planned.filter(r=>r.risk>=minRisk && (store===undefined||store===r.store)&&(!search.trim()||[String(r.store),String(r.product), 'магазин '+r.store,'товар '+r.product].some(s=>s.includes(search.trim().toLowerCase())))),[planned,minRisk,store,search]);
+  const base=useMemo(()=>baseOrderAmount(selection),[selection]);
+  const ordinary=useMemo(()=>ordinaryOrderAmount(selection),[selection]);
+  const automaticOrder=orderAmountForPercent(ordinary,reserve);
+  const orderAmount=base>0?(orderDraft===undefined||orderDraft===''?automaticOrder:Math.round(Math.max(0,Number(orderDraft)||0)*100)/100):0;
+  const effectiveReserve=ordinary?orderPercentForAmount(ordinary,orderAmount):0;
+  const rangeMax=Math.max(50,Math.ceil((Math.max(effectiveReserve,reserve)-1e-8)/50)*50);
+  const reserveText=ordinary?(effectiveReserve>0.005?'+':'')+number(effectiveReserve,2)+'%':'—';
+  const filtered=useMemo(()=>allocateScenarioOrders(selection,orderAmount).sort((a,b)=>(sort==='suggested'?b.ordered-a.ordered:b[sort]-a[sort])||a.store-b.store||a.product-b.product),[selection,orderAmount,sort]);
+  // One selection for the KPI, coverage, calculation, table and Excel, before pagination.
+  const totals=useMemo(()=>summarize(filtered),[filtered]);
+  const scenario=useMemo(()=>filtered.reduce((a,r)=>({
+    ordered:a.ordered+r.ordered, closed:a.closed+r.closed, after:a.after+r.after,
+    reserve:a.reserve+r.reserveAfter, count:a.count+Number(r.ordered>0)
+  }),{ordered:0,closed:0,after:0,reserve:0,count:0}),[filtered]);
+  // Preserve the actual shortage if another SKU has a surplus. Only a
+  // fully covered selection switches the balance display to the reserve.
+  const hasShortage=scenario.after>1e-8;
+  const hasReserve=Math.round(scenario.reserve*100)>0;
+  const showReserve=!hasShortage&&hasReserve;
+  const balanceClass=hasShortage?'text-beet':showReserve?'fp-text-reserve':'text-leaf';
+  const balanceValue=showReserve?scenario.reserve:scenario.after;
+  const selectedStores=useMemo(()=>new Set(filtered.map(r=>r.store)).size,[filtered]);
+  const orderStores=useMemo(()=>new Set(filtered.filter(r=>r.ordered>0).map(r=>r.store)).size,[filtered]);
+  const maxPage=Math.max(0,Math.ceil(filtered.length/PAGE)-1);
+  const safePage=Math.min(page,maxPage);
+  const exportPlan=()=>downloadRiskExcel('purchase-plan_'+result.target_date+'_uplift-'+(ordinary?effectiveReserve.toFixed(2)+'pct':'na'),[
+    ['Дата','Город ID','Магазин ID','Товар ID','Учтено, норм. ед.','Риск','Ориентир начала','Спрос, норм. ед.','Потери, норм. ед.','Доп. заказ, норм. ед.'],
+    ...filtered.map(r=>[r.date,r.city,r.store,r.product,r.confirmed,r.risk,r.risk>=result.threshold?r.onset:null,r.demand,r.loss,r.ordered])
+  ]);
+  const served=Math.max(0,totals.demand-totals.loss);
+  const denom=served+totals.loss;
+  const before=denom?(served+totals.covered)/denom:0;
+  const after=denom?(served+totals.covered+scenario.closed)/denom:0;
+  const coverage=[
+    {label:'Базовый прогноз и учтённое пополнение',value:served+totals.covered,color:'var(--s1)'},
+    {label:'Закроет новый заказ',value:scenario.closed,color:'var(--s3)'},
+    {label:'Останется незакрыто',value:scenario.after,color:'var(--s4)'}
+  ];
+  return <>
+    <section className="fp-order-summary" aria-label="Сводка закупок">
+      <div className="fp-order-intro">
+        <div><span className="fp-eyebrow"><PackagePlus size={16}/> План пополнения · {formatFull(result.target_date)}</span>
+        <h2>План закупок и покрытие спроса</h2>
+        <p>Выбранные сутки · {number(filtered.length)} из {number(rows.length)} позиций по текущим фильтрам.</p></div>
+        <a href="#forecast-orders" className="fp-jump">К списку закупок <ArrowDown size={16}/></a>
+      </div>
+      <div className="fp-order-kpis num" aria-live="polite">
+        <div><span><PackagePlus size={16}/> Планируемый заказ</span><strong className="text-leaf">{number(scenario.ordered,2)}</strong><small>норм. ед. · {number(scenario.count)} позиций</small></div>
+        <div><span><TrendingDown size={16}/> {showReserve?'Резерв сверх спроса':'Остаточный дефицит'}</span><strong className={balanceClass}>{number(balanceValue,2)}</strong><small>{showReserve?'норм. ед. · дефицит закрыт':<>из {number(totals.loss,2)} норм. ед. по ML</>}</small></div>
+        <div><span><Target size={16}/> Спрос на дату</span><strong>{number(totals.demand,2)}</strong><small>норм. ед. · {number(filtered.length)} пар</small></div>
+        <div><span><Store size={16}/> Магазины к пополнению</span><strong>{number(orderStores)}</strong><small>из {number(selectedStores)} в выборке</small></div>
+      </div>
+      <div className="fp-order-body">
+        <section className="fp-order-controls" aria-label="Условия заказа">
+          <h3>Условия заказа</h3>
+          <Field label={'Доп. закупка к обычному объёму · '+reserveText}>
+            <input type="range" min="0" max={rangeMax} step="any" className="plain-range" value={effectiveReserve} disabled={!base||!ordinary}
+              onChange={e=>{setOrderDraft(undefined);setReserve(Number(e.target.value));}}/>
+          </Field>
+          <div className="fp-scale"><span>0% · обычная закупка</span><span>+{rangeMax}%</span></div>
+          <div className="fp-plan-volume">
+            <label htmlFor="fp-order-limit">Дополнительный заказ, норм. ед.</label>
+            <div className="fp-order-limit-row">
+              <input id="fp-order-limit" className="field num" type="number" min="0" step="0.01" disabled={!base}
+                value={orderDraft!==undefined&&base?orderDraft:String(orderAmount)}
+                onChange={e=>{const v=e.target.value;if(v===''||Number.isFinite(Number(v))&&Number(v)>=0){setOrderDraft(v);if(v!==''&&ordinary)setReserve(orderPercentForAmount(ordinary,Math.round(Number(v)*100)/100));}}}
+                onBlur={()=>{if(orderDraft!==undefined)setOrderDraft(orderDraft===''?undefined:String(orderAmount));}}/>
+              <Button onClick={()=>{setReserve(ordinary?orderPercentForAmount(ordinary,base):0);setOrderDraft(ordinary?undefined:String(base));}} disabled={!base||Math.abs(orderAmount-base)<.005} title="Рассчитать доп. заказ для закрытия дефицита">Авто</Button>
+            </div>
+            <small>{!ordinary?'Нет расчётного обычного объёма для процента.':!base?'Дополнительное пополнение не требуется.':<>Обычный объём (оценка): <b className="num">{number(ordinary,2)} норм. ед.</b> · всего с доп. заказом: <b className="num">{number(ordinary+orderAmount,2)}</b></>}</small>
+          </div>
+          <div className="fp-math num" aria-live="polite">
+            <div><span>Уже учтено пополнений</span><b>{number(totals.confirmed,2)}</b></div>
+            <div><span>Дефицит до нового заказа</span><b>{number(totals.remaining,2)}</b></div>
+            <div className="fp-math-total"><span>Доп. заказ для закрытия дефицита</span><b>{number(base,2)}</b></div>
+          </div>
+        </section>
+        <section className="fp-order-effect" aria-label="Эффект планируемого заказа" aria-live="polite">
+          <h3>После планируемого заказа</h3>
+          <div className="fp-effect-kpis num">
+            <div><span>{showReserve?'Резерв после покрытия':'Останется дефицита'}</span><strong className={balanceClass}>{number(balanceValue,2)}</strong><small>норм. ед.</small></div>
+            <div><span>Закрыто новым заказом</span><strong className="text-leaf">{number(scenario.closed,2)}</strong><small>норм. ед.</small></div>
+          </div>
+          <div className="fp-coverage num" aria-label="Покрытие ожидаемого спроса">
+            <div className="fp-coverage-top"><b>Покрытие спроса</b><strong>{denom?percent(before,1)+' → '+percent(after,1):'—'}</strong></div>
+            <div className="fp-coverage-track">{coverage.map(c=><i key={c.label} style={{width:denom?100*c.value/denom+'%':'0%',background:c.color}}/>)}</div>
+            {coverage.map(c=><div className="fp-coverage-legend" key={c.label}><i style={{background:c.color}}/><span>{c.label}</span><b>{number(c.value,2)}</b></div>)}
+          </div>
+          <div className="fp-effect-status" data-short={hasShortage} data-reserve={showReserve}>
+            {!filtered.length?'Нет позиций в выборке.':hasShortage?<>Для закрытия ожидаемого дефицита требуется ещё <b>{number(scenario.after,2)} норм. ед.</b></>:<>Ожидаемый дефицит закрывается. {showReserve?<>Резерв сверх спроса — <b>{number(scenario.reserve,2)} норм. ед.</b></>:'Дополнительного резерва нет.'}</>}
+          </div>
+          <p className="fp-effect-note">Недостача до полного покрытия: <b className="num">{number(Math.max(0,base-scenario.ordered),2)} норм. ед.</b></p>
+        </section>
+      </div>
+      <div className="fp-order-notes">
+        <details className="fp-formula"><summary>Как рассчитывается объём?</summary><p>Обычная закупка — оценка объёма спроса, обеспеченного базовым ML-прогнозом (спрос минус ожидаемые потери). Реальные закупки в датасете отсутствуют. Доп. заказ равен обычному объёму × процент / 100; при 0% новой закупки сверх обычной нет. Учтённые пополнения и распределение по товарам рассчитываются как раньше: сначала закрывается дефицит, затем формируется резерв. Остаток одной пары не закрывает дефицит другой. Прогноз ML не меняется.</p></details>
+      </div>
+    </section>
+    <div className="fp-proc-grid">
+    <Panel id="forecast-orders" title="План закупок по магазинам и товарам"
+      note="Куда направить дополнительный объём. Укажите подтверждённые пополнения сверх базового прогноза и нажмите Enter."
+      action={<Button variant="primary" disabled={!filtered.length} onClick={exportPlan}><Download size={16}/> Скачать Excel</Button>}>
+      <div className="fp-table-tools">
+        <label className="fp-search"><Search size={16}/><input aria-label="Поиск по магазину или товару" placeholder="Магазин или товар, ID" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label>
+        <select className="field" aria-label="Магазин плана закупок" value={store??''} onChange={e=>{setStore(e.target.value===''?undefined:Number(e.target.value));setPage(0);}}><option value="">Все магазины</option>{stores.map(id=><option key={id} value={id}>Магазин {id}</option>)}</select>
+        <select className="field" aria-label="Сортировка закупок" value={sort} onChange={e=>{setSort(e.target.value as Sort);setPage(0);}}><option value="suggested">По объёму заказа</option><option value="loss">По потерям спроса</option><option value="risk">По риску</option><option value="demand">По спросу</option></select>
+        <div className="fp-risk-filter">
+          <Field label={'Риск от '+percent(onlyAlerts?alertRisk:risk,1)}>
+            <input type="range" min="0" max="1" step="0.001" className="plain-range" value={onlyAlerts?alertRisk:risk}
+              onChange={e=>{setRisk(Number(e.target.value));setOnlyAlerts(false);setPage(0);}}/>
+          </Field>
+          <label className="fp-check"><input type="checkbox" checked={onlyAlerts} onChange={e=>{setOnlyAlerts(e.target.checked);setRisk(e.target.checked?alertRisk:0);setPage(0);}}/>Только предупреждения от {percent(result.threshold,1)}</label>
+        </div>
+      </div>
+      <div className="fp-table-summary num"><span>{number(filtered.length)} позиций в выборке</span><span>Доп. заказ: <b>{number(scenario.ordered,2)} норм. ед.</b></span><span>Потери: <b>{number(totals.loss,2)}</b></span></div>
+      <div className="fp-table-scroll" tabIndex={0} aria-label="Прокрутка таблицы закупок">
+        <table className="fp-order-table num" aria-label="План закупок">
+          <thead><tr><th>Магазин / город</th><th>Товар</th><th>Риск / начало*</th><th>Спрос</th><th>Потери</th><th>Учтено<br/>пополнение</th><th>К заказу</th></tr></thead>
+          <tbody>{filtered.slice(safePage*PAGE,(safePage+1)*PAGE).map(r=><tr key={r.key}>
+            <td><b>Магазин {r.store}</b><small>{cityName(r.city,report.labels.cities)}</small></td>
+            <td><b>Товар {r.product}</b></td>
+            <td><span className={'fp-risk '+(r.risk>=result.threshold?'fp-risk-high':'')}>{percent(r.risk,1)}</span><small>{r.risk>=result.threshold?r.onset:'—'}</small></td>
+            <td>{number(r.demand,2)}</td><td className="text-beet">{number(r.loss,2)}</td>
+            <td><Quantity label={'Учтено пополнение: магазин '+r.store+', товар '+r.product} value={confirmed[r.key]} onCommit={n=>setConfirmed(old=>({...old,[r.key]:n}))}/></td>
+            <td className="fp-order-cell"><b>{number(r.ordered,2)}</b><small>{r.after>1e-8?'Осталось: '+number(r.after,2):r.ordered>0?'Доп. заказ':'Закрыто'}</small></td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      {!filtered.length&&<p className="text-muted text-sm py-4">Нет позиций под выбранными фильтрами.</p>}
+      <div className="fp-table-foot"><p>Все объёмы в норм. ед. * Ориентировочный час начала дефицита, не гарантированный срок.</p><div><Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>Назад</Button><span className="num">{safePage+1} / {maxPage+1}</span><Button disabled={safePage>=maxPage} onClick={()=>setPage(safePage+1)}>Далее</Button></div></div>
+    </Panel>
+    </div>
+  </>;
 }
 
 
@@ -4080,12 +4628,118 @@ export function CategoryBars({
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: src\features\risks\GroupDrawer.tsx
+### SIZE: 8480 B   MODIFIED: 2026-12-23 04:04:42
+════════════════════════════════════════════════════════════════════════
+
+import { useMemo, useState } from 'react';
+import { ArrowUpRight, X } from 'lucide-react';
+import type { PredictionFull, Report } from '../../api/types';
+import { useAnalyticsLossFactor, useGroupDetail } from '../../api/client';
+import { Button, Drawer, Facts, Message, RiskTag, Skeleton } from '../../components/ui';
+import { categoryName, cityName, formatFull, number, percent } from '../../lib/format';
+import { DemandChart, HistoryCharts, OnsetChart, PairDrawer } from './PairDrawer';
+import { pairScenario, type PairScenario } from './pairScenario';
+
+/** Sum extensive quantities; average probability across the selected cohort. */
+export function aggregateGroup(rows: PredictionFull[], factor: number) {
+  const values = rows.map(r => pairScenario(r, factor));
+  const size = rows.length;
+  const sum = (key: 'baselineHours' | 'adjustedHours' | 'baselineLoss' | 'adjustedLoss' | 'baselineSales' | 'adjustedSales') =>
+    values.reduce((n, r) => n + r[key], 0);
+  const series = (key: 'baselineRisk' | 'adjustedRisk' | 'hourlySales' | 'adjustedHourlySales', average = false) =>
+    Array.from({length: rows[0]?.profile.length ?? 24}, (_, i) =>
+      values.reduce((n,r) => n + (r[key][i] ?? 0), 0) / (average ? Math.max(1,size) : 1));
+  const scenario: PairScenario = {
+    factor: values[0]?.factor ?? 1,
+    baselineRisk: series('baselineRisk', true), adjustedRisk: series('adjustedRisk', true),
+    baselineHours: sum('baselineHours'), adjustedHours: sum('adjustedHours'),
+    baselineLoss: sum('baselineLoss'), adjustedLoss: sum('adjustedLoss'),
+    baselineSales: sum('baselineSales'), adjustedSales: sum('adjustedSales'),
+    hourlySales: series('hourlySales'), adjustedHourlySales: series('adjustedHourlySales'),
+  };
+  return {
+    scenario,
+    profile: Array.from({length: rows[0]?.profile.length ?? 24}, (_,i) => rows.reduce((n,r) => n + (r.profile[i] ?? 0), 0)),
+    demand: rows.reduce((n,r) => n+r.demand_forecast,0),
+    risk: rows.reduce((n,r) => n+r.probability,0)/Math.max(1,size),
+    alertCount: rows.filter(r=>r.alert).length,
+    known: rows.filter(r=>r.oos_today!=null).length,
+    out: rows.filter(r=>(r.oos_today??0)>0).length,
+  };
+}
+
+export function GroupDrawer({ report, kind, id, filter, onClose }: {
+  report: Report; kind: 'stores' | 'products'; id: number; filter?: number; onClose: () => void;
+}) {
+  const stores = kind === 'stores';
+  const title = (stores ? 'Магазин ' : 'Товар ') + id;
+  const {data, error} = useGroupDetail(report.run_id, kind, id, filter);
+  const factor = useAnalyticsLossFactor();
+  const aggregate = useMemo(() => data ? aggregateGroup(data.rows, factor) : undefined, [data, factor]);
+  const [pair, setPair] = useState<PredictionFull>();
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(20);
+  const [sort,setSort] = useState<'risk'|'loss'>('risk');
+  const opposite = stores ? 'product_id' : 'store_id';
+  const otherName = stores ? 'Товар' : 'Магазин';
+  const rows = useMemo(() => (data?.rows ?? []).filter(r=>String(r[opposite]).includes(search))
+    .sort((a,b)=>sort==='risk'?b.probability-a.probability:b.lost_demand-a.lost_demand), [data, opposite, search, sort]);
+  const block = 'mt-7 text-2xl leading-tight';
+  // Only one modal is mounted at any time. Closing the pair restores the group.
+  if (pair) return <PairDrawer report={report} store={pair.store_id} product={pair.product_id} onClose={()=>setPair(undefined)} />;
+  return <Drawer open onClose={onClose} title={title}>
+    <div className="flex items-start justify-between gap-4">
+      <h2 className="text-4xl leading-none">{title}</h2>
+      <Button onClick={onClose} aria-label="Закрыть карточку" icon><X size={16}/></Button>
+    </div>
+    {error ? <div className="mt-6"><Message title="Карточка не загрузилась">{error.message}</Message></div> :
+      !data || !aggregate ? <div className="mt-6 space-y-4"><Skeleton className="h-24"/><Skeleton className="h-44"/><Skeleton className="h-44"/></div> :
+      <>
+        <p className="mt-2 text-muted">{stores ? cityName(data.rows[0].city_id,report.labels.cities) : categoryName(data.rows[0].first_category_id,report.labels.categories)} · прогноз на {formatFull(data.target_date)}</p>
+        <div className="mt-5 flex flex-wrap items-center gap-3"><RiskTag value={aggregate.risk} threshold={report.cost.threshold}/><span>Средний риск · {number(aggregate.alertCount)} предупреждений из {number(data.rows.length)} позиций</span></div>
+        {aggregate.scenario.factor<1 && <p className="mt-3 text-sm text-muted">Сценарий закупки: покрыто {percent(1-aggregate.scenario.factor,1)} ожидаемого дефицита. Риск ML и фактическая история не изменяются.</p>}
+        <Facts className="mt-5 grid-cols-3" items={[
+          ['Потери спроса',number(aggregate.scenario.adjustedLoss,2),percent(aggregate.scenario.adjustedLoss/Math.max(aggregate.demand,1e-9),1)+' спроса'],
+          ['Часов без товара',number(aggregate.scenario.adjustedHours,1),'Сумма по позициям'],
+          ['Факт дефицита',aggregate.known?number(aggregate.out):'—','Из '+number(aggregate.known)+' наблюдений'],
+        ]}/>
+        <h3 className={block}>Когда возникает дефицит</h3>
+        <p className="mt-2 text-sm text-muted">Средний накопленный риск по {number(data.rows.length)} позициям.</p>
+        <OnsetChart onset_dist={aggregate.profile} scenario={aggregate.scenario} group/>
+        <h3 className={block}>Спрос в течение дня</h3>
+        <DemandChart profile={aggregate.profile} scenario={aggregate.scenario}/>
+        <h3 className={block}>Последние {data.history.length} дн.</h3>
+        {data.history.length ? <HistoryCharts history={data.history} hours={24} date={data.target_date} scenario={aggregate.scenario} group/> : <p className="text-muted">История недоступна.</p>}
+        <h3 className={block}>{stores ? 'Товары магазина' : 'Магазины с товаром'}</h3>
+        <p className="mt-2 text-sm text-muted">Откройте позицию для почасового прогноза и факторов риска.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input className="field min-w-0 flex-1" aria-label={'Поиск · '+otherName} placeholder="Поиск по ID" inputMode="numeric" value={search} onChange={e=>{setSearch(e.target.value.replace(/\D/g,''));setLimit(20);}}/>
+          <select className="field" aria-label="Сортировка позиций" value={sort} onChange={e=>{setSort(e.target.value as 'risk'|'loss');setLimit(20);}}><option value="risk">По риску</option><option value="loss">По потерям</option></select>
+        </div>
+        <div className="mt-3 divide-y divide-line border-y border-line">
+          {rows.slice(0,limit).map(r=><button type="button" className="flex w-full items-center justify-between gap-2 py-3 text-left hover:bg-sunken focus-visible:outline focus-visible:outline-leaf" key={r[opposite]} onClick={()=>setPair(r)} aria-label={'Открыть позицию: '+otherName+' '+r[opposite]}>
+            <span className="min-w-0"><b>{otherName} {r[opposite]}</b><span className="block text-xs text-muted">{stores?categoryName(r.first_category_id,report.labels.categories):cityName(r.city_id,report.labels.cities)}</span></span>
+            <RiskTag value={r.probability} threshold={report.cost.threshold}/>
+            <span className="shrink-0 text-right num"><b>{number(r.lost_demand*factor,2)}</b><small className="block text-muted">потери</small></span><ArrowUpRight size={14} className="shrink-0 text-muted"/>
+          </button>)}
+          {!rows.length&&<p className="py-4 text-sm text-muted">Нет подходящих позиций.</p>}
+        </div>
+        <div className="mt-3 flex items-center justify-between gap-2 text-sm text-muted"><span>{number(Math.min(limit,rows.length))} из {number(rows.length)}</span>{rows.length>limit&&<Button onClick={()=>setLimit(limit+40)}>Показать ещё</Button>}</div>
+        <p className="mt-6 text-[13px] text-muted">Спрос и потери — в нормализованных единицах датасета.</p>
+      </>}
+  </Drawer>;
+}
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\risks\PairDrawer.tsx
-### SIZE: 9685 B   MODIFIED: 2026-12-22 01:22:13
+### SIZE: 13529 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 import { useCallback } from 'react';
-import { usePair } from '../../api/client';
+import { usePair, useAnalyticsLossFactor } from '../../api/client';
+import { pairScenario, type PairScenario } from './pairScenario';
 import type { Pair, Report } from '../../api/types';
 import { Chart, axis } from '../../components/middle/Chart';
 import { Button, Drawer, Facts, Message, RiskTag, Skeleton } from '../../components/ui';
@@ -4094,12 +4748,10 @@ import type { ChartColors } from '../../lib/theme';
 
 const cycleTime = (i: number) => slotTime(i);
 
-function OnsetChart({ pair }: { pair: Pair }) {
-  const { onset_dist, probability } = pair.prediction;
+export function OnsetChart({ onset_dist, scenario, group = false }: { onset_dist: number[]; scenario: PairScenario; group?: boolean }) {
+  const active=scenario.factor<1;
   const option = useCallback(
     (c: ChartColors) => {
-      let sum = 0;
-      const empty = onset_dist.map((v) => (sum += v) * probability);
       return {
         xAxis: axis(c, {
           type: 'category',
@@ -4116,24 +4768,30 @@ function OnsetChart({ pair }: { pair: Pair }) {
         series: [
           {
             type: 'line',
-            name: 'Дефицит уже возник',
-            data: empty,
+            name: active?'Без доп. закупки':group?'Средний накопленный риск':'Дефицит уже возник',
+            data: scenario.baselineRisk,
             smooth: 0.2,
             symbol: 'none',
-            lineStyle: { width: 2, color: c.series[3] },
+            lineStyle: { width: 2, color: c.series[3], type: active?'dashed':'solid' },
             itemStyle: { color: c.series[3] },
-            areaStyle: { color: c.series[3], opacity: 0.14 },
+            areaStyle: { color: c.series[3], opacity: active?0:0.14 },
           },
+          ...(active?[{
+            type:'line', name:'С доп. закупкой', data:scenario.adjustedRisk, smooth:.2, symbol:'none',
+            lineStyle:{width:2.5,color:c.series[0]}, itemStyle:{color:c.series[0]}, areaStyle:{color:c.series[0],opacity:.14}
+          }]:[]),
         ],
       };
     },
-    [onset_dist, probability],
+    [onset_dist, scenario, active, group],
   );
-  return <Chart option={option} height={180} label="Вероятность, что товар уже закончился, по часам" />;
+  return <><Chart option={option} height={180} label={group ? "Средний риск дефицита по часам" : "Вероятность, что товар уже закончился, по часам"} />
+    {active&&<p className="text-[13px] text-muted"><span className="text-beet">Без доп. закупки: {percent(scenario.baselineRisk.at(-1),1)}</span> · <span className="text-leaf">С доп. закупкой: {percent(scenario.adjustedRisk.at(-1),1)}</span></p>}
+  </>;
 }
 
-function DemandChart({ pair }: { pair: Pair }) {
-  const { profile } = pair.prediction;
+export function DemandChart({ profile, scenario }: { profile: number[]; scenario: PairScenario }) {
+  const active=scenario.factor<1;
   const option = useCallback(
     (c: ChartColors) => ({
       xAxis: axis(c, {
@@ -4149,19 +4807,36 @@ function DemandChart({ pair }: { pair: Pair }) {
           name: 'Спрос',
           data: profile,
           barCategoryGap: '20%',
-          itemStyle: { color: c.series[0], borderRadius: [4, 4, 0, 0] },
+          itemStyle: { color: active?c.line:c.series[0], borderRadius: [4, 4, 0, 0] },
         },
+        ...(active?[
+          {type:'line',name:'Продажи без доп. закупки',data:scenario.hourlySales,symbol:'none',lineStyle:{color:c.series[3],width:2,type:'dashed'},itemStyle:{color:c.series[3]}},
+          {type:'line',name:'Продажи с доп. закупкой',data:scenario.adjustedHourlySales,symbol:'none',lineStyle:{color:c.series[0],width:2.5},itemStyle:{color:c.series[0]}},
+        ]:[]),
       ],
     }),
-    [profile],
+    [profile,scenario,active],
   );
-  return <Chart option={option} height={160} label="Ожидаемый спрос по часам" />;
+  return <><Chart option={option} height={160} label="Ожидаемый спрос по часам" />
+    {active&&<p className="text-[13px] text-muted">Столбцы — спрос; <span className="text-beet">без закупки</span> и <span className="text-leaf">с закупкой</span> — ожидаемые продажи.</p>}
+  </>;
 }
 
-function HistoryCharts({ history, hours }: { history: Pair['history']; hours: number }) {
+export function HistoryCharts({ history, hours, date, scenario, group = false }: { history: Pair['history']; hours: number; date:string; scenario:PairScenario; group?: boolean }) {
+  const active=scenario.factor<1;
   const make = useCallback(
     (c: ChartColors) => {
-      const dates = history.map((h) => formatShort(h.date));
+      const days=history.map(h=>h.date);
+      if(active&&!days.includes(date))days.push(date);
+      days.sort();
+      const byDate=new Map(history.map(h=>[h.date,h]));
+      const dates=days.map(formatShort);
+      const forecastIndex=days.indexOf(date);
+      const point=(value:number)=>days.map((_,i)=>i===forecastIndex?value:null);
+      const marker=(name:string,value:number,grid:number,color:string,offset:number)=>({
+        type:'scatter',name,xAxisIndex:grid,yAxisIndex:grid,data:point(value),symbol:'diamond',symbolSize:10,
+        symbolOffset:[offset,0],itemStyle:{color,borderColor:c.surface,borderWidth:1}
+      });
       return {
         axisPointer: { link: [{ xAxisIndex: 'all' }] },
         grid: [
@@ -4174,14 +4849,14 @@ function HistoryCharts({ history, hours }: { history: Pair['history']; hours: nu
         ],
         yAxis: [
           axis(c, { type: 'value', splitNumber: 2, axisLabel: { color: c.muted, width: 32 } }),
-          axis(c, { type: 'value', gridIndex: 1, min: 0, max: hours, interval: 8 }),
+          axis(c, { type: 'value', gridIndex: 1, min: 0, ...(group ? {splitNumber: 3} : {max: hours, interval: 8}) }),
         ],
         tooltip: { trigger: 'axis' },
         series: [
           {
             type: 'line',
             name: 'Продажи',
-            data: history.map((h) => h.sales),
+            data: days.map(d => byDate.get(d)?.sales??null),
             symbol: 'none',
             lineStyle: { width: 2, color: c.series[0] },
             itemStyle: { color: c.series[0] },
@@ -4191,18 +4866,25 @@ function HistoryCharts({ history, hours }: { history: Pair['history']; hours: nu
             name: 'Часов без товара',
             xAxisIndex: 1,
             yAxisIndex: 1,
-            data: history.map((h) => h.oos_hours),
+            data: days.map(d => byDate.get(d)?.oos_hours??null),
             itemStyle: { color: c.series[3], borderRadius: [3, 3, 0, 0] },
           },
+          ...(active?[
+            marker('Продажи без закупки',scenario.baselineSales,0,c.series[3],-5),
+            marker('Продажи с закупкой',scenario.adjustedSales,0,c.series[0],5),
+            marker('Часы без закупки',scenario.baselineHours,1,c.series[3],-5),
+            marker('Часы с закупкой',scenario.adjustedHours,1,c.series[0],5),
+          ]:[]),
         ],
       };
     },
-    [history, hours],
+    [history, hours, date, scenario, active, group],
   );
   return (
     <>
-      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара {hours === 24 ? 'за календарные сутки' : 'в интервале 06:00–22:00'}.</p>
+      <p className="text-[13px] text-muted">Сверху продажи за день, снизу часы без товара {group ? 'суммарно по позициям (позиция × час)' : hours === 24 ? 'за календарные сутки' : 'в интервале 06:00–22:00'}.</p>
       <Chart option={make} height={236} label="Продажи и часы дефицита по дням" />
+      {active&&<p className="text-[13px] text-muted">Ромбы на {formatFull(date)} — прогноз, не факт: <span className="text-beet">без закупки ({number(scenario.baselineSales,2)} норм. ед. / {number(scenario.baselineHours,1)} ч)</span> · <span className="text-leaf">с закупкой ({number(scenario.adjustedSales,2)} норм. ед. / {number(scenario.adjustedHours,1)} ч)</span>.</p>}
     </>
   );
 }
@@ -4255,6 +4937,8 @@ export function PairDrawer({
   const open = store !== undefined && product !== undefined;
   const { data, error } = usePair(report.run_id, store, product);
   const p = data?.prediction;
+  const factor=useAnalyticsLossFactor();
+  const scenario=p?pairScenario(p,factor):undefined;
   const block = 'mt-7 text-2xl leading-tight';
   return (
     <Drawer open={open} onClose={onClose} title={`Магазин ${store}, товар ${product}`}>
@@ -4280,7 +4964,7 @@ export function PairDrawer({
           <Skeleton className="h-44" />
         </div>
       )}
-      {data && p && (
+      {data && p && scenario && (
         <>
           <p className="mt-2 text-muted">
             {cityName(p.city_id, report.labels.cities)},{' '}
@@ -4294,29 +4978,30 @@ export function PairDrawer({
                 : 'Риск ниже порога, дополнительный заказ не нужен'}
             </span>
           </div>
+          {scenario.factor<1&&<p className="mt-3 text-sm text-muted">Сценарий закупки: покрыто {percent(1-scenario.factor,1)} ожидаемого дефицита. Риск ML и фактическая история не изменяются.</p>}
           <Facts
             className="mt-5 grid-cols-3"
             items={[
               [
                 'Потери спроса',
-                number(p.lost_demand, 2),
-                `${percent(p.lost_demand / Math.max(p.demand_forecast, 1e-9))} прогноза`,
+                number(scenario.adjustedLoss, 2),
+                `${percent(scenario.adjustedLoss / Math.max(p.demand_forecast, 1e-9))} прогноза`,
               ],
-              ['Часов без товара', number(p.expected_hours, 1), 'из ' + p.onset_dist.length],
+              ['Часов без товара', number(scenario.adjustedHours, 1), 'из ' + p.onset_dist.length],
               ['Дней с дефицитом', percent(p.oos_rate28), report.holdout ? '28 дней до ' + formatShort(report.holdout.origin) : 'за 28 дней'],
             ]}
           />
           <h3 className={block}>Когда полка опустеет</h3>
-          <OnsetChart pair={data} />
+          <OnsetChart onset_dist={p.onset_dist} scenario={scenario} />
           <h3 className={block}>Почему такой риск</h3>
           <div className="mt-3">
             {p.factors.length ? <Factors pair={data} names={report.feature_names} /> : <p className="text-sm text-muted">В сохранённых артефактах нет вкладов признаков для этого горизонта.</p>}
           </div>
           <h3 className={block}>Спрос в течение дня</h3>
-          <DemandChart pair={data} />
+          <DemandChart profile={p.profile} scenario={scenario} />
           <h3 className={block}>Последние {data.history.length} дн.</h3>
           {data.history.length ? (
-            <HistoryCharts history={data.history} hours={p.onset_dist.length} />
+            <HistoryCharts history={data.history} hours={p.onset_dist.length} date={p.target_date} scenario={scenario} />
           ) : (
             <p className="text-muted">История недоступна.</p>
           )}
@@ -4328,6 +5013,41 @@ export function PairDrawer({
     </Drawer>
   );
 }
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\features\risks\pairScenario.ts
+### SIZE: 1692 B   MODIFIED: 2026-12-23 03:43:33
+════════════════════════════════════════════════════════════════════════
+
+import type { PredictionFull } from '../../api/types';
+
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+/** Same remaining-loss fraction as the network analytics. The saved model
+ * and historical observations are not changed by a purchase scenario. */
+export function pairScenario(p: PredictionFull, lossFactor: number) {
+  const factor = Number.isFinite(lossFactor) ? clamp(lossFactor, 0, 1) : 1;
+  let cumulative=0;
+  const baselineRisk=p.onset_dist.map(v=>clamp((cumulative+=v)*p.probability,0,1));
+  const adjustedRisk=baselineRisk.map(v=>v*factor);
+  const baselineHours=p.expected_hours;
+  const adjustedHours=baselineHours*factor;
+  const baselineLoss=p.lost_demand;
+  const adjustedLoss=baselineLoss*factor;
+  const baselineSales=Math.max(0,p.demand_forecast-baselineLoss);
+  const adjustedSales=Math.max(0,p.demand_forecast-adjustedLoss);
+  // Reconstruct hourly loss weights using the saved ML duration adjustment.
+  // The profile and onset distribution were rounded when saved; the daily
+  // forecast remains authoritative for the day's total loss and sales.
+  const shape=baselineRisk.slice(0,p.profile.length);
+  const total=shape.reduce((a,b)=>a+b,0);
+  const hourlyLoss=p.profile.map((d,i)=>d*clamp((shape[i]??0)*baselineHours/Math.max(1e-9,total),0,1));
+  const hourlySales=p.profile.map((d,i)=>Math.max(0,d-hourlyLoss[i]));
+  const adjustedHourlySales=p.profile.map((d,i)=>Math.max(0,d-hourlyLoss[i]*factor));
+  return {factor,baselineRisk,adjustedRisk,baselineHours,adjustedHours,baselineLoss,adjustedLoss,baselineSales,adjustedSales,hourlySales,adjustedHourlySales};
+}
+export type PairScenario = ReturnType<typeof pairScenario>;
 
 
 ════════════════════════════════════════════════════════════════════════
@@ -4480,7 +5200,7 @@ export function downloadRiskExcel(name: string, rows: Cell[][]) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\risks\RiskFilters.tsx
-### SIZE: 7577 B   MODIFIED: 2026-12-22 21:17:27
+### SIZE: 7835 B   MODIFIED: 2026-12-23 03:34:35
 ════════════════════════════════════════════════════════════════════════
 
 import { Download, RotateCcw } from 'lucide-react';
@@ -4488,7 +5208,7 @@ import { downloadRiskExcel, parseRiskCsv, riskHeaders } from './riskExcel';
 import { useEffect, useState } from 'react';
 import type { Report, PredictionPage } from '../../api/types';
 import { Button, Field } from '../../components/ui';
-import { exportUrl, useAnalyticsParams } from '../../api/client';
+import { exportUrl, useAnalyticsParams, useAnalyticsLossFactor } from '../../api/client';
 import type { PredictionQuery } from '../../api/types';
 import { categoryName, cityName, percent, slotTime } from '../../lib/format';
 
@@ -4534,6 +5254,7 @@ export function RiskFilters({
   onReset: () => void;
 }) {
   const scope = useAnalyticsParams();
+  const factor = useAnalyticsLossFactor();
   // Show the model threshold at the slider's 0.1 percentage-point resolution.
   // The alert filter itself still uses the exact server-side threshold.
   const alertRisk = Math.round(report.cost.threshold * 1000) / 1000;
@@ -4552,18 +5273,20 @@ export function RiskFilters({
     setExporting(true);
     setExportError('');
     try {
+      const fileName='stockout_' + report.target_date;
+      const save=(rows: ReturnType<typeof parseRiskCsv>) => downloadRiskExcel(fileName, factor===1?rows:rows.map((r,i)=>r.map((v,j)=>j!==8?v:i===0?'Потери спроса с закупкой':typeof v==='number'?v*factor:v)));
       const params = { ...query, ...scope, limit: undefined, offset: undefined };
       if (__MOCK__) {
         const { handle } = await import('../../mocks/handlers');
         const page = (await handle('/predictions', { ...params, offset: 0, limit: Infinity })) as PredictionPage;
-        downloadRiskExcel('stockout_' + report.target_date, [riskHeaders, ...page.rows.map(r => [
+        save([riskHeaders, ...page.rows.map(r => [
           r.target_date, r.city_id, r.store_id, r.product_id, r.oos_today, r.probability,
           slotTime(r.onset_slot), r.expected_hours, r.lost_demand, r.demand_forecast,
         ])]);
       } else {
         const response = await fetch(exportUrl(params));
         if (!response.ok) throw new Error('Не удалось получить выгрузку (HTTP ' + response.status + ').');
-        downloadRiskExcel('stockout_' + report.target_date, parseRiskCsv(await response.text()));
+        save(parseRiskCsv(await response.text()));
       }
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'Не удалось скачать Excel.');
@@ -5241,7 +5964,7 @@ export function useQueryState() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\mocks\handlers.ts
-### SIZE: 10682 B   MODIFIED: 2026-12-22 20:27:38
+### SIZE: 12068 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 /** Ответы API для режима mock. Фикстуры получены прогоном scripts.engine demo на синтетике. */
@@ -5382,7 +6105,7 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
     const days: AvailabilityMonth['days'] = [];
     for (let horizon = 1; horizon <= (report.holdout?.days ?? 0); horizon++) {
       const rows = await datedRows(raw, report, {horizon});
-      days.push({horizon, target_date: rows[0].target_date, categories: availabilityCategories(rows, report)});
+      days.push({horizon, target_date: rows[0].target_date, categories: availabilityCategories(rows, report), demand: rows.reduce((n,r)=>n+r.demand_forecast,0), lost_demand: rows.reduce((n,r)=>n+r.lost_demand,0)});
     }
     return {run_id: report.run_id, days} satisfies AvailabilityMonth;
   }
@@ -5394,6 +6117,27 @@ export async function handle(path: string, params: PredictionQuery): Promise<unk
   if (path === '/stores') return group(all.filter((r) => params.city === undefined || r.city_id === params.city), 'store_id');
   if (path === '/products') {
     return group(all.filter((r) => params.category === undefined || r.first_category_id === params.category), 'product_id');
+  }
+  if (path.startsWith('/groups/')) {
+    const [, , kind, id] = path.split('/');
+    const key = kind === 'stores' ? 'store_id' : 'product_id';
+    const rows = all.filter(r => r[key] === Number(id) &&
+      (params.city === undefined || r.city_id === params.city) &&
+      (params.category === undefined || r.first_category_id === params.category));
+    if (!rows.length) throw new ApiError(404, 'Для этой группы нет прогноза');
+    const history = await load.history();
+    const cutoff = params.horizon === undefined ? report.asof : rows[0].target_date;
+    const days = new Map<string, {date: string; sales: number; oos_hours: number; activity: number; positions: number}>();
+    for (const r of rows) {
+      for (const [date, sales, oos_hours, activity] of history[`${r.store_id}-${r.product_id}`] ?? []) {
+        if (date > cutoff) continue;
+        const day = days.get(date) ?? {date, sales: 0, oos_hours: 0, activity: 0, positions: 0};
+        day.sales += sales; day.oos_hours += oos_hours; day.activity += activity; day.positions++;
+        days.set(date, day);
+      }
+    }
+    return {run_id: report.run_id, target_date: rows[0].target_date, rows,
+      history: [...days.values()].sort((a,b) => a.date.localeCompare(b.date)).slice(-42)};
   }
   if (path.startsWith('/pairs/')) {
     const [store, product] = path.split('/').slice(2).map(Number);
@@ -5538,13 +6282,13 @@ export function simulate(report: Report, rows: PredictionRow[], month: Month, q:
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Analytics.tsx
-### SIZE: 7147 B   MODIFIED: 2026-12-21 20:01:53
+### SIZE: 8491 B   MODIFIED: 2026-12-23 04:04:43
 ════════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowUpRight, CalendarDays, LayoutDashboard, ListChecks, Store, Boxes, ChartNoAxesCombined } from 'lucide-react';
-import { AnalyticsQueryContext, useAnalytics } from '../api/client';
+import { AnalyticsLossFactorContext, AnalyticsQueryContext, useAnalytics } from '../api/client';
 import { ReportContext, useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
 import { Button, Message, PageTitle, Skeleton, buttonClass } from '../components/ui';
@@ -5553,6 +6297,7 @@ import { AnalyticsHistory } from '../features/analytics/AnalyticsHistory';
 import '../styles/analytics-workspace.css';
 import { formatFull, number } from '../lib/format';
 import { StoreDrawer, type StoreSelection } from '../features/stores/StoreDrawer';
+import { purchaseCoverage } from '../features/analytics/purchaseScenario';
 import { AnalyticsKpis } from '../features/analytics/AnalyticsKpis';
 import { ObservedTable } from '../features/stores/ObservedTable';
 import type { AnalyticsSnapshot } from '../api/types';
@@ -5563,7 +6308,7 @@ import Products from './Products';
 
 export default function Analytics() {
   const report = useReportData();
-  const { targetDate, cutoff, forecastEnd, forecastStart, draft } = useForecastSelection();
+  const { targetDate, cutoff, forecastEnd, forecastStart, draft, purchasePercent } = useForecastSelection();
   const [requestedDays, setRequestedDays] = useState(draft.days);
   useEffect(() => {
     const timer = window.setTimeout(() => setRequestedDays(draft.days), 150);
@@ -5587,10 +6332,12 @@ export default function Analytics() {
         : !data ? <><AnalyticsHorizon/><Skeleton className="h-64"/></>
         : !data.dashboard ? <Message title="Требуется обновить API">Пересоберите сервис api вместе с фронтендом.</Message>
         : <AnalyticsQueryContext.Provider value={displayedScope}>
+          <AnalyticsLossFactorContext.Provider value={1-purchaseCoverage(data.summary.demand,data.summary.lost_demand,purchasePercent)}>
           <ReportContext.Provider value={{ ...report, asof: displayedDate, target_date: displayedDate, summary: data.summary,
             day_curve: data.day_curve, cost: { ...report.cost, threshold: scope.threshold } }}>
             <AnalyticsContent key={report.run_id} data={data}/>
           </ReportContext.Provider>
+          </AnalyticsLossFactorContext.Provider>
         </AnalyticsQueryContext.Provider>}
     </div>
   </>;
@@ -5606,6 +6353,7 @@ const sections = [
 
 function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
   const report = useReportData();
+  const {purchasePercent,setPurchasePercent} = useForecastSelection();
   const [category, setCategory] = useState<number | null>(null);
   const [selectedStore, setSelectedStore] = useState<StoreSelection>();
   const { hash, search } = useLocation();
@@ -5617,16 +6365,20 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
     return () => cancelAnimationFrame(id);
   }, [active, hash]);
   const s = data.summary;
+  const factor=1-purchaseCoverage(s.demand,s.lost_demand,purchasePercent);
   useEffect(() => { setSelectedStore(undefined); }, [report.target_date]);
   return <section id="next-cycle" className="space-y-4">
     <div className="analysis-heading"><h2>Факт и прогноз на {formatFull(report.target_date)}</h2><span className="pill">Вся сеть</span></div>
-    <AnalyticsKpis data={data} threshold={report.cost.threshold}/>
+    <AnalyticsKpis data={data} threshold={report.cost.threshold} purchasePercent={purchasePercent}/>
+    {purchasePercent>0 && <div className="pill-row"><span className="pill mint">Доп. закупка: +{number(purchasePercent,2)}% · сценарий по всей сети</span><Button onClick={()=>setPurchasePercent(0)}>Сбросить доп. закупку</Button><p className="text-sm text-muted">Потери и наличие — пропорциональная оценка при своевременном ежедневном пополнении. Риск, предупреждения и факты — исходные. Фактические остатки и закупки неизвестны.</p></div>}
     {data.observed_pairs < s.pairs && <p className="text-sm text-muted">Факт за {formatFull(report.asof)} доступен для {number(data.observed_pairs)} из {number(s.pairs)} прогнозируемых позиций.</p>}
     <div id="analytics-workspace" className="analytics-workspace">
       <nav className="aw-nav" aria-label="Разделы аналитики">
         {sections.map(([id, label, Icon]) => {
           const params = new URLSearchParams(search);
           if (id !== 'positions') params.delete('pair');
+          if (id !== 'store-analytics') params.delete('group_store');
+          if (id !== 'product-analytics') params.delete('group_product');
           return <Link key={id} to={{ pathname: '/analytics', search: params.toString(), hash: '#' + id }}
             aria-current={active === id ? 'location' : undefined}>
             <Icon size={17} aria-hidden/><span>{label}</span>
@@ -5636,7 +6388,7 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
       {active !== 'next-cycle' && <AnalyticsHorizon displayedDate={report.target_date}/>}
       <div className="aw-content" key={active === 'next-cycle' ? active : active + report.target_date}>
         {active === 'next-cycle' && <Today categories={data.dashboard.categories} recovery={data.dashboard.recovery} category={category}
-          onCategory={setCategory} topTable={<ObservedTable rows={data.dashboard.stores} report={report} category={category} onOpen={setSelectedStore}/>}/>}
+          onCategory={setCategory} topTable={<ObservedTable rows={factor===1?data.dashboard.stores:data.dashboard.stores.map(r=>({...r,lost_demand:r.lost_demand*factor}))} report={report} category={category} onOpen={setSelectedStore}/>}/>}
         {active === 'positions' && <section id="positions"><Risks/></section>}
         {active === 'store-analytics' && <section id="store-analytics"><Stores/></section>}
         {active === 'product-analytics' && <section id="product-analytics"><Products/></section>}
@@ -5817,86 +6569,45 @@ export default function Data() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Forecast.tsx
-### SIZE: 20691 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 9889 B   MODIFIED: 2026-12-23 03:34:35
 ════════════════════════════════════════════════════════════════════════
 
-import { useCallback, useState } from 'react';
-import { CalendarDays, ChartNoAxesCombined, ChevronRight, Clock3, Filter, Layers3, Play, TriangleAlert } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Procurement } from '../features/forecast/Procurement';
+import { useProcurement } from '../features/forecast/procurement';
+import '../features/forecast/forecast.css';
+import { CalendarDays, Filter, Play } from 'lucide-react';
 import { useProducts, useScenario, useStores } from '../api/client';
-import type { ScenarioGroup, ScenarioQuery, ScenarioResult } from '../api/types';
+import type { ScenarioGroup } from '../api/types';
 import { useReportData } from '../app/ReportContext';
 import { useForecastSelection } from '../app/ForecastContext';
-import { Chart, axis } from '../components/middle/Chart';
-import { Button, Field, Message, PageTitle, Panel, Skeleton, Stats } from '../components/ui';
-import { CsvButton } from '../features/monitoring/ReportTools';
-import { categoryName, cityName, formatFull, formatShort, number, percent } from '../lib/format';
-import type { ChartColors } from '../lib/theme';
+import { Button, Field, Message, PageTitle, Panel, Skeleton } from '../components/ui';
+import { categoryName, cityName, formatFull, formatShort, percent } from '../lib/format';
 
 const groups: { key: ScenarioGroup; label: string }[] = [
   { key: 'product', label: 'Товары' }, { key: 'category', label: 'Категории' }, { key: 'store', label: 'Магазины' },
 ];
-type Group = ScenarioResult['groups'][number];
-function ScenarioChart({ result }: { result: ScenarioResult }) {
-  const option = useCallback((c: ChartColors) => ({
-    grid: { left: 10, right: 15, top: 35, bottom: 10, containLabel: true },
-    legend: { top: 0, left: 0, textStyle: { color: c.muted }, icon: 'roundRect', itemHeight: 5 },
-    xAxis: axis(c, { type: 'category', data: result.daily.map(d => formatShort(d.date)), boundaryGap: result.days === 1, splitLine: { show: false } }),
-    yAxis: axis(c, { type: 'value', min: 0, max: Math.max(1, result.summary.pairs) }),
-    tooltip: { trigger: 'axis', valueFormatter: (v: number) => number(v, 1) },
-    series: [
-      { type: 'line', name: 'Ожидание дефицита', symbol: 'circle', showSymbol: result.days <= 7, symbolSize: 6,
-        data: result.daily.map(d => d.expected), lineStyle: { width: 3, color: c.series[0] },
-        itemStyle: { color: c.series[0] }, areaStyle: { color: c.series[0], opacity: .11 } },
-      ...(result.method === 'direct_ml' ? [
-        { type:'line', name:'Факт', data:result.daily.map(d=>d.actual ?? null), symbol:'circle', symbolSize:4, lineStyle:{width:2,color:c.series[3]},itemStyle:{color:c.series[3]} },
-        { type:'line', name:'Прогноз по известному факту', data:result.daily.map(d=>d.matched_expected ?? null), symbol:'none', lineStyle:{width:2,type:'dashed',color:c.series[2]},itemStyle:{color:c.series[2]} },
-      ] : []),
-      { type: 'bar', name: 'Выше порога', data: result.daily.map(d => d.alerts), barMaxWidth: 24,
-        itemStyle: { color: c.series[1], opacity: .58, borderRadius: [4,4,0,0] } },
-    ],
-  }), [result]);
-  return <Chart label="Прогноз дефицита и предупреждений по дням" option={option} height={282} />;
-}
-
 export default function Forecast() {
   const report = useReportData();
-  const { initial, draft, query, patch, run: apply, targetDate, cutoff, forecastStart, forecastEnd, maxDays } = useForecastSelection();
-  const [sort, setSort] = useState<'expected' | 'mean_risk' | 'expected_pair_days' | 'alerts'>('expected');
-  const [onlyRisk, setOnlyRisk] = useState(false);
-  const [limit, setLimit] = useState(20);
+  const { initial, draft, query, patch, run: apply, targetDate, cutoff, forecastStart, forecastEnd, maxDays, purchasePercent: reserve, setPurchasePercent: setReserve } = useForecastSelection();
+  const [confirmed,setConfirmed]=useState<Record<string,number>>({});
   const stores = useStores(report.run_id, draft.city);
   const products = useProducts(report.run_id, draft.category);
   const scenario = useScenario(report.run_id, query);
   const result = scenario.data;
+  const procurement = useProcurement(report.run_id, query, result);
   const dirty = JSON.stringify(draft) !== JSON.stringify(query);
   const select = (s: string) => s === '' ? undefined : Number(s);
-  const run = (q: ScenarioQuery) => { apply(q); setLimit(20); };
-  const name = (g: Group) => result?.group_by === 'category' ? categoryName(g.id, report.labels.categories)
-    : result?.group_by === 'store' ? 'Магазин ' + g.id : 'Товар ' + g.id;
-  const ranked = (result?.groups ?? []).filter(g => !onlyRisk || g.alerts > 0)
-    .sort((a,b) => (b[sort] ?? -1) - (a[sort] ?? -1) || a.id - b.id);
-  const leader = result?.groups.filter(g => g.pairs > 0).sort((a,b) => (b.mean_risk ?? 0) - (a.mean_risk ?? 0))[0];
-  const drill = (g: Group) => {
-    if (!result) return;
-    const next = { ...query };
-    if (result.group_by === 'category') { next.category = g.id; next.product = undefined; next.group_by = 'product'; }
-    if (result.group_by === 'product') { next.product = g.id; next.group_by = 'store'; }
-    if (result.group_by === 'store') { next.store = g.id; next.group_by = 'product'; }
-    run(next);
-  };
-  const link = (g: Group) => {
-    const p = new URLSearchParams();
-    Object.entries(query).forEach(([k,v]) => { if (['city','category','store','product'].includes(k) && v != null) p.set(k,String(v)); });
-    if (result) p.set(result.group_by, String(g.id));
-    return '/analytics?' + p + '#positions';
-  };
-  return <>
+  const run = apply;
+  return <div className="forecast-planning">
     <PageTitle title="Прогноз" action={<span className="date-label"><CalendarDays size={16}/>Обучение до {formatFull(cutoff)}</span>}>
-      Выберите товары, магазины и дату, чтобы оценить будущий риск дефицита.
+      Прогноз дефицита и план закупок на выбранную дату.
     </PageTitle>
+    <nav className="fp-nav" aria-label="Разделы прогноза">
+      <a href="#forecast-settings">Настройки</a><a href="#forecast-orders">План закупок</a>
+    </nav>
     <div className="space-y-5">
-      <Panel title="Настройки сценария">
+      <Panel id="forecast-settings" title="Настройки сценария" note="Выберите дату поставки и ассортимент. Горизонт определяет период сравнения с фактом.">
         {/* Точный порог модели может не совпадать с шагом ползунка 0,01.
             Значения управляются range/select, не блокируем расчёт из-за stepMismatch. */}
         <form noValidate onSubmit={e => { e.preventDefault(); run(draft); }} className="space-y-4">
@@ -5935,14 +6646,14 @@ export default function Forecast() {
               {groups.map(g => <option value={g.key} key={g.key}>{g.label}</option>)}
             </select></Field>
             <Field label={'Порог предупреждения · ' + percent(draft.threshold,1)}>
-              <input className="plain-range h-10" aria-label="Порог предупреждения" type="range" min="0" max="1" step=".01"
+              <input className="plain-range h-10" aria-label="Порог предупреждения" type="range" min="0" max="1" step=".001"
                 value={draft.threshold} onChange={e => patch({threshold:Number(e.target.value)})}/>
             </Field>
           </div>
           <div className="flex flex-wrap gap-3 justify-between items-center pt-3 border-t border-line">
             <p className="text-sm text-muted">{dirty ? 'Настройки изменены. Рассчитайте сценарий.' : 'Порог управляет предупреждениями. Вероятности остаются прежними.'}</p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => {run(initial); setSort("expected"); setOnlyRisk(false);}}><Filter size={15}/>Сбросить</Button>
+              <Button onClick={() => {run(initial); setReserve(0); setConfirmed({});}}><Filter size={15}/>Сбросить</Button>
               <Button type="submit" variant="primary" disabled={scenario.isFetching && !dirty}><Play size={16}/>Рассчитать</Button>
             </div>
           </div>
@@ -5954,72 +6665,22 @@ export default function Forecast() {
         <div className="scenario-status">
           <div><span className="caption">Результат сценария</span><h2>{formatFull(result.target_date)}</h2>
             <p>Период {formatShort(forecastStart)}–{formatShort(result.target_date)} · порог {percent(result.threshold,1)}</p>
+            {dirty && <p className="text-beet">Показан предыдущий расчёт. Примените новые настройки.</p>}
             <p>{query.city != null ? cityName(query.city,report.labels.cities) : 'Все города'} · {query.category != null ? categoryName(query.category,report.labels.categories) : 'Все категории'}{query.store != null ? ' · Магазин '+query.store : ''}{query.product != null ? ' · Товар '+query.product : ''}</p>
           </div>
           <span className={'pill '+(result.method !== 'weekday_scenario' ? 'mint' : 'amber')}>{result.method === 'direct_ml' ? 'ML · закрытый месяц' : result.method === 'ml' ? 'ML · следующий цикл' : 'Статистический сценарий'}</span>
         </div>
         {!result.summary.pairs ? <Message title="Нет позиций для прогноза">Измените фильтры или сократите горизонт. Для длительного сценария необходимо не менее {result.min_history} завершённых циклов истории.</Message> :
         <>
-          <Stats items={[
-            ['Позиции в расчёте',number(result.summary.pairs),'Из '+number(result.summary.total)+' выбранных',Layers3,'sky'],
-            ['Ожидается без товара',number(result.summary.expected,1),'Позиций на выбранную дату',ChartNoAxesCombined,'rose'],
-            ['Предупреждения',number(result.summary.alerts),'На выбранную дату',TriangleAlert,'amber'],
-            ['Позиции × дни',number(result.summary.expected_pair_days,1),'Ожидаемые случаи дефицита за период',Clock3,'mint'],
-          ]}/>
-          {result.method === 'direct_ml' && <Panel title="Проверка прогноза на выбранную дату" note="Фактические данные закрытого месяца не используются в расчёте риска.">
-            <Stats items={[
-              ['Фактический дефицит',number(result.summary.actual),'Из '+number(result.summary.evaluated)+' наблюдений',Layers3,'sky'],
-              ['Прогноз на этих позициях',number(result.summary.matched_expected,1),'Сумма вероятностей',ChartNoAxesCombined,'mint'],
-              ['Верные решения',result.summary.evaluated ? percent((result.summary.correct ?? 0)/result.summary.evaluated,1):'—','При выбранном пороге',Clock3,'mint'],
-              ['Ошибки',number(result.summary.fp)+' / '+number(result.summary.fn),'Ложные тревоги / пропуски',TriangleAlert,'amber'],
-            ]}/>
-          </Panel>}
-          {leader && <div className="scenario-leader">
-            <div><span className="caption">Наибольший средний риск · {formatFull(result.target_date)}</span>
-              <h3>{name(leader)} · {percent(leader.mean_risk,1)}</h3>
-              <p>Позиций в расчёте — {number(leader.pairs)}. Выше порога — {number(leader.alerts)}.</p>
-            </div>
-            <Button onClick={()=>drill(leader)}>{result.group_by==='product'?'По магазинам':'По товарам'} <ChevronRight size={16}/></Button>
-          </div>}
-          <Panel title="Динамика по дням" note="Количество пар «магазин и товар» с ожидаемым дефицитом и число предупреждений.">
-            {result.summary.pairs < result.summary.total && <p className="pill amber mb-3">Исключено {number(result.summary.total-result.summary.pairs)} позиций с короткой историей</p>}
-            {(result.days > 1 || result.method === 'direct_ml') ? <ScenarioChart result={result}/> : <div className="scenario-one">
-              <div style={{width: 100*result.summary.expected/result.summary.pairs+'%'}}/><span>{percent(result.summary.expected/result.summary.pairs,1)} средний риск на цикл</span>
-            </div>}
-          </Panel>
-          <Panel title="Где ожидается дефицит" note="Риск усредняется по позициям внутри группы. * Прогноз на позициях с известным фактом (для сравнения). Ожидание показывает, сколько позиций могут остаться без товара в выбранный день. Последний показатель суммирует случаи за весь период." action={<CsvButton name={'scenario-'+result.target_date} label="Скачать прогноз CSV" rows={() => [
-            ['Дата','Группировка','Группа','ID','Позиций','Выбрано','Риск','Ожидание дефицита','Предупреждения','Факт','С фактом','Ожидание (с фактом)','FP','FN','Позиции × дни','Дней','Порог','Город','Категория','Магазин','Товар','Метод'],
-            ...ranked.map(g=>[result.target_date,result.group_by,name(g),g.id,g.pairs,g.total,g.mean_risk,g.expected,g.alerts,g.actual,g.evaluated,g.matched_expected,g.fp,g.fn,g.expected_pair_days,result.days,result.threshold,query.city,query.category,query.store,query.product,result.method])
-          ]}/>}>
-            <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
-              <label className="flex gap-2 items-center text-sm"><input type="checkbox" className="plain-range" checked={onlyRisk} onChange={e=>{setOnlyRisk(e.target.checked);setLimit(20);}}/>Только с предупреждениями</label>
-              <select className="field" aria-label="Сортировка прогноза" value={sort} onChange={e=>{setSort(e.target.value as typeof sort);setLimit(20);}}>
-                <option value="expected">По ожидаемому дефициту</option><option value="mean_risk">По среднему риску</option><option value="alerts">По предупреждениям</option><option value="expected_pair_days">По случаям за период</option>
-              </select>
-            </div>
-            <table className="ledger scenario-table num" aria-label="Рейтинг прогнозируемого дефицита" role="table">
-              <thead><tr><th>Группа</th><th>Позиции</th><th>Средний риск</th><th>Ожидание</th><th>Предупреждения</th>{result.method==='direct_ml' && <><th>Факт</th><th>Прогноз*</th><th>С фактом</th></>}<th>Позиции × дни</th><th>Действия</th></tr></thead>
-              <tbody>{ranked.slice(0,limit).map(g=><tr key={g.id}>
-                <td><button type="button" onClick={()=>drill(g)} title="Уточнить сценарий">{name(g)} <ChevronRight className="inline" size={15}/></button></td>
-                <td data-label="Позиции">{number(g.pairs)} / {number(g.total)}</td>
-                <td data-label="Средний риск"><span className="risk-prob">{percent(g.mean_risk,1)}</span><div className="loss-track"><i style={{width:(g.mean_risk ?? 0)*100+'%'}}/></div></td>
-                <td data-label="Ожидание">{g.pairs ? number(g.expected,1) : '—'}</td>
-                <td data-label="Предупреждения">{g.pairs ? number(g.alerts) : "—"}</td>
-                {result.method==='direct_ml' && <><td data-label="Факт">{number(g.actual)}</td><td data-label="Прогноз*">{number(g.matched_expected,1)}</td><td data-label="С фактом">{number(g.evaluated)} / {number(g.pairs)}</td></>}
-                <td data-label="Позиции × дни">{g.pairs ? number(g.expected_pair_days,1) : '—'}</td>
-                <td><Link className="text-leaf text-xs" to={link(g)}>Текущие позиции</Link></td>
-              </tr>)}</tbody>
-            </table>
-            {!ranked.length && <p className="text-sm text-muted py-4">Нет групп с предупреждениями при этом пороге.</p>}
-            {ranked.length>limit && <Button className="mt-4" onClick={()=>setLimit(n=>n+40)}>Показать ещё ({number(ranked.length-limit)})</Button>}
-          </Panel>
+          {result.method === 'direct_ml' ? (
+            procurement.error ? <Message title="План закупок не загружен" action={<Button onClick={()=>procurement.refetch()}>Повторить</Button>}>{procurement.error.message}</Message>
+            : procurement.data ? <Procurement key={report.run_id+':'+result.target_date} rows={procurement.data} report={report} result={result} reserve={reserve} setReserve={setReserve} confirmed={confirmed} setConfirmed={setConfirmed}/>
+            : <Panel title="План закупок"><Skeleton className="h-52"/></Panel>
+          ) : <Message title="План закупок недоступен">Для объёмов пополнения необходим сохранённый прогноз спроса на выбранные сутки.</Message>}
         </>}
-        <Panel title="Как читать прогноз">
-          <p className="text-sm text-muted">{result.method === 'direct_ml' ? 'Все горизонты от 1 до 30 дней рассчитаны одной калиброванной моделью по снимку на дату отсечения. Фактические значения скрытого месяца добавлены только для проверки. При отсутствии факта позиция не участвует в оценке. Изменение порога влияет только на предупреждения. Сценарий не является прогнозом в реальном времени.' : <>Первый цикл использует сохранённые вероятности рабочей ML-модели. Для следующих дней применяется частота дефицита по дням недели за последние {result.lookback} завершённых календарных дней. Влияние первого прогноза уменьшается с горизонтом. Условия ежедневного пополнения считаются неизменными. Оценки на неделю и месяц не прошли отдельную проверку точности и не учитывают будущие изменения запасов, цен или акций. Данные относятся к дате расчёта, а не к реальному времени.</>}</p>
-        </Panel>
       </>}
     </div>
-  </>;
+  </div>;
 }
 
 
@@ -6477,7 +7138,7 @@ export default function Stores() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Today.tsx
-### SIZE: 6290 B   MODIFIED: 2026-12-22 20:27:38
+### SIZE: 9071 B   MODIFIED: 2026-12-23 04:30:27
 ════════════════════════════════════════════════════════════════════════
 
 import { useState, type ReactNode } from 'react';
@@ -6488,8 +7149,9 @@ import { useForecastSelection } from '../app/ForecastContext';
 import { ShelfDay } from '../components/middle/ShelfDay';
 import { AvailabilityCard } from '../features/analytics/AvailabilityCard';
 import { SupplyControls } from '../features/analytics/SupplyControls';
-import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS, type Supply } from '../features/analytics/supplyScenario';
-import { categoryName } from '../lib/format';
+import { applySupplyPeriod, scenarioImpact, scenarioCurve, extendForecastCycle, nightCoverage, CYCLE_SLOTS, SUPPLY_SLOTS } from '../features/analytics/supplyScenario';
+import { categoryName, number } from '../lib/format';
+import { applyPurchaseCoverage, purchaseCoverage, purchaseBalance } from '../features/analytics/purchaseScenario';
 
 export default function Today({ categories, recovery, category, onCategory, topTable }: {
   categories: AvailabilityCategory[]; recovery?:RecoveryProfile|null; category: number | null;
@@ -6497,7 +7159,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 }) {
   const report = useReportData();
   const horizon = useAnalyticsParams().horizon ?? 1;
-  const {draft, patch, maxDays, targetDate} = useForecastSelection();
+  const {draft, patch, maxDays, targetDate, purchasePercent, supplySettings, setSupplySettings} = useForecastSelection();
   const monthly = useAvailabilityMonth(report.run_id);
   const [chosenSlot, setSlot] = useState(() => Math.min(21, report.day_curve.length - 1));
   const slot = Math.max(0, Math.min(chosenSlot, CYCLE_SLOTS - 1));
@@ -6513,7 +7175,6 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const profile=category==null?validProfile?.network:validProfile?.categories.find(c=>c.id===category);
   const scope=category==null?'Вся сеть':categoryName(category,report.labels.categories);
   const scopeKey=String(category??'network');
-  const [settings,setSettings]=useState<Record<string,Supply[]>>({});
   // Четыре фиксированных сценарных окна; историческая статистика
   // берётся именно для соответствующего часа, а не для соседних часов.
   const typical=SUPPLY_SLOTS.map(slot=>profile?.hours.find(h=>h.slot===slot));
@@ -6521,9 +7182,12 @@ export default function Today({ categories, recovery, category, onCategory, topT
   const night=nightCoverage(selected,validProfile);
   const all=extendForecastCycle(categories,validProfile);
   const scoped=category==null?all:all.filter(c=>c.category_id===category);
+  const balance = purchaseBalance(report.summary.demand, report.summary.lost_demand, purchasePercent);
+  const coverage = balance.coverage;
+  const purchased = applyPurchaseCoverage(scoped,coverage);
   const maxPairs=Math.round(scoped.reduce((n,c)=>n+c.fact.reduce((a,b)=>a+b,0),0));
   const supplies=SUPPLY_SLOTS.map((slot,i)=>{
-    const saved=settings[scopeKey]?.find(s=>s.slot===slot);
+    const saved=supplySettings[scopeKey]?.find(s=>s.slot===slot);
     const h=typical[i];
     return {slot,qty:Math.min(maxPairs,saved?.qty??(h&&h.observed>0?Math.round(h.mean_restored):0)),enabled:saved?.enabled??false};
   });
@@ -6534,38 +7198,55 @@ export default function Today({ categories, recovery, category, onCategory, topT
     horizon:day.horizon, targetDate:day.target_date,
     rows:extendForecastCycle(day.categories,validProfile).filter(c=>category==null||c.category_id===category),
   })) : undefined;
-  const calculated = period ? applySupplyPeriod(period.map(d=>d.rows),supplies) : undefined;
+  const purchaseReady = !purchasePercent || !!(complete && sourceDays.every(d=>Number.isFinite(d.demand) && Number.isFinite(d.lost_demand)));
+  const purchasedPeriod = period && purchaseReady ? period.map((day,i)=>applyPurchaseCoverage(day.rows,
+    purchaseCoverage(sourceDays![i].demand ?? 0,sourceDays![i].lost_demand ?? 0,purchasePercent))) : undefined;
+  const calculated = purchasedPeriod ? applySupplyPeriod(purchasedPeriod,supplies) : undefined;
+  const supplyActive = supplies.some(s=>s.enabled&&s.qty>0);
+  // Counterfactual: calculate the same timed supply plan without the additional
+  // purchasing budget. This shows its independent effect even when the joint
+  // scenario has already closed all deficits.
+  const compare = purchasePercent>0 && supplyActive;
+  const supplyOnlyPeriod = compare && period ? applySupplyPeriod(period.map(d=>d.rows),supplies) : undefined;
   const selectedDay = calculated?.[horizon-1] ??
-    applySupplyPeriod([scoped],horizon===1 ? supplies : [])[0];
+    applySupplyPeriod([purchased],horizon===1 ? supplies : [])[0];
   const waitingForPeriod = horizon>1 && !calculated && supplies.some(s=>s.enabled&&s.qty>0);
   const demandProfile = validProfile?.category_demand;
   const demand = demandProfile?.origin===report.holdout?.origin ? demandProfile : undefined;
   const impact = period && calculated
     ? scenarioImpact(period,calculated.map(d=>d.categories),demand)
     : undefined;
-  const localImpact = impact?.[horizon-1] ?? (horizon===1
+  const localImpact = impact?.[horizon-1] ?? (horizon===1 || !supplies.some(s=>s.enabled&&s.qty>0)
     ? scenarioImpact([{targetDate:report.target_date,rows:scoped}],[selectedDay.categories],demand)[0] : undefined);
   const changed=selectedDay.categories;
   const changedByCategory=new Map(changed.map(c=>[c.category_id,c]));
-  const adjusted=all.map(c=>changedByCategory.get(c.category_id)??c);
+  const adjusted=applyPurchaseCoverage(all,coverage).map(c=>changedByCategory.get(c.category_id)??c);
   const baseline=scenarioCurve(scoped,length,0), scenario=scenarioCurve(changed,length,0);
   const deficit=scenarioCurve(scoped,length), remaining=scenarioCurve(changed,length);
+  const purchasedCurve = scenarioCurve(purchased,length,0);
+  const supplyOnly = compare && !waitingForPeriod
+    ? scenarioCurve(supplyOnlyPeriod?.[horizon-1]?.categories ?? applySupplyPeriod([scoped],supplies)[0].categories,length,0)
+    : undefined;
   const covered=Math.max(0,Math.round(deficit[slot]??0)-Math.round(remaining[slot]??0));
+  const purchaseClosed=Math.max(0,Math.min(covered,Math.round(deficit[slot]??0)-Math.round(scenarioCurve(purchased,length)[slot]??0)));
+  const supplyClosed=covered-purchaseClosed;
   const reserve=selectedDay.reserve[slot]??0;
   const carryIn=selectedDay.carryIn;
-  const month = period?.map((day,i)=>({
+  const month = calculated && period?.map((day,i)=>({
     horizon:day.horizon, targetDate:day.targetDate,
     baseline:scenarioCurve(day.rows,length,0),
     scenario:scenarioCurve(calculated![i].categories,length,0),
+    purchase:compare?scenarioCurve(purchasedPeriod![i],length,0):undefined,
+    supplies:compare&&supplyOnlyPeriod?scenarioCurve(supplyOnlyPeriod[i].categories,length,0):undefined,
     impact:impact?.[i],
   }));
   return <div className="aw-network">
     <AvailabilityCard report={report} categories={adjusted} category={category} onCategory={onCategory} slot={slot} modelSlots={modelSlots}
-      supplyView={<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
-        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSettings(s=>({...s,[scopeKey]:rows}))}/>}
+      supplyView={<>{purchasePercent>0 && <p className="aw-supply-note" aria-live="polite">Доп. закупка из прогноза: <b>+{number(purchasePercent,2)}%</b> к обычному объёму ежедневно по всей сети. Расчётное покрытие дефицита за сутки: <b>{number(coverage*100,1)}%</b>. Закупка: <b>{number(balance.budget,2)} норм. ед.</b> · резерв сверх спроса: <b>{number(balance.reserve,2)} норм. ед.</b>. {complete && !purchaseReady && 'Для всего периода необходимо обновить API.'}</p>}<SupplyControls supplies={supplies} meanWait={waitingForPeriod?null:localImpact?.meanWait[slot]??null} profile={profile} recovery={validProfile}
+        scope={scope} slot={slot} maxPairs={maxPairs} covered={covered} purchaseClosed={purchasePercent>0?purchaseClosed:undefined} supplyClosed={supplyClosed} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} onChange={rows=>setSupplySettings(scopeKey,rows)}/></>}
       forecastView={<div className="aw-forecast">
-        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
-          month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message} retryMonth={()=>monthly.refetch()}/>
+        <ShelfDay report={report} slot={slot} onChange={setSlot} baseline={baseline} scenario={scenario} purchase={compare?purchasedCurve:undefined} supplyOnly={supplyOnly} purchaseActive={purchasePercent>0} purchaseClosed={purchaseClosed} supplyClosed={supplyClosed} covered={covered} reserve={reserve} carryIn={carryIn} waitingForPeriod={waitingForPeriod} supplies={supplies} scope={scope} night={night}
+          month={month} impact={localImpact} horizon={horizon} requestedHorizon={draft.days} requestedDate={targetDate} maxDays={maxDays} onPeriodChange={selectPeriod} monthError={monthly.error?.message ?? (complete && !purchaseReady ? 'Обновите API для учёта закупки на всём периоде.' : undefined)} retryMonth={()=>monthly.refetch()}/>
       </div>}/>
     {topTable}
   </div>;
@@ -6574,7 +7255,7 @@ export default function Today({ categories, recovery, category, onCategory, topT
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\analytics-workspace.css
-### SIZE: 27181 B   MODIFIED: 2026-12-22 20:45:28
+### SIZE: 27808 B   MODIFIED: 2026-12-23 04:30:27
 ════════════════════════════════════════════════════════════════════════
 
 /* Стили только рабочей области аналитики, KPI и другие страницы не меняются. */
@@ -6942,6 +7623,16 @@ export default function Today({ categories, recovery, category, onCategory, topT
   .aw-distribution .aw-supply-list { flex:1; grid-auto-rows:minmax(90px,1fr) }
   .aw-distribution .aw-supply-row { align-content:center; row-gap:12px }
 }
+
+/* Independent effects of the two supply scenarios, without changing the
+   baseline/combined chart colors or the other analytics panels. */
+.aw-hourly-supply .sh-purchase { --accent:#c6a9ff }
+.aw-hourly-supply .sh-timed { --accent:var(--hour-supply) }
+.sh-legend .sh-purchase i { border-top-style:dotted }
+.sh-legend .sh-timed i { border-top-style:dashed }
+.sh-paths .sh-purchase { stroke:#c6a9ff; stroke-width:1.75; stroke-dasharray:2 4 }
+.sh-paths .sh-supplies { stroke:var(--hour-supply); stroke-width:1.75; stroke-dasharray:7 4 }
+.sh-combined-note { margin-top:10px; color:var(--muted); font-size:12px; line-height:1.5 }
 
 
 ════════════════════════════════════════════════════════════════════════
@@ -8914,7 +9605,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\app.test.tsx
-### SIZE: 53126 B   MODIFIED: 2026-12-22 21:17:27
+### SIZE: 82932 B   MODIFIED: 2026-12-23 04:30:27
 ════════════════════════════════════════════════════════════════════════
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -8952,6 +9643,13 @@ beforeEach(() => {
           v === 'true' ? true : v === 'false' ? false : isNaN(Number(v)) ? v : Number(v),
         ]),
       );
+      if(pathname==='/api/predictions.csv'){
+        const {riskHeaders}=await import('../src/features/risks/riskExcel');
+        const {slotTime}=await import('../src/lib/format');
+        const page=await handle('/predictions',{...params,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+        const rows=page.rows.map(r=>[r.target_date,r.city_id,r.store_id,r.product_id,r.oos_today,r.probability,slotTime(r.onset_slot),r.expected_hours,r.lost_demand,r.demand_forecast]);
+        return new Response([riskHeaders,...rows].map(r=>r.join(';')).join('\n'));
+      }
       return json(await handle(pathname.replace('/api', ''), params));
     }),
   );
@@ -9340,10 +10038,20 @@ it('меняет фильтр по категории с графика и от�
   await user.type(products.getByLabelText('Поиск по ID'), id);
   expect(rank.getAllByRole('link')).toHaveLength(1);
   await user.click(rank.getAllByRole('link')[0]);
-  expect(await screen.findByLabelText('Товар, ID')).toHaveValue(id);
+  const dialog = await screen.findByRole('dialog',{name:'Товар '+id});
+  expect(await within(dialog).findByRole('heading',{name:'Магазины с товаром'})).toBeVisible();
+  expect(requests.some(req=>req.includes('/groups/products/'+id+'?')&&req.includes('category=0')&&req.includes('horizon=7'))).toBe(true);
+  await user.click(within(dialog).getAllByRole('button',{name:/Открыть позицию: Магазин/})[0]);
+  const pair=await screen.findByRole('dialog',{name:new RegExp('Магазин .*товар '+id)});
+  expect(await within(pair).findByRole('heading',{name:'Почему такой риск'})).toBeVisible();
+  await user.keyboard('{Escape}');
+  expect(await screen.findByRole('dialog',{name:'Товар '+id})).toBeVisible();
+  await user.keyboard('{Escape}');
+  await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(document.getElementById('product-analytics')).toBeVisible();
 });
 
-it('интерактивный прогноз: горизонт, категория, порог и детализация', async () => {
+it('интерактивный прогноз: горизонт, категория, порог и план закупок', async () => {
   const user = userEvent.setup();
   open('/forecast');
   expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
@@ -9353,9 +10061,16 @@ it('интерактивный прогноз: горизонт, категор�
   await user.click(screen.getByRole('button', { name: 'Месяц' }));
   expect(await screen.findByText('ML · закрытый месяц')).toBeVisible();
   await waitFor(() => expect(requests.some(u=>u.includes('days=30') && u.includes('group_by=category'))).toBe(true));
-  const table = within(await screen.findByRole('table',{name:'Рейтинг прогнозируемого дефицита'}));
-  await user.click(table.getAllByRole('button')[0]);
-  await waitFor(() => expect(requests.some(u=>u.includes('category=') && u.includes('group_by=product'))).toBe(true));
+  expect(await screen.findByRole('table',{name:'План закупок'})).toBeVisible();
+  for (const selector of ['.forecast-planning > .space-y-5 > .stats', '.scenario-leader', '#forecast-trend', '#forecast-validation', 'a[href="#forecast-trend"]', 'a[href="#forecast-validation"]']) {
+    expect(document.querySelector(selector)).toBeNull();
+  }
+  expect(screen.queryByRole('heading',{name:'Где ожидается дефицит'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:'Как читать прогноз'})).not.toBeInTheDocument();
+  const category = screen.getByLabelText('Категория') as HTMLSelectElement;
+  await user.selectOptions(category, category.options[1].value);
+  await user.click(screen.getByRole('button',{name:'Рассчитать'}));
+  await waitFor(() => expect(requests.some(u=>u.includes('category=') && u.includes('group_by=category'))).toBe(true));
   fireEvent.change(screen.getByRole('slider', {name:'Порог предупреждения'}),{target:{value:'0.75'}});
   await user.click(screen.getByRole('button',{name:'Рассчитать'}));
   await waitFor(() => expect(requests.some(u=>u.includes('threshold=0.75'))).toBe(true));
@@ -9712,6 +10427,379 @@ it('фильтры и Excel в одной сетке, скачивание ис�
   }
 });
 
+it('план закупок использует выбранную дату, реальные потери и учтённые пополнения', async () => {
+  const user=userEvent.setup();
+  open('/forecast');
+  const table=await screen.findByRole('table',{name:'План закупок'});
+  const data=await handle('/predictions',{horizon:7,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+  const {number}=await import('../src/lib/format');
+  const summary=await screen.findByRole('region',{name:'Сводка закупок'});
+  expect(summary).toHaveTextContent(number(data.rows.reduce((sum,r)=>sum+r.lost_demand,0),2));
+  expect(requests.some(r=>r.includes('/predictions.csv?')&&r.includes('horizon=7'))).toBe(true);
+  const kpi=summary.querySelector('.fp-order-kpis strong')!;
+  const before=kpi.textContent;
+  fireEvent.change(screen.getByRole('slider',{name:/Доп. закупка к обычному объёму/}),{target:{value:'20'}});
+  expect(kpi.textContent).not.toEqual(before);
+  const after=kpi.textContent;
+  const qty=within(table).getAllByRole('spinbutton')[0];
+  fireEvent.change(qty,{target:{value:'100000'}});
+  fireEvent.blur(qty);
+  expect(kpi.textContent).toEqual(after); // fixed percentage of ordinary volume, independent of extra confirmed stock
+  expect(summary.querySelector('.fp-math b')?.textContent).toBe(number(100000,2));
+  expect(screen.getByRole('button',{name:'Скачать Excel'})).toBeEnabled();
+  await user.click(screen.getByRole('button',{name:'День'}));
+  await waitFor(()=>expect(requests.some(r=>r.includes('/predictions.csv?')&&r.includes('horizon=1'))).toBe(true));
+  expect(await screen.findByRole('region',{name:'Сводка закупок'})).toHaveTextContent('22 мая 2025');
+});
+
+it('фильтры плана закупок синхронно меняют сводку, покрытие и таблицу', async () => {
+  const user=userEvent.setup();
+  open('/forecast');
+  const table=await screen.findByRole('table',{name:'План закупок'});
+  const summary=screen.getByRole('region',{name:'Сводка закупок'});
+  const conditions=screen.getByRole('region',{name:'Условия заказа'});
+  const plan=screen.getByRole('region',{name:'План закупок по магазинам и товарам'});
+  const data=await handle('/predictions',{horizon:7,limit:Infinity,offset:0}) as import('../src/api/types').PredictionPage;
+  const {number,percent}=await import('../src/lib/format');
+  const {planOrders,summarize,allocateScenarioOrders,baseOrderAmount,ordinaryOrderAmount,orderAmountForPercent}=await import('../src/features/forecast/procurement');
+  const {slotTime}=await import('../src/lib/format');
+  const model=await handle('/scenario',{horizon:7}) as import('../src/api/types').ScenarioResult;
+  const risk=within(plan).getByRole('slider',{name:/Риск от/});
+  const alerts=within(plan).getByRole('checkbox',{name:/Только предупреждения от/});
+  const kpis=()=>Array.from(summary.querySelectorAll('.fp-order-kpis strong')).map(n=>n.textContent);
+  const check=(min:number, store:number|undefined, reserve=0)=>{
+    const rows=data.rows.filter(r=>r.probability>=min&&(store===undefined||r.store_id===store));
+    const orders=planOrders(rows.map(r=>({date:r.target_date,city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:slotTime(r.onset_slot),loss:r.lost_demand,demand:r.demand_forecast})),0,{});
+    const totals=summarize(orders);
+    const base=baseOrderAmount(orders);
+    const amount=base?orderAmountForPercent(ordinaryOrderAmount(orders),reserve):0;
+    const allocated=allocateScenarioOrders(orders,amount);
+    const remaining=allocated.reduce((a,r)=>a+r.after,0);
+    const surplus=allocated.reduce((a,r)=>a+r.reserveAfter,0);
+    expect(kpis()).toEqual([number(amount,2),number(remaining>1e-8||Math.round(surplus*100)===0?remaining:surplus,2),number(totals.demand,2),number(new Set(allocated.filter(r=>r.ordered>0).map(r=>r.store)).size)]);
+    expect(conditions.querySelector('.fp-math-total b')).toHaveTextContent(number(base,2));
+    expect(summary.querySelector('.fp-coverage-top strong')).toHaveTextContent(totals.demand?percent(Math.max(0,totals.demand-totals.loss)/totals.demand,1)+' → '+percent((Math.max(0,totals.demand-totals.loss)+allocated.reduce((a,r)=>a+r.closed,0))/totals.demand,1):'—');
+    expect(within(table).queryAllByRole('row')).toHaveLength(Math.min(20,rows.length)+1);
+  };
+  expect(screen.queryByRole('region',{name:'Где нужно пополнение'})).not.toBeInTheDocument();
+  expect(within(plan).queryByRole('checkbox',{name:'К заказу'})).not.toBeInTheDocument();
+  expect(summary).toContainElement(conditions);
+  expect(risk).toHaveAttribute('step','0.001');
+  const store=data.rows[0].store_id;
+  await user.selectOptions(within(plan).getByRole('combobox',{name:'Магазин плана закупок'}),String(store));
+  check(0,store);
+  await user.click(alerts);
+  expect(risk).toHaveValue(String(Math.round(model.threshold*1000)/1000));
+  check(model.threshold,store);
+  fireEvent.change(risk,{target:{value:'0.7'}});
+  expect(alerts).not.toBeChecked();
+  check(.7,store);
+  fireEvent.change(within(conditions).getByRole('slider',{name:/Доп. закупка к обычному объёму/}),{target:{value:'20'}});
+  check(.7,store,20);
+  fireEvent.change(risk,{target:{value:'1'}});
+  check(1,store,20);
+  fireEvent.change(risk,{target:{value:'0'}});
+  check(0,store,20);
+  const limit=within(conditions).getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'});
+  const slider=within(conditions).getByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement;
+  const effect=within(summary).getByRole('region',{name:'Эффект планируемого заказа'});
+  const storeRows=planOrders(data.rows.filter(r=>r.store_id===store).map(r=>({date:r.target_date,city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:slotTime(r.onset_slot),loss:r.lost_demand,demand:r.demand_forecast})),0,{});
+  const baseline=baseOrderAmount(storeRows);
+  const ordinary=ordinaryOrderAmount(storeRows);
+  fireEvent.change(limit,{target:{value:'0'}});
+  expect(kpis()[0]).toBe(number(0,2));
+  expect(Number(slider.value)).toBe(0);
+  expect(kpis()[1]).not.toBe(number(0,2));
+  expect(effect.querySelector('.fp-effect-kpis strong')).toHaveTextContent(kpis()[1]!);
+  fireEvent.change(limit,{target:{value:'1'}});
+  expect(kpis()[0]).toBe(number(1,2));
+  expect(Number(slider.value)).toBeCloseTo(1/ordinary*100,5);
+  fireEvent.change(slider,{target:{value:'25'}});
+  expect(limit).toHaveValue(orderAmountForPercent(ordinary,25));
+  check(0,store,25);
+  fireEvent.change(slider,{target:{value:'0'}});
+  expect(limit).toHaveValue(0);
+  expect(kpis()[1]).not.toBe(number(0,2));
+  fireEvent.change(limit,{target:{value:String(ordinary*2)}});
+  expect(Number(slider.value)).toBeCloseTo(200,5);
+  expect(kpis()[0]).toBe(number(ordinary*2,2));
+  expect(kpis()[1]).toBe(number(ordinary*2-storeRows.reduce((a,r)=>a+r.remaining,0),2));
+  expect(summary.querySelector('.fp-order-kpis > div:nth-child(2) strong')).toHaveClass('fp-text-reserve');
+  await user.click(within(conditions).getByRole('button',{name:'Авто'}));
+  expect(limit).toHaveValue(baseline);
+  check(0,store,baseline/ordinary*100);
+  expect(effect.querySelector('.fp-effect-kpis strong')).toHaveTextContent(kpis()[1]!);
+  expect(summary.querySelector('.fp-unit-note')).not.toBeInTheDocument();
+});
+
+
+it('индикатор покрытия различает дефицит, точное покрытие и резерв',async()=>{
+  const {Procurement}=await import('../src/features/forecast/Procurement');
+  const {number}=await import('../src/lib/format');
+  const report=await handle('/report',{}) as import('../src/api/types').Report;
+  const result=await handle('/scenario',{horizon:7}) as import('../src/api/types').ScenarioResult;
+  const row={date:result.target_date,city:0,store:4,product:8,risk:.4,onset:'12:00',demand:110,loss:10};
+  const props={rows:[row],report,result,reserve:0,setReserve:vi.fn(),confirmed:{},setConfirmed:vi.fn()};
+  const view=render(<Procurement {...props}/>);
+  const summary=screen.getByRole('region',{name:'Сводка закупок'});
+  const top=()=>summary.querySelector('.fp-order-kpis > div:nth-child(2) strong');
+  const effect=()=>summary.querySelector('.fp-effect-kpis strong');
+  expect(summary.querySelectorAll('.fp-effect-kpis > div')).toHaveLength(2);
+  expect(within(summary).queryByText('Останется резерв')).not.toBeInTheDocument();
+  const status=()=>summary.querySelector('.fp-effect-status');
+  const input=screen.getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'});
+  const check=(amount:number,shown:number,color:string,short:boolean,extra:boolean)=>{
+    fireEvent.change(input,{target:{value:String(amount)}});
+    expect(top()).toHaveClass(color);
+    expect(effect()).toHaveClass(color);
+    expect(top()).toHaveTextContent(number(shown,2));
+    expect(effect()).toHaveTextContent(number(shown,2));
+    expect(status()).toHaveAttribute('data-short',String(short));
+    expect(status()).toHaveAttribute('data-reserve',String(extra));
+  };
+  check(5,5,'text-beet',true,false);
+  check(10,0,'text-leaf',false,false);
+  check(15,5,'fp-text-reserve',false,true);
+  expect(status()).toHaveTextContent('Резерв сверх спроса — 5,00');
+  // Surplus on another SKU must not hide an uncovered shortage.
+  fireEvent.change(input,{target:{value:'0'}});
+  view.rerender(<Procurement {...props} rows={[row,{...row,product:9}]} confirmed={{[row.date+':4:9']:20}}/>);
+  expect(top()).toHaveClass('text-beet');
+  expect(top()).toHaveTextContent(number(10,2));
+  expect(status()).toHaveAttribute('data-reserve','false');
+});
+
+it('процент доп. закупки сохраняется между прогнозом и аналитикой и пересчитывает сценарий всего месяца', async () => {
+  const user=userEvent.setup();
+  open('/analytics');
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(avail.querySelector('.aw-month-plot')).toHaveAttribute('data-days','30'));
+  const line=(el:HTMLElement,key:string)=>el.querySelector('[data-series="'+key+'"]')?.getAttribute('d');
+  const original=avail.querySelector('.sh-legend .aw-label-base')?.textContent;
+  const actual=document.querySelector('.analytics-kpis')!.querySelectorAll('.ak-card');
+  const originalFact=actual[1].querySelector('dd')?.textContent;
+  const nav=()=>within(screen.getByRole('navigation',{name:'Разделы'}));
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  const slider=await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/});
+  fireEvent.change(slider,{target:{value:'20'}});
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  const changed=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(changed.querySelector('.aw-month-plot')).toHaveAttribute('data-days','30'));
+  expect(changed.querySelector('.sh-legend .aw-label-base')?.textContent).toBe(original);
+  expect(line(changed,'scenario')).not.toBe(line(changed,'baseline'));
+  const kpis=document.querySelector('.analytics-kpis')!;
+  expect(kpis.querySelectorAll('.ak-card')[1].querySelector('dd')?.textContent).toBe(originalFact);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const {lossAfterPurchase}=await import('../src/features/analytics/purchaseScenario');
+  const {number}=await import('../src/lib/format');
+  expect(kpis.querySelectorAll('.ak-card')[4]).toHaveTextContent(number(lossAfterPurchase(snap.summary.demand,snap.summary.lost_demand,20),2)+' норм. ед.');
+  fireEvent.change(within(changed).getByRole('slider',{name:'Дней до прогноза'}),{target:{value:'30'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 20 июня 2025'});
+  expect(line(changed,'scenario')).not.toBe(line(changed,'baseline'));
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  expect(Number((await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement).value)).toBeCloseTo(20,1);
+});
+
+it('карточка товара учитывает общий процент закупки на графиках и не подменяет факт',async()=>{
+  const user=userEvent.setup();
+  open('/forecast');
+  const slider=await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/});
+  fireEvent.change(slider,{target:{value:'20'}});
+  await user.click(within(screen.getByRole('navigation',{name:'Разделы'})).getByRole('link',{name:'Аналитика'}));
+  await user.click(await screen.findByRole('link',{name:'Все позиции'}));
+  const queue=within(document.getElementById('positions')!);
+  const row=(await queue.findAllByRole('button',{name:/^Магазин \d+, товар/}))[0];
+  const ids=row.getAttribute('aria-label')?.match(/\d+/g)??row.textContent!.match(/\d+/g)!;
+  await user.click(row);
+  const dialog=await screen.findByRole('dialog');
+  const card=within(dialog);
+  await card.findByText(/Сценарий закупки:/);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const pair=await handle('/pairs/'+ids[0]+'/'+ids[1],{horizon:7}) as import('../src/api/types').Pair;
+  const {purchaseCoverage}=await import('../src/features/analytics/purchaseScenario');
+  const {pairScenario}=await import('../src/features/risks/pairScenario');
+  const {number,percent}=await import('../src/lib/format');
+  const scenario=pairScenario(pair.prediction,1-purchaseCoverage(snap.summary.demand,snap.summary.lost_demand,20));
+  expect(card.getByText('С доп. закупкой: '+percent(scenario.adjustedRisk.at(-1),1))).toBeVisible();
+  expect(card.getByText('Часов без товара').closest('div')).toHaveTextContent(number(scenario.adjustedHours,1));
+  expect(card.getByText('Потери спроса').closest('div')).toHaveTextContent(number(scenario.adjustedLoss,2));
+  expect(card.getByText(/Ромбы на .* — прогноз, не факт:/)).toBeVisible();
+  expect(card.getByRole('img',{name:'Ожидаемый спрос по часам'})).toBeVisible();
+});
+
+
+it('карточка магазина охватывает все товары выбранного магазина и применяет сценарий закупки', async () => {
+  const user = userEvent.setup();
+  open('/analytics#store-analytics');
+  const rank = await screen.findByRole('table',{name:'Рейтинг · Магазин'});
+  const first = within(rank).getAllByRole('link')[0];
+  const id = Number(first.textContent!.match(/\d+/)![0]);
+  await user.click(first);
+  const dialog = await screen.findByRole('dialog',{name:'Магазин '+id});
+  expect(await within(dialog).findByRole('heading',{name:'Товары магазина'})).toBeVisible();
+  const data = await handle('/groups/stores/'+id,{horizon:7}) as import('../src/api/types').GroupDetail;
+  expect(data.rows.every(r=>r.store_id===id)).toBe(true);
+  const {aggregateGroup} = await import('../src/features/risks/GroupDrawer');
+  const base = aggregateGroup(data.rows,1);
+  const scenario = aggregateGroup(data.rows,0.5);
+  expect(base.scenario.baselineLoss).toBeCloseTo(data.rows.reduce((n,r)=>n+r.lost_demand,0));
+  expect(scenario.scenario.adjustedLoss).toBeCloseTo(base.scenario.baselineLoss/2);
+  expect(scenario.scenario.baselineRisk).toEqual(base.scenario.baselineRisk);
+  expect(scenario.profile).toEqual(base.profile);
+  expect(scenario.scenario.adjustedHours).toBeCloseTo(base.scenario.baselineHours/2);
+  expect(within(dialog).getAllByRole('button',{name:/Открыть позицию: Товар/})).toHaveLength(Math.min(20,data.rows.length));
+});
+
+it('глобальное обновление сбрасывает сценарий, закупки и локальные фильтры, сохраняя вкладку', async () => {
+  const user = userEvent.setup();
+  open('/forecast');
+  const nav = () => within(screen.getByRole('navigation',{name:'Разделы'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  await user.selectOptions(screen.getByLabelText('Город'),'0');
+  await user.selectOptions(screen.getByLabelText('Группировка'),'category');
+  fireEvent.change(screen.getByRole('slider',{name:'Порог предупреждения'}),{target:{value:'0.4'}});
+  await user.click(screen.getByRole('button',{name:'Месяц'}));
+  await screen.findByRole('heading',{name:'20 июня 2025'});
+  fireEvent.change(await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/}),{target:{value:'20'}});
+  await user.type(screen.getByLabelText('Поиск по магазину или товару'),'123');
+  await user.selectOptions(screen.getByLabelText('Сортировка закупок'),'risk');
+  requests.length=0;
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  expect(await screen.findByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  expect(screen.getByLabelText('Город')).toHaveValue('');
+  expect(screen.getByLabelText('Группировка')).toHaveValue('product');
+  const report=await handle('/report',{}) as import('../src/api/types').Report;
+  expect(Number((screen.getByRole('slider',{name:'Порог предупреждения'}) as HTMLInputElement).value)).toBeCloseTo(report.cost.threshold,3);
+  expect(await screen.findByRole('slider',{name:/Доп. закупка к обычному объёму/})).toHaveValue('0');
+  expect(screen.getByLabelText('Поиск по магазину или товару')).toHaveValue('');
+  expect(screen.getByLabelText('Сортировка закупок')).toHaveValue('suggested');
+  await waitFor(()=>expect(requests.some(r=>r.includes('/scenario?')&&r.includes('days=7')&&r.includes('group_by=product')&&!r.includes('city='))).toBe(true));
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  expect(within(avail).getByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  expect(screen.queryByText(/Доп\. закупка: \+/)).not.toBeInTheDocument();
+});
+
+it('глобальное обновление очищает URL-фильтры и локальные настройки аналитики', async () => {
+  const user=userEvent.setup();
+  open('/analytics?store=1&product=100&alerts=1&sort=probability#positions');
+  expect(await screen.findByLabelText('Магазин, ID')).toHaveValue('1');
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  expect(await screen.findByLabelText('Магазин, ID')).toHaveValue('');
+  expect(screen.getByLabelText('Товар, ID')).toHaveValue('');
+  expect(screen.getByRole('checkbox',{name:/Только предупреждения/})).not.toBeChecked();
+  await user.click(screen.getByRole('link',{name:'Состояние сети'}));
+  const avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  await user.click(within(avail).getByRole('switch',{name:'Учитывать поставку в 06:00'}));
+  fireEvent.change(within(avail).getByRole('slider',{name:'Дней до прогноза'}),{target:{value:'30'}});
+  await screen.findByRole('heading',{name:'Факт и прогноз на 20 июня 2025'});
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  const next=await screen.findByRole('region',{name:'Наличие на полках'});
+  expect(await screen.findByRole('heading',{name:'Факт и прогноз на 28 мая 2025'})).toBeVisible();
+  expect(within(next).getByRole('slider',{name:'Дней до прогноза'})).toHaveValue('7');
+  for(const sw of within(next).getAllByRole('switch')) expect(sw).toHaveAttribute('aria-checked','false');
+});
+
+it('сценарные пополнения сохраняются по сети и категориям при навигации и сбрасываются глобальным обновлением', async () => {
+  const user = userEvent.setup();
+  open('/analytics');
+  const getPanel = () => screen.findByRole('region',{name:'Наличие на полках'});
+  const supply = (panel: HTMLElement, hour: string) => within(panel).getByRole('spinbutton',{name:'Объём поставки в '+hour});
+  const toggle = (panel: HTMLElement, hour: string) => within(panel).getByRole('switch',{name:'Учитывать поставку в '+hour});
+  const nav = () => within(screen.getByRole('navigation',{name:'Разделы'}));
+  const section = async (label:string) => user.click(screen.getByRole('link',{name:label}));
+  let panel = await getPanel();
+  const defaultQty = (supply(panel,'06:00') as HTMLInputElement).valueAsNumber;
+  const qty = defaultQty === 23 ? 24 : 23;
+  fireEvent.change(supply(panel,'06:00'),{target:{value:String(qty)}});
+  await user.click(toggle(panel,'06:00'));
+  await user.click(within(panel).getByRole('button',{name:/Категория 0\b/}));
+  expect(toggle(panel,'06:00')).toHaveAttribute('aria-checked','false');
+  fireEvent.change(supply(panel,'12:00'),{target:{value:'12'}});
+  await user.click(toggle(panel,'12:00'));
+  await user.click(within(panel).getByRole('button',{name:'Сбросить категорию'}));
+  expect(supply(panel,'06:00')).toHaveValue(qty);
+  expect(toggle(panel,'06:00')).toHaveAttribute('aria-checked','true');
+  await section('Магазины');
+  await screen.findByRole('table',{name:'Рейтинг · Магазин'});
+  await section('Состояние сети');
+  panel = await getPanel();
+  expect(supply(panel,'06:00')).toHaveValue(qty);
+  expect(toggle(panel,'06:00')).toHaveAttribute('aria-checked','true');
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  panel = await getPanel();
+  expect(supply(panel,'06:00')).toHaveValue(qty);
+  expect(toggle(panel,'06:00')).toHaveAttribute('aria-checked','true');
+  await user.click(within(panel).getByRole('button',{name:/Категория 0\b/}));
+  expect(supply(panel,'12:00')).toHaveValue(12);
+  expect(toggle(panel,'12:00')).toHaveAttribute('aria-checked','true');
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  await user.click(screen.getByRole('button',{name:'Обновить данные'}));
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  panel = await getPanel();
+  expect(supply(panel,'06:00')).toHaveValue(defaultQty);
+  expect(toggle(panel,'06:00')).toHaveAttribute('aria-checked','false');
+  await user.click(within(panel).getByRole('button',{name:/Категория 0\b/}));
+  expect(toggle(panel,'12:00')).toHaveAttribute('aria-checked','false');
+});
+
+it('совместный сценарий закупки и почасовых поставок показывает отдельные эффекты и резерв при полном покрытии',async()=>{
+  const user=userEvent.setup();
+  open('/analytics');
+  const nav=()=>within(screen.getByRole('navigation',{name:'Разделы'}));
+  let avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  const supply=(h:string)=>within(avail).getByRole('spinbutton',{name:'Объём поставки в '+h});
+  const toggle=(h:string)=>within(avail).getByRole('switch',{name:'Учитывать поставку в '+h});
+  const graph=(key:string)=>avail.querySelector('[data-series="'+key+'"]')?.getAttribute('d');
+  fireEvent.change(supply('06:00'),{target:{value:'20'}});
+  await user.click(toggle('06:00'));
+  await waitFor(()=>expect(graph('scenario')).toBeTruthy());
+  await user.click(nav().getByRole('link',{name:'Прогноз'}));
+  await screen.findByRole('table',{name:'План закупок'});
+  const {ordinaryOrderAmount}=await import('../src/features/forecast/procurement');
+  const {number}=await import('../src/lib/format');
+  const data=await handle('/predictions',{horizon:7,limit:Infinity}) as import('../src/api/types').PredictionPage;
+  const ordinary=ordinaryOrderAmount(data.rows.map(r=>({date:r.target_date,city:r.city_id,store:r.store_id,product:r.product_id,risk:r.probability,onset:'',demand:r.demand_forecast,loss:r.lost_demand})));
+  fireEvent.change(screen.getByRole('spinbutton',{name:'Дополнительный заказ, норм. ед.'}),{target:{value:String(ordinary)}});
+  expect(Number((screen.getByRole('slider',{name:/Доп. закупка к обычному объёму/}) as HTMLInputElement).value)).toBeCloseTo(100,3);
+  await user.click(nav().getByRole('link',{name:'Аналитика'}));
+  avail=await screen.findByRole('region',{name:'Наличие на полках'});
+  await waitFor(()=>expect(graph('purchase')).toBeTruthy());
+  expect(graph('supplies')).toBeTruthy();
+  expect(graph('supplies')).not.toBe(graph('baseline'));
+  expect(graph('purchase')).not.toBe(graph('baseline'));
+  const purchasePath=graph('purchase');
+  const timedPath=graph('supplies');
+  const baseValue=avail.querySelector('.aw-label-base')!.textContent;
+  expect(toggle('06:00')).toHaveAttribute('aria-checked','true');
+  fireEvent.change(supply('06:00'),{target:{value:'40'}});
+  expect(graph('purchase')).toBe(purchasePath);
+  expect(graph('supplies')).not.toBe(timedPath);
+  expect(avail.querySelector('.aw-label-base')!.textContent).toBe(baseValue);
+  const snap=await handle('/analytics',{horizon:7}) as import('../src/api/types').AnalyticsSnapshot;
+  const {purchaseBalance}=await import('../src/features/analytics/purchaseScenario');
+  const balance=purchaseBalance(snap.summary.demand,snap.summary.lost_demand,100);
+  expect(avail.querySelector('.aw-distribution')).toHaveTextContent('резерв сверх спроса: '+number(balance.reserve,2)+' норм. ед.');
+  if(balance.coverage===1){
+    expect(avail.querySelector('.aw-label-purchase')!.textContent).toBe(avail.querySelector('.aw-label-scenario')!.textContent);
+    expect(avail.querySelector('.aw-hour-stats')).toHaveTextContent('поставки 0');
+    expect(avail.querySelector('.aw-supply-note .num')??avail.querySelector('.aw-supplies .aw-supply-note')).toHaveTextContent(/резерв/);
+  }
+  await user.click(within(avail).getByRole('button',{name:'Выбранный день'}));
+  expect(graph('purchase')).toBeTruthy();
+  expect(graph('supplies')).toBeTruthy();
+  const legend=within(avail).getByRole('group',{name:'Линии графика'});
+  await user.click(within(legend).getByRole('button',{name:/Только доп. закупка/}));
+  expect(graph('purchase')).toBeUndefined();
+  expect(graph('scenario')).toBeTruthy();
+  await user.click(toggle('06:00'));
+  expect(graph('supplies')).toBeUndefined();
+});
+
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\format.test.ts
@@ -9887,6 +10975,150 @@ describe('Spark', () => {
     render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
     expect(screen.getByText('Есть расхождения')).toBeVisible();
   });
+});
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: tests\pairScenario.test.ts
+### SIZE: 1609 B   MODIFIED: 2026-12-23 03:43:33
+════════════════════════════════════════════════════════════════════════
+
+import { expect,it } from 'vitest';
+import type { PredictionFull } from '../src/api/types';
+import { pairScenario } from '../src/features/risks/pairScenario';
+const prediction={probability:.8,onset_dist:[.25,.25,.5],expected_hours:1.4,lost_demand:1.4,demand_forecast:3,profile:[1,1,1]} as PredictionFull;
+it('закупка уменьшает почасовой дефицит и восстанавливает продажи без изменения ML',()=>{
+  const copy=structuredClone(prediction);
+  const s=pairScenario(prediction,.5);
+  expect(s.baselineRisk).toEqual([.2,.4,.8]);
+  expect(s.adjustedRisk).toEqual([.1,.2,.4]);
+  expect(s.adjustedHours).toBeCloseTo(.7);
+  expect(s.adjustedLoss).toBeCloseTo(.7);
+  expect(s.adjustedSales).toBeCloseTo(2.3);
+  expect(s.baselineSales).toBeCloseTo(1.6);
+  expect(s.hourlySales.reduce((a,b)=>a+b,0)).toBeCloseTo(s.baselineSales);
+  expect(s.adjustedHourlySales.reduce((a,b)=>a+b,0)).toBeCloseTo(s.adjustedSales);
+  expect(prediction).toEqual(copy);
+});
+it('нулевой и полный сценарии сохраняют исходную линию и ограничивают покрытие',()=>{
+  const base=pairScenario(prediction,1);
+  expect(base.adjustedRisk).toEqual(base.baselineRisk);
+  expect(base.adjustedHourlySales).toEqual(base.hourlySales);
+  const full=pairScenario(prediction,0);
+  expect(full.adjustedRisk).toEqual([0,0,0]);
+  expect(full.adjustedHours).toBe(0);
+  expect(full.adjustedLoss).toBe(0);
+  expect(full.adjustedSales).toBe(prediction.demand_forecast);
+  expect(full.adjustedHourlySales).toEqual(prediction.profile);
+});
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: tests\procurement.test.ts
+### SIZE: 3925 B   MODIFIED: 2026-12-23 00:40:11
+════════════════════════════════════════════════════════════════════════
+
+import { expect,it } from 'vitest';
+import { allocateOrders,allocateScenarioOrders,baseOrderAmount,ordinaryOrderAmount,orderAmountForPercent,orderPercentForAmount,planOrders,summarize } from '../src/features/forecast/procurement';
+const source={date:'2025-05-22',city:0,store:4,product:8,risk:.4,onset:'12:00',demand:10,loss:3.25};
+it('заказ на основе уже взвешенных потерь, с резервом и подтверждённым пополнением',()=>{
+  const [r]=planOrders([source],20,{'2025-05-22:4:8':1});
+  expect(r.suggested).toBe(2.9);
+  expect(r.remaining).toBe(2.25);
+  expect(summarize([r]).loss).toBe(3.25);
+  expect(summarize([r]).count).toBe(1);
+});
+it('пополнения не переносятся между SKU и датами, заказ не отрицателен',()=>{
+  const rows=planOrders([source,{...source,date:'2025-05-23'},{...source,product:9}],0,{'2025-05-22:4:8':99});
+  expect(rows.map(r=>r.suggested)).toEqual([0,3.25,3.25]);
+  expect(summarize(rows).remaining).toBe(6.5);
+});
+
+it('лимит сначала закрывает дефицит по парам, затем создаёт резерв',()=>{
+  const rows=planOrders([source,{...source,product:9}],20,{'2025-05-22:4:8':1});
+  const limited=allocateOrders(rows,2);
+  expect(limited.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(2);
+  expect(limited.reduce((a,r)=>a+r.after,0)).toBeCloseTo(3.5);
+  expect(limited.every(r=>r.reserveAfter===0)).toBe(true);
+  const middle=allocateOrders(rows,6);
+  expect(middle.reduce((a,r)=>a+r.after,0)).toBeCloseTo(0);
+  expect(middle.reduce((a,r)=>a+r.reserveAfter,0)).toBeCloseTo(.5);
+  const full=allocateOrders(rows);
+  expect(full.map(r=>r.ordered)).toEqual(rows.map(r=>r.suggested));
+  expect(full.reduce((a,r)=>a+r.after,0)).toBe(0);
+  expect(full.reduce((a,r)=>a+r.reserveAfter,0)).toBeCloseTo(1.3);
+});
+it('излишек одного товара не закрывает дефицит другого',()=>{
+  const rows=planOrders([source,{...source,product:9}],0,{'2025-05-22:4:8':99});
+  const result=allocateOrders(rows,0);
+  expect(result[0].reserveAfter).toBe(95.75);
+  expect(result[1].after).toBe(3.25);
+});
+
+it('сценарный объём и отклонение взаимно переводятся без потери заказа',()=>{
+  const rows=planOrders([source,{...source,product:9}],0,{'2025-05-22:4:8':1});
+  const base=baseOrderAmount(rows);
+  expect(base).toBe(5.5);
+  const ordinary=ordinaryOrderAmount(rows);
+  expect(ordinary).toBe(13.5);
+  expect(orderAmountForPercent(ordinary,0)).toBe(0);
+  expect(orderAmountForPercent(ordinary,20)).toBe(2.7);
+  expect(orderPercentForAmount(ordinary,2.7)).toBe(20);
+  const low=allocateScenarioOrders(rows,2.75);
+  expect(low.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(2.75);
+  expect(low.reduce((a,r)=>a+r.after,0)).toBeCloseTo(2.75);
+  const high=allocateScenarioOrders(rows,11);
+  expect(high.reduce((a,r)=>a+r.ordered,0)).toBeCloseTo(11);
+  expect(high.reduce((a,r)=>a+r.after,0)).toBe(0);
+  expect(high.reduce((a,r)=>a+r.reserveAfter,0)).toBeCloseTo(5.5);
+  expect(orderAmountForPercent(0,50)).toBe(0);
+});
+
+it('обычная закупка 100, потребность 110: увеличение на 10% закрывает дефицит',()=>{
+  const rows=planOrders([{...source,demand:110,loss:10}],0,{});
+  const ordinary=ordinaryOrderAmount(rows);
+  expect(ordinary).toBe(100);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,0))[0].after).toBe(10);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,5))[0].after).toBe(5);
+  const closed=allocateScenarioOrders(rows,orderAmountForPercent(ordinary,10))[0];
+  expect(closed.ordered).toBe(10);
+  expect(closed.after).toBe(0);
+  expect(orderPercentForAmount(ordinary,10)).toBe(10);
+  expect(allocateScenarioOrders(rows,orderAmountForPercent(ordinary,20))[0].reserveAfter).toBe(10);
+});
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: tests\purchaseScenario.test.ts
+### SIZE: 1591 B   MODIFIED: 2026-12-23 04:30:27
+════════════════════════════════════════════════════════════════════════
+
+import { expect, it } from 'vitest';
+import { purchaseBalance, purchaseCoverage, applyPurchaseCoverage, lossAfterPurchase } from '../src/features/analytics/purchaseScenario';
+import type { AvailabilityCategory } from '../src/api/types';
+
+it('закупка рассчитывается от обычного спроса, а не от нулевых остатков',()=>{
+  expect(purchaseCoverage(110,10,5)).toBe(.5);
+  expect(lossAfterPurchase(110,10,10)).toBe(0);
+  expect(purchaseCoverage(110,10,50)).toBe(1);
+  expect(purchaseCoverage(10,10,50)).toBe(0);
+  expect(purchaseCoverage(110,10,0)).toBe(0);
+});
+it('сценарий сохраняет число позиций, факт и исходные прогнозы',()=>{
+  const rows:AvailabilityCategory[]=[{category_id:1,fact:[9,0,9,2],forecast:[[9,4,5,2],[4,4,10,2]]}];
+  const result=applyPurchaseCoverage(rows,.5);
+  expect(result[0].forecast).toEqual([[11.5,4,2.5,2],[9,4,5,2]]);
+  expect(result[0].fact).toEqual(rows[0].fact);
+  expect(rows[0].forecast[1]).toEqual([4,4,10,2]);
+  expect(applyPurchaseCoverage(rows,0)).toBe(rows);
+});
+
+
+it('различает закрытый спрос и неиспользованный бюджет закупки',()=>{
+  expect(purchaseBalance(110,10,5)).toEqual({budget:5,covered:5,reserve:0,coverage:.5});
+  expect(purchaseBalance(110,10,100)).toEqual({budget:100,covered:10,reserve:90,coverage:1});
+  expect(purchaseBalance(110,10,0)).toEqual({budget:0,covered:0,reserve:0,coverage:0});
+  expect(purchaseBalance(NaN,10,100)).toEqual({budget:0,covered:0,reserve:0,coverage:0});
 });
 
 
