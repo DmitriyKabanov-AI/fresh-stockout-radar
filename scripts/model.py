@@ -141,7 +141,7 @@ def labels(data: pl.LazyFrame, end: date, start: date | None = None) -> pl.LazyF
 
 
 
-def training_block(data: pl.LazyFrame, start: date, end: date, cap: int):
+def training_block(data: pl.LazyFrame, start: date, end: date, cap: int, *, hourly=False):
     # Один детерминированный горизонт на исторический ключ (25% H=1,
     # остальные H=1…30). Не раздуваем 7,9 млн строк в 238 млн.
     lag = complete_lag()
@@ -151,17 +151,20 @@ def training_block(data: pl.LazyFrame, start: date, end: date, cap: int):
     max_h = pl.min_horizontal(pl.lit(MONTH_DAYS), (pl.lit(end) - pl.col("dt")).dt.total_days() - lag)
     candidates = candidates.filter(max_h >= min_h)
     key = pl.struct("store_id", "product_id", "dt").hash(cfg.SEED)
-    candidates = candidates.select("dt", *cfg.FEATURES).with_columns(
+    anchors = ANCHOR_COLUMNS if hourly else ["dt", *cfg.FEATURES]
+    candidates = candidates.select(anchors).with_columns(
         pl.when((key % 4 == 0) & (min_h == 1)).then(1)
         .otherwise(min_h + (key // 4 % (max_h - min_h + 1).cast(pl.UInt64)).cast(pl.Int32))
         .cast(pl.Int32).alias("horizon"))
-    # Для обучения/калибровки нужны только бинарная метка, время и длительность.
-    # Массивы почасового факта читаются лишь при финальной проверке.
+    # Only the small calibration-fit block needs hourly labels for the comparison.
+    targets = LABELS if hourly else LABELS[:3]
     part = calendar(candidates).join(
-        labels(data, end, start).select("store_id", "product_id", "target_date", "label_end",
-                                        "target_any", "target_onset", "target_hours"),
+        labels(data, end, start).select("store_id", "product_id", "target_date", "label_end", *targets),
         on=["store_id", "product_id", "target_date"], how="inner")
-    return _sample(part, cap, [*BASE_COLUMNS, "label_end", "target_any", "target_onset", "target_hours"])
+    columns = [*BASE_COLUMNS, "label_end", *targets]
+    if hourly:
+        columns.append("profile")
+    return _sample(part, cap, columns)
 
 
 def forecast_grid(data: pl.LazyFrame, origin: date, days: int = MONTH_DAYS) -> pl.DataFrame:
@@ -254,7 +257,7 @@ def load_splits(meta: dict, asof: str | None = None) -> Splits:
         if limit < 1:
             raise ValueError("Слишком мало доступных ключей ML Test для 80/10/10")
         log.info("ML: подготовка %s (%s — %s), cap=%s", name, start, end, f"{limit:,}")
-        out[name], totals[name] = training_block(history, start, end, limit)
+        out[name], totals[name] = training_block(history, start, end, limit, hourly=name == "calibration")
         if name != "train":
             cap = min(cap, len(out[name]))
     unit = _balanced_unit(len(out["train"]), len(out["calibration"]), len(out["selection"]), len(test_grid))
@@ -788,6 +791,88 @@ def _fit_auxiliary(train, x_train, folder):
     return onset, duration, ix
 
 
+def _onset_features(rows, risk):
+    # All features are known at the snapshot or calendar-based.
+    return np.column_stack((risk, rows.onset_mean28, rows.onset_today,
+                            rows.oos_rate28, rows.horizon, rows.next_weekend)).astype(np.float32)
+
+
+def _demand_features(rows, risk, profile, i, hour):
+    return np.column_stack((risk[i], profile[i, hour], hour, rows.horizon.to_numpy()[i],
+                            rows.next_weekend.to_numpy()[i])).astype(np.float32)
+
+
+def _fit_comparison(cal, probabilities):
+    """Fit small model-specific regressors before accessing Test. No change to deployment.
+
+    Stacking data: only the Platt block, after Train and before Selection. All rows
+    use the same event mask and the same deterministic in-stock sample.
+    """
+    from catboost import CatBoostRegressor
+
+    def fit(x, target, loss):
+        # A constant target has an exact constant fit, even on a tiny sample.
+        if not len(target):
+            return None
+        if np.ptp(target) == 0:
+            return float(target[0])
+        if all(np.unique(col).size == 1 for col in x.T):
+            return float(np.median(target) if loss == "MAE" else np.mean(target))
+        return CatBoostRegressor(loss_function=loss, iterations=min(60, max(10, cfg.ITERATIONS)),
+                                 depth=5, learning_rate=.1, random_seed=cfg.SEED, thread_count=cfg.THREADS,
+                                 verbose=False, allow_writing_files=False).fit(x, target)
+
+    pos = cal.target_any.to_numpy() == 1
+    onset = cal.target_onset.to_numpy()[pos].astype(float)
+    profile = np.stack(cal.profile.to_numpy())
+    available = np.stack(cal.target_status.to_numpy()) == 0
+    idx = np.flatnonzero(available)
+    if len(idx) > 200_000:
+        idx = np.random.default_rng(cfg.SEED).choice(idx, 200_000, replace=False)
+    i, hour = np.unravel_index(idx, available.shape)
+    # Forecast the residual of the historical hourly profile, never a lost sale.
+    residual = np.stack(cal.target_hour_sales.to_numpy())[i, hour] - profile[i, hour]
+    models = {}
+    for key, risk in probabilities.items():
+        log.info("ML: регрессии начала дефицита и спроса для %s", key)
+        models[key] = (fit(_onset_features(cal, risk)[pos], onset, "MAE"),
+                       fit(_demand_features(cal, risk, profile, i, hour), residual, "RMSE"))
+    return models, {"fit": "calibration.fit", "onset_rows": len(onset), "demand_hours": len(idx)}
+
+
+def _score_comparison(rows, probabilities, models, conditional, profile, observed, available):
+    """Identical Test cohort for all rows, including rules. Bound peak RAM to one model."""
+    def predict(model, x):
+        if isinstance(model, float):
+            return np.full(len(x), model)
+        return model.predict(x, thread_count=cfg.THREADS)
+
+    events = rows.target_any.to_numpy() == 1
+    true_onset = rows.target_onset.to_numpy()[events].astype(float)
+    actual_hours = rows.target_hours.to_numpy(float)
+    sales = observed[available]
+    width = profile.shape[1]
+    result = {}
+    for key, risk in probabilities.items():
+        onset_model, demand_model = models[key]
+        slots = predict(onset_model, _onset_features(rows, risk))
+        slots = np.clip(np.rint(slots), 0, width - 1)
+        # Availability is used only to score. Its actual value is never a feature.
+        sales_hat = profile[available].copy()
+        if demand_model is not None:
+            offset = 0
+            for start in range(0, len(rows), 8192):
+                i, h = np.nonzero(available[start:start+8192])
+                if not len(i):
+                    continue
+                x = _demand_features(rows, risk, profile, i + start, h)
+                sales_hat[offset:offset+len(i)] += predict(demand_model, x)
+                offset += len(i)
+        result[key] = mt.regression_scores(
+            actual_hours, risk * conditional, true_onset, slots[events], sales, np.maximum(0, sales_hat))
+    return result, {"onset_events": len(true_onset), "demand_hours": len(sales), "duration_rows": len(rows)}
+
+
 def _refit_champion(s, champion, folder):
     """Фиксированный победитель Selection. Новые веса и отдельный Platt до origin."""
     history = _scan().filter(pl.col("dt") <= s.asof)
@@ -856,6 +941,7 @@ def _evaluate_forecast(s, meta, run_id, folder, table, planned_p, threshold, ref
                           "cost_per_1000": (c["fp"] * cfg.COST_FP + c["fn"] * cfg.COST_FN) * 1000 / len(ix) if len(ix) else None,
                           **c})
         daily_by_model[key] = daily
+        row["numeric"].update(mt.daily_errors(daily))
     write_parquet_tables(folder / "month_forecasts.parquet", (
         grid.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(key).alias("model"),
                           pl.lit(threshold).alias("threshold"), pl.Series("p", values)).to_arrow()
@@ -896,7 +982,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     run_id = uuid.uuid4().hex
     folder = cfg.ART / run_id
     folder.mkdir(parents=True)
-    calibrators, planned_p, test_p, table = {}, {}, {}, []
+    calibrators, cal_p, planned_p, test_p, table = {}, {}, {}, {}, []
     fitted_keys = []
     best_model, best_key, best_cost = None, None, float("inf")
     candidates = [(k, cls) for k, cls in MODELS.items() if k != "random_forest" or random_forest]
@@ -909,7 +995,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         item = cls().fit(x["train"], y["train"])
         train_seconds = time.perf_counter() - started
         log.info("ML [%d/%d] %s: fit %.1f с; Platt, Selection и сохранение", index, len(candidates), cls.name, train_seconds)
-        calibrator = Platt().fit(item.raw(x["calibration"]), y["calibration"])
+        raw_cal = item.raw(x["calibration"])
+        calibrator = Platt().fit(raw_cal, y["calibration"])
+        cal_p[key] = calibrator(raw_cal)
         calibrators[key] = calibrator
         size = item.save(folder).stat().st_size
         validation = score(y["selection"], calibrator(item.raw(x["selection"])))
@@ -932,14 +1020,24 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         del item
         gc.collect()
     for key, (name, fn) in BASELINES.items():
+        cal_p[key] = fn(s.calibration)
+        test_p[key] = fn(test_x)
+        started = time.perf_counter()
+        planned_p[key] = fn(s.planned)
+        elapsed = time.perf_counter() - started
+        # These resources describe only the risk estimator. Rules have no weights.
         table.append({"key": key, "name": name, "kind": "baseline",
                       "validation": score(y["selection"], fn(s.selection)),
-                      "train_seconds": None, "size_bytes": None, "inference_ms_per_1000": None})
-        test_p[key] = fn(test_x)
-        planned_p[key] = fn(s.planned)
+                      "train_seconds": 0.0, "size_bytes": 0,
+                      "inference_ms_per_1000": elapsed * 1_000_000 / len(s.planned)})
     champion = best_key
     model, platt = best_model, calibrators[champion]
-    log.info("ML: champion=%s (выбран на Selection); присоединение независимого Test", champion)
+    log.info("ML: champion=%s (выбран на Selection)", champion)
+    comparison, fit_info = _fit_comparison(s.calibration, cal_p)
+    del cal_p
+    timer.add("Регрессии для сравнения моделей", "Час начала и поправка к профилю продаж",
+              "Calibration · fit", "Оценка на независимом ML Test", len(s.calibration))
+    log.info("ML: присоединение независимого Test")
     # Отложенный факт читается только после формирования полного набора
     # прогнозов всех моделей и фиксации champion. На ML Test веса остаются исходными.
     s.test = matched_labels(_scan(), s.test_grid, s.asof)
@@ -985,7 +1083,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                 "n": int(hit.sum())}
 
     n_open = len(cfg.forecast_hours())
-    hours_test = p * np.clip(duration.predict(x["test"]), 0, n_open)
+    conditional = np.clip(duration.predict(x["test"]), 0, n_open)
+    hours_test = p * conditional
     timer.add("Начало и длительность дефицита", "p · E[часы | дефицит]", "строки с дефицитом",
               "onset.cbm и duration.cbm", len(cap))
 
@@ -994,6 +1093,12 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     observed = np.stack(s.test.target_hour_sales.to_numpy()).astype(float)
     available = np.stack(s.test.target_status.to_numpy()) == 0
 
+    numeric, test_info = _score_comparison(s.test, test_p, comparison, conditional, profile, observed, available)
+    for row in table:
+        row["numeric"] = numeric[row["key"]]
+    del comparison, conditional
+    timer.add("Регрессия на ML Test", "Длительность, час начала и почасовой спрос по каждой строке",
+              "Наблюдаемые факты", "10 показателей на модель", len(s.test) * len(table))
     log.info("ML: исторический backtest")
     folds = backtest(meta, champion, date.fromisoformat(s.info["test"]["start"]))
     timer.add("Скользящая проверка", "обучение до окна, оценка на следующих днях",
@@ -1100,6 +1205,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "day_curve": [{"slot": i, "label": cfg.cycle_label(i), "pairs": float(v)}
                       for i, v in enumerate(curve)],
         "splits": s.info, "holdout": holdout, "prior": prior, "champion": champion, "models": table,
+        "comparison": {"method": "risk_conditioned_regression_v1", "calibration": fit_info,
+                       "test": test_info, "columns": len(mt.TABLE_COLUMNS)},
         "threshold_sweep": test_sweep, "onset": test_onset, "duration": test_duration, "demand": test_demand,
         "backtest": folds, "trend": trend, "drift": drift, "segments": segments,
         "importance": sorted(({"feature": f, "value": float(v)}
@@ -1125,7 +1232,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     log.info("ML: сохранение полного CSV и публикация метрик")
     write_full_csv(report, folder / "model_metrics_full.csv")
     mt.write_forecast_csv(report, folder / "forecast_metrics.csv")
-    timer.add("Экспорт метрик в CSV", "сериализация 39 показателей",
+    timer.add("Экспорт метрик в CSV", f"сериализация {len(mt.TABLE_COLUMNS)} показателей",
               "Test, Selection, ресурсы моделей и Forecast", "model_metrics_full.csv и forecast_metrics.csv", len(table), kind="storage")
     if publish:
         count = publish_model_metrics(report)

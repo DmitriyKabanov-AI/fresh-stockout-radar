@@ -75,7 +75,7 @@ describe('Сравнение моделей', () => {
     expect(dailyErrors(undefined)).toEqual({});
   });
 
-  it('отделяет показатели рабочего расчёта от прогноза каждой модели', () => {
+  it('для старого отчёта сохраняет только известные показатели рабочего расчёта', () => {
     const rows = comparisonRows(report);
     const current = rows.find(m => m.key === report.champion)!;
     expect(value(current, 'duration_rmse')).toBe(report.duration.model.rmse);
@@ -90,6 +90,36 @@ describe('Сравнение моделей', () => {
     expect(COLUMNS).toHaveLength(59);
     expect(new Set(COLUMNS.map(c => c.key)).size).toBe(COLUMNS.length);
     expect(sortModels(rows, 'duration_mae', true)[0]).toBe(current);
+  });
+
+  it('читает свои оценки для каждой строки, включая правила, и не подменяет нули и null', async () => {
+    const models = report.models.map((m, i) => ({
+      ...m,
+      numeric: {
+        duration_mae: i, forecast_mae: i + 1, onset_mae: i + 2, demand_wape: i / 100,
+        onset_within_1h: null,
+      },
+    }));
+    const rows = comparisonRows({ ...report, models });
+    rows.forEach((m, i) => {
+      expect(value(m, 'duration_mae')).toBe(i);
+      expect(value(m, 'forecast_mae')).toBe(i + 1);
+      expect(value(m, 'onset_mae')).toBe(i + 2);
+      expect(value(m, 'demand_wape')).toBe(i / 100);
+      expect(value(m, 'onset_within_1h')).toBeNull();
+    });
+    const {container} = render(<ModelTable report={{...report, models}} selected={report.champion} onSelect={vi.fn()} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Все метрики' }));
+    expect(container.querySelectorAll('tbody td')).toHaveLength(59 * models.length);
+    expect([...container.querySelectorAll('tbody td .mc-value')].every(e => e.textContent?.trim() && e.textContent !== '—')).toBe(true);
+    const never = screen.getByRole('button', {name: 'Всегда «хватит»'}).closest('tr')!;
+    expect(never.querySelector('[data-col=precision]')).toHaveTextContent('н/о');
+    expect(never.querySelector('[data-col=precision]')?.getAttribute('title')).toContain('TP + FP = 0');
+    expect(never.querySelector('[data-col=duration_mae]')).not.toHaveTextContent('нет данных');
+    const champ = screen.getByText('Рабочая модель').closest('tr')!;
+    expect(champ.querySelector('[data-col=onset_within_1h]')).toHaveTextContent('н/о');
+    await userEvent.setup().click(screen.getByRole('button',{name: 'MAE · длительность, ч'}));
+    expect(container.querySelector('tbody tr [data-col=duration_mae]')).toHaveTextContent('0,00');
   });
 
   it('сохраняет выбранный столбец, направление и звезду при сворачивании', async () => {

@@ -148,7 +148,7 @@ def test_blocks_do_not_leak(report):
         assert row["forecast_metrics"]["n"] == h["evaluated"]
         assert sum(d["tp"] for d in h["daily_by_model"][row["key"]]) == row["forecast_metrics"]["tp"]
     records = mt.clickhouse_rows(report)
-    assert len(records) == 108 * len(report["models"])
+    assert len(records) == 128 * len(report["models"])
     assert len(set((r[7], r[11], r[12]) for r in records)) == len(records)
     assert {str(r[5]) for r in records if r[11] == "forecast"} == {h["last"]}
     assert {str(r[5]) for r in records if r[11] == "test"} == {h["origin"]}
@@ -161,6 +161,40 @@ def test_blocks_do_not_leak(report):
         assert all(d["tp"] + d["tn"] + d["fp"] + d["fn"] == d["n"] for d in row)
     for fold in report["backtest"]:
         assert fold["end"] < splits["test"]["start"]
+
+
+def test_complete_comparison(report):
+    import csv
+    folder = cfg.ART / report["run_id"]
+    assert report["comparison"]["columns"] == len(mt.TABLE_COLUMNS) == 59
+    rows = report["models"]
+    assert report["comparison"]["test"]["duration_rows"] == report["splits"]["test"]["rows"]
+    assert report["comparison"]["calibration"]["onset_rows"] <= report["holdout"]["calibration_parts"]["fit"]["rows"]
+    metrics = {(r[7], r[11], r[12]): r[13] for r in mt.clickhouse_rows(report)}
+    for row in rows:
+        key = row["key"]
+        assert set(row["numeric"]) == {*mt.REGRESSION_COLUMNS, *mt.DAILY_COLUMNS}
+        for name in (*mt.REGRESSION_COLUMNS, *mt.DAILY_COLUMNS):
+            split = "test" if name in mt.REGRESSION_COLUMNS else "forecast"
+            assert np.isfinite(row["numeric"][name])
+            assert metrics[key, split, name] == row["numeric"][name]
+        if row["kind"] == "baseline":
+            assert row["train_seconds"] == row["size_bytes"] == 0
+            assert row["inference_ms_per_1000"] > 0
+    best = next(row for row in rows if row["champion"])
+    assert best["numeric"]["duration_mae"] == pytest.approx(report["duration"]["model"]["mae"])
+    assert next(row for row in rows if row["key"] == "never")["metrics"]["precision"] is None
+    for name in ("model_metrics_full.csv", "forecast_metrics.csv"):
+        with (folder / name).open(encoding="utf-8-sig", newline="") as stream:
+            exported = {r["model_key"]: r for r in csv.DictReader(stream)}
+        assert set(exported) == {m["key"] for m in rows}
+        assert all(all(row.values()) for row in exported.values())
+        assert exported["never"]["precision"] == "н/о"
+        assert exported["always"]["npv"] == "н/о"
+        for row in rows:
+            assert float(exported[row["key"]]["forecast_mae"]) == row["numeric"]["forecast_mae"]
+    for key in ("duration_mae", "demand_mae", "onset_mae"):
+        assert len({m["numeric"][key] for m in rows}) > 1
 
 
 def test_future_features_do_not_change_plan(report):
@@ -224,7 +258,9 @@ def test_api(report):
     from scripts.api import create_api
     http = TestClient(create_api())
     assert http.get("/status").json()["reported"] is True
-    assert http.get("/report").json()["run_id"] == report["run_id"]
+    response = http.get("/report").json()
+    assert response["run_id"] == report["run_id"]
+    assert [m["numeric"] for m in response["models"]] == [m["numeric"] for m in report["models"]]
     assert http.get("/eda").json()["check"]["run_id"] == report["run_id"]
     page = http.get("/predictions", params={"city": 1, "limit": 5}).json()
     assert page["total"] == 6 and {r["city_id"] for r in page["rows"]} == {1}

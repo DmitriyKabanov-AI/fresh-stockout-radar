@@ -55,7 +55,7 @@ class MetricsTests(unittest.TestCase):
 
     def test_table_and_db_are_consistent(self):
         report = report_fixture()
-        self.assertEqual(len(TABLE_COLUMNS), 39)
+        self.assertEqual(len(TABLE_COLUMNS), 59)
         self.assertEqual(len(TEST_COLUMNS), 35)
         self.assertEqual(tuple(comparison_row(report["models"][0])), TABLE_COLUMNS)
         rows = clickhouse_rows(report)
@@ -69,8 +69,54 @@ class MetricsTests(unittest.TestCase):
             with f.open(encoding="utf-8-sig", newline="") as stream:
                 data = list(csv.DictReader(stream))
             self.assertEqual(len(data), 2)
-            self.assertEqual(len(data[0]), 43)
+            self.assertEqual(len(data[0]), 63)
             self.assertEqual(data[0]["validation_cost"], "1100.0")
+
+    def test_numeric_scores(self):
+        from scripts.metrics import daily_errors, regression_scores
+        def day(h, p, y, n=5):
+            return dict(horizon=h, matched_expected=p, actual=y, n=n, expected=9999)
+
+        d = daily_errors([day(1, 4, 2), day(2, None, None, 0), day(8, 2, 6), day(30, 0, 0)])
+        self.assertEqual(d["forecast_days"], 3)
+        self.assertEqual(d["forecast_mae"], 2.)
+        self.assertAlmostEqual(d["forecast_rmse"], np.sqrt(20/3))
+        self.assertAlmostEqual(d["forecast_bias"], -2/3)
+        self.assertAlmostEqual(d["forecast_smape"], (2/3 + 1)/3)
+        self.assertAlmostEqual(d["forecast_r2"], 1 - 20/(40-64/3))
+        self.assertEqual(d["forecast_wape"], .75)
+        self.assertEqual([d["forecast_mae_"+k] for k in ("1_7", "8_14", "15_30")], [2, 4, 0])
+        self.assertIsNone(daily_errors([day(1, 0, 0)])["forecast_wape"])
+        self.assertIsNone(daily_errors([day(1, 1, 1)])["forecast_r2"])
+        self.assertEqual(daily_errors([])["forecast_days"], 0)
+
+        d = regression_scores([0, 4], [1, 2], [1, 4], [2, 2], [2, 3], [3, 5])
+        self.assertEqual(d["duration_mae"], 1.5)
+        self.assertEqual(d["duration_wape"], .75)
+        self.assertEqual(d["duration_bias"], -.5)
+        self.assertEqual(d["onset_within_1h"], .5)
+        self.assertEqual(d["onset_mae"], 1.5)
+        self.assertEqual(d["demand_wape"], .6)
+        self.assertEqual(d["demand_bias"], 1.5)
+        d = regression_scores([0], [1], [], [], [], [])
+        self.assertIsNone(d["duration_wape"])
+        self.assertIsNone(d["onset_mae"])
+        self.assertIsNone(d["demand_mae"])
+
+    def test_test_set_masks_and_model_specific_prediction(self):
+        from scripts.model import _score_comparison
+        # The unavailable hour has an intentionally extreme sale. It must not be scored.
+        frame = pd.DataFrame(dict(target_any=[1, 0], target_hours=[1, 0], target_onset=[1, np.nan],
+                                  oos_rate28=[0., .7], onset_mean28=[1, 1], onset_today=[1, 1],
+                                  horizon=[1, 5], next_weekend=[0, 0]))
+        scores, counts = _score_comparison(
+            frame, {"a": np.array([1., 0.]), "b": np.array([0., 1.])},
+            {"a": (1., 0.), "b": (0., 1.)}, np.ones(2), np.ones((2, 2)),
+            np.array([[1., 9999.], [1., 1.]]), np.array([[True, False], [True, True]]))
+        self.assertEqual(counts, {"duration_rows": 2, "onset_events": 1, "demand_hours": 3})
+        for name in ("duration_mae", "onset_mae", "demand_mae"):
+            self.assertEqual(scores["a"][name], 0.)
+            self.assertEqual(scores["b"][name], 1.)
 
     def test_publication_matches_sql_schema(self):
         from scripts import storage

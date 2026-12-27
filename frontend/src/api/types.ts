@@ -42,6 +42,8 @@ export interface ModelRow {
   cost_delta: number | null;
   metrics: ModelMetrics;
   forecast_metrics?: ModelMetrics;
+  /** New runs include the ten ML Test regressions and ten daily forecast scores. */
+  numeric?: Partial<Record<`forecast_${string}` | `duration_${string}` | `onset_${string}` | `demand_${string}`, number | null>>;
   validation: ModelMetrics;
   curves: {
     roc: [number, number][];

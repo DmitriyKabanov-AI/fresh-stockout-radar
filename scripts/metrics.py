@@ -7,8 +7,8 @@ import os
 import tempfile
 from pathlib import Path
 
-# Order matches the frontend comparison exactly. 35 Test, 1 Selection, 3 resources.
-TABLE_COLUMNS = (
+# Keep the independent Spark SQL check limited to the classification outputs.
+BASE_COLUMNS = (
     "cost_per_1000", "sensitivity", "precision", "average_precision",
     "specificity", "npv", "mcc", "brier_score", "brier_skill_score",
     "f05", "f2", "f05_neg", "f2_neg", "roc_auc", "f1", "ece",
@@ -18,7 +18,18 @@ TABLE_COLUMNS = (
     "inference_ms_per_1000", "train_seconds", "size_bytes",
 )
 RESOURCES = ("inference_ms_per_1000", "train_seconds", "size_bytes")
-TEST_COLUMNS = tuple(k for k in TABLE_COLUMNS if k not in (*RESOURCES, "validation_cost"))
+TEST_COLUMNS = tuple(k for k in BASE_COLUMNS if k not in (*RESOURCES, "validation_cost"))
+DAILY_COLUMNS = (
+    "forecast_mae", "forecast_rmse", "forecast_wape", "forecast_bias", "forecast_smape",
+    "forecast_r2", "forecast_days", "forecast_mae_1_7", "forecast_mae_8_14", "forecast_mae_15_30",
+)
+REGRESSION_COLUMNS = (
+    "duration_mae", "duration_rmse", "duration_wape", "duration_bias",
+    "onset_mae", "onset_within_1h", "demand_mae", "demand_rmse", "demand_wape", "demand_bias",
+)
+TABLE_COLUMNS = (*BASE_COLUMNS[:5], *DAILY_COLUMNS, *REGRESSION_COLUMNS, *BASE_COLUMNS[5:])
+UNDEFINED = "н/о"
+MISSING = "нет данных"
 
 
 def divide(a, b):
@@ -58,11 +69,71 @@ def full_split(metrics: dict) -> dict:
 
 
 def comparison_row(row: dict) -> dict:
-    """39 numeric columns; validation_cost is explicitly from Selection."""
+    """59 показателей. Классификация ML Test отделена от регрессии и последнего месяца."""
     test = full_split(row["metrics"])
     test["validation_cost"] = (row.get("validation") or {}).get("cost_per_1000")
     test.update({key: row.get(key) for key in RESOURCES})
+    numeric = row.get("numeric", {})
+    test.update({key: numeric.get(key) for key in (*DAILY_COLUMNS, *REGRESSION_COLUMNS)})
     return {key: test[key] for key in TABLE_COLUMNS}
+
+
+def daily_errors(days):
+    """Count errors for the exact store/product pairs with a known outcome."""
+    matched = [(d["horizon"], float(d["actual"]), float(d["matched_expected"])) for d in days
+               if d["n"] > 0 and d["actual"] is not None and d["matched_expected"] is not None]
+    count = len(matched)
+    if not count:
+        return {**dict.fromkeys(DAILY_COLUMNS), "forecast_days": 0}
+    total = sum(y for _, y, _ in matched)
+    sse = sum((p - y)**2 for _, y, p in matched)
+    variation = sum((y - total/count)**2 for _, y, _ in matched)
+    absolute = sum(abs(p - y) for _, y, p in matched)
+
+    def mae(start, end):
+        errors = [abs(p - y) for h, y, p in matched if start <= h <= end]
+        return divide(sum(errors), len(errors))
+
+    return {
+        "forecast_mae": absolute/count, "forecast_rmse": math.sqrt(sse/count),
+        "forecast_wape": divide(absolute, total),
+        "forecast_bias": sum(p - y for _, y, p in matched)/count,
+        "forecast_smape": sum(2 * abs(p - y)/(abs(p)+abs(y)) if p or y else 0
+                              for _, y, p in matched)/count,
+        "forecast_r2": 1 - sse/variation if variation else None,
+        "forecast_days": count, "forecast_mae_1_7": mae(1, 7),
+        "forecast_mae_8_14": mae(8, 14), "forecast_mae_15_30": mae(15, 30),
+    }
+
+
+def regression_scores(hours, predicted_hours, onset, predicted_onset, sales, predicted_sales):
+    """One ML Test row. Onset uses actual events, demand uses observed hours in stock."""
+    import numpy as np
+    result = {}
+    for prefix, actual, prediction in (("duration", hours, predicted_hours),
+                                       ("demand", sales, predicted_sales)):
+        if np.shape(actual) != np.shape(prediction):
+            raise ValueError(f"{prefix}: размеры факта и прогноза различаются")
+        scores = regression(actual, prediction)
+        result.update({f"{prefix}_{name}": scores[name] for name in ("mae", "rmse", "wape", "bias")})
+    if np.shape(onset) != np.shape(predicted_onset):
+        raise ValueError("Размеры факта и прогноза начала дефицита различаются")
+    err = np.abs(np.asarray(onset, float) - np.asarray(predicted_onset, float))
+    result["onset_mae"] = float(err.mean()) if len(err) else None
+    result["onset_within_1h"] = float((err <= 1).mean()) if len(err) else None
+    return result
+
+
+def _csv_cells(values, row):
+    # Human-readable exports only. Preserve None in JSON and Nullable(Float64) in ClickHouse.
+    numeric = row.get("numeric", {})
+    for key, value in values.items():
+        if value is not None:
+            yield key, value
+        elif key in RESOURCES or (key in (*DAILY_COLUMNS, *REGRESSION_COLUMNS) and key not in numeric):
+            yield key, MISSING
+        else:
+            yield key, UNDEFINED
 
 
 def write_full_csv(report: dict, path: Path) -> Path:
@@ -76,7 +147,7 @@ def write_full_csv(report: dict, path: Path) -> Path:
             writer.writeheader()
             for row in report["models"]:
                 writer.writerow({"model_key": row["key"], "model_name": row["name"],
-                                 "kind": row["kind"], "champion": row["champion"], **comparison_row(row)})
+                                 "kind": row["kind"], "champion": row["champion"], **dict(_csv_cells(comparison_row(row), row))})
         os.chmod(temp, 0o644)
         os.replace(temp, path)
     finally:
@@ -89,11 +160,13 @@ def write_forecast_csv(report: dict, path: Path) -> Path:
     """Отдельная выгрузка Forecast. Каталог run_id ещё не опубликован."""
     h = report["holdout"]
     with path.open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=["model_key", "model_name", "refit", "first", "last", *TEST_COLUMNS])
+        writer = csv.DictWriter(stream, fieldnames=["model_key", "model_name", "refit", "first", "last", *TEST_COLUMNS, *DAILY_COLUMNS])
         writer.writeheader()
         for row in report["models"]:
+            values = full_split(row["forecast_metrics"])
+            values.update({k: row.get("numeric", {}).get(k) for k in DAILY_COLUMNS})
             writer.writerow({"model_key": row["key"], "model_name": row["name"], "refit": row["champion"],
-                             "first": h["first"], "last": h["last"], **full_split(row["forecast_metrics"])})
+                             "first": h["first"], "last": h["last"], **dict(_csv_cells(values, row))})
     return path
 
 
@@ -109,13 +182,18 @@ def clickhouse_rows(report: dict) -> list:
     rows = []
     for model in report["models"]:
         meta = prefix + [model["key"], model["name"], model["kind"], int(model["champion"])]
+        numeric = model.get("numeric", {})
+        test = full_split(model["metrics"])
+        test.update({k: numeric[k] for k in REGRESSION_COLUMNS if k in numeric})
         groups = (
-            ("test", full_split(model["metrics"])),
+            ("test", test),
             ("selection", full_split(model.get("validation") or {})),
             ("resource", {key: model.get(key) for key in RESOURCES}),
         )
         if "forecast_metrics" in model:
-            groups += (("forecast", full_split(model["forecast_metrics"])),)
+            forecast = full_split(model["forecast_metrics"])
+            forecast.update({k: numeric[k] for k in DAILY_COLUMNS if k in numeric})
+            groups += (("forecast", forecast),)
         for split, values in groups:
             dates = meta.copy()
             if "refit" in report["holdout"] and split != "forecast":

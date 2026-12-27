@@ -5,7 +5,7 @@ import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, comparisonRows, show, sortModels, value, relativeCost, visibleColumns, type MetricKey } from './modelMetrics';
+import { COLUMNS, comparisonRows, missingMetric, show, sortModels, value, relativeCost, visibleColumns, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
@@ -111,8 +111,8 @@ export function ModelTable({ report, selected, onSelect }: Props) {
   const best = Object.fromEntries(
     columns.map((c) => {
       const values = ranked.map((m) => value(m, c.key)).filter((v): v is number => v !== null);
-      // A single published working-model score has no competitors.
-      if (values.length < 2) return [c.key, null];
+      // A single observation or a tie across every candidate cannot distinguish leaders.
+      if (new Set(values).size < 2) return [c.key, null];
       return [c.key, c.better === 'low' ? Math.min(...values) : Math.max(...values)];
     }),
   );
@@ -137,8 +137,8 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       m.name,
       m.kind,
       m.champion ? 'Да' : 'Нет',
-      relativeCost(m, models) == null ? null : relativeCost(m, models)! * 100,
-      ...COLUMNS.map((c) => value(m, c.key)),
+      relativeCost(m, models) == null ? 'н/о' : relativeCost(m, models)! * 100,
+      ...COLUMNS.map((c) => value(m, c.key) ?? missingMetric(m, c.key).label),
     ]),
   ];
 
@@ -263,6 +263,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                   </th>
                   {columns.map((c) => {
                     const v = value(m, c.key);
+                    const missing = v === null ? missingMetric(m, c.key) : null;
                     const top = m.kind === 'model' && c.better !== 'neutral' && v !== null && v === best[c.key];
                     return (
                       <td
@@ -274,10 +275,10 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                         title={
                           c.label +
                           ' · ' +
-                          (v === null ? '—' : c.key === 'size_bytes' ? number(v) + ' байт' : number(v, 6))
+                          (missing?.hint ?? (c.key === 'size_bytes' ? number(v) + ' байт' : number(v, 6)))
                         }
                       >
-                        <span className="mc-value">{show(c.key, v)}</span>
+                        <span className="mc-value">{missing?.label ?? show(c.key, v)}</span>
                         {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m, models)}</small>}
                       </td>
                     );
@@ -294,9 +295,10 @@ export function ModelTable({ report, selected, onSelect }: Props) {
           <span>{ranked.length} моделей · {models.length - ranked.length} правил · {columns.length} из {COLUMNS.length} метрик</span>
           <span>Δ к правилу «Всегда хватит»</span>
           <span>Прогноз · позиции с дефицитом за день</span>
-          <span title="Прочерк означает отсутствие оценки или неопределённую метрику">
-            Часы и спрос · только рабочая модель на Test
+          <span title="Для начала дефицита и спроса каждая строка использует свою регрессию с учётом риска.">
+            {report.models.every(m => m.numeric) ? 'Часы и спрос · ML Test' : 'Для всех регрессий нужен новый расчёт'}
           </span>
+          <span title="Причина указана в подсказке ячейки">н/о · не определено</span>
         </div>
         {current && (
           <div className="mc-focus num" aria-live="polite">

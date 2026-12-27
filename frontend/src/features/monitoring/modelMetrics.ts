@@ -48,15 +48,15 @@ const originalColumns: Column[] = [
   { key: 'fp', label: 'FP · ложная тревога', short: 'FP', hint: 'Ложные тревоги', better: 'low', priority: 47 },
   { key: 'fn', label: 'FN · пропуск', short: 'FN', hint: 'Пропущенные дефициты', better: 'low', priority: 48 },
   { key: 'n', label: 'N · наблюдений', short: 'N', hint: 'Число прогнозов с фактом', better: 'neutral', priority: 49 },
-  { key: 'inference_ms_per_1000', label: 'Инференс, мс / 1000', short: 'Инференс\nмс / 1000', hint: 'Время predict + Platt на полном месячном прогнозе на 1000 строк, без ETL', better: 'low', priority: 50 },
-  { key: 'train_seconds', label: 'Время обучения', short: 'Время\nобучения', hint: 'Без подготовки признаков', better: 'low', priority: 10 },
-  { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Файл на диске', better: 'low', priority: 18 },
+  { key: 'inference_ms_per_1000', label: 'Инференс, мс / 1000', short: 'Инференс\nмс / 1000', hint: 'Расчёт риска на 1000 строк месячной сетки. Для моделей включает Platt, для правил измерено выполнение правила', better: 'low', priority: 50 },
+  { key: 'train_seconds', label: 'Время обучения', short: 'Время\nобучения', hint: 'Обучение классификатора без подготовки признаков и вспомогательных регрессий. Правила не обучаются', better: 'low', priority: 10 },
+  { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Размер файла классификатора. У правил нет обученных весов', better: 'low', priority: 18 },
 ];
 
 const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
 const divide = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && b > 0 ? a / b : null;
-// Источник прогноза — закрытый месяц. Показатели времени и спроса приходят
-// только для рабочего расчёта на ML Test. В сверку 35 SQL-метрик они не входят.
+// Регрессии оцениваются на ML Test, прогноз по дням — на закрытом месяце.
+// Независимая сверка Spark проверяет 35 метрик классификации.
 const numericColumns = [
   ['forecast_mae', 'MAE · прогноз, поз./день', 'MAE\nпрогноз', 'Средняя абсолютная ошибка числа позиций с дефицитом за день', 'low'],
   ['forecast_rmse', 'RMSE · прогноз, поз./день', 'RMSE\nпрогноз', 'Корень из средней квадратичной ошибки числа позиций за день', 'low'],
@@ -82,7 +82,7 @@ const numericColumns = [
 
 type NumericKey = typeof numericColumns[number][0];
 type NumericScores = Partial<Record<NumericKey, number | null>>;
-type ComparisonRow = ModelRow & { numeric?: NumericScores };
+
 
 const extra: Column[] = numericColumns.map(([key, label, short, text, better], index) => {
   const forecast = key.startsWith('forecast_');
@@ -90,7 +90,9 @@ const extra: Column[] = numericColumns.map(([key, label, short, text, better], i
     key, label, short, better, priority: 60 + index,
     hint: text + (forecast
       ? '. Отдельный месяц, только пары с известным фактом'
-      : '. ML Test, только рабочая модель'),
+      : key.startsWith('duration_')
+        ? '. ML Test. Вероятность этой модели × ожидаемое число часов при дефиците'
+        : '. ML Test. Отдельная регрессия для сравнения с учётом риска этой строки'),
   };
 });
 
@@ -134,8 +136,11 @@ export function dailyErrors(rows?: HoldoutDay[]): NumericScores {
   };
 }
 
-export function comparisonRows(report: Report): ComparisonRow[] {
+export function comparisonRows(report: Report): ModelRow[] {
   return report.models.map(row => {
+    // Respect explicit nulls from the current run. Never replace them with champion scores.
+    if (row.numeric) return row;
+    // Compatibility for reports produced before the per-model benchmark.
     const numeric = dailyErrors(report.holdout?.daily_by_model?.[row.key]);
     if (row.key === report.champion) {
       const hours = report.duration?.model;
@@ -168,7 +173,7 @@ export function relativeCost(row: ModelRow, models: ModelRow[]): number | null {
   const reference = base && value(base, 'cost_per_1000');
   return reference != null && reference > 0 && cost !== null ? cost / reference - 1 : null;
 }
-export const value = (m: ComparisonRow, key: MetricKey): number | null => {
+export const value = (m: ModelRow, key: MetricKey): number | null => {
   if (m.numeric && Object.prototype.hasOwnProperty.call(m.numeric, key)) {
     return finite(m.numeric[key as NumericKey]);
   }
@@ -213,7 +218,22 @@ export const value = (m: ComparisonRow, key: MetricKey): number | null => {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 };
 
+// Keep numeric nulls for sorting, ranking and Spark comparisons. Only the table
+// and its human-readable export distinguish an undefined ratio from an old run.
+export function missingMetric(m: ModelRow, key: MetricKey) {
+  if (['train_seconds', 'size_bytes', 'inference_ms_per_1000'].includes(key) ||
+      (numericColumns.some(([k]) => k === key) && !Object.prototype.hasOwnProperty.call(m.numeric ?? {}, key)))
+    return { label: 'нет данных', hint: 'Нет в сохранённом отчёте. Запустите новый расчёт ML' };
+  const hint = key === 'npv' || key === 'forate' ? 'Нет прогнозов наличия, TN + FN = 0'
+    : key === 'precision' || key === 'fdr' ? 'Нет предупреждений, TP + FP = 0'
+    : key === 'forecast_r2' ? 'Нет изменчивости факта по дням'
+    : key.endsWith('_wape') ? 'Нет наблюдений или сумма факта равна нулю'
+    : 'Недостаточно наблюдений или знаменатель равен нулю';
+  return { label: 'н/о', hint };
+}
+
 export const show = (key: MetricKey, v: number | null) =>
+  key === 'inference_ms_per_1000' && v !== null && v > 0 && v < .01 ? '<0,01' :
   key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) :
   ['alert_share', 'prevalence', 'forecast_smape', 'onset_within_1h'].includes(key) || key.endsWith('_wape') ? percent(v, 2) :
   key === 'forecast_days' ? number(v) :
