@@ -4,6 +4,7 @@ import type { Eda, Report, Stage } from '../../api/types';
 import { Disclosure, Segmented } from '../../components/ui';
 import { compact, duration, number, percent, plural } from '../../lib/format';
 import { CsvButton, PanelIcon } from './ReportTools';
+import { TEST_COLUMNS, show, value } from './modelMetrics';
 
 const KIND = { spark: 'Spark', ml: 'ML', storage: 'Хранилище' };
 
@@ -62,11 +63,13 @@ function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runI
   </div>;
 }
 
-const checkedColumns = [
-  ['cost_per_1000', 'Цена / 1 000', 2], ['sensitivity', 'Sensitivity', 4], ['precision', 'Precision', 4],
-  ['specificity', 'Specificity', 4], ['f1', 'F1', 4], ['brier_score', 'Brier', 4],
-  ['roc_auc', 'ROC-AUC', 4], ['average_precision', 'AP', 4],
-] as const;
+// The previous verifier checked eight metrics. Current runs explicitly publish
+// checked_metrics (35 Test metrics); Validation and resource costs are not SQL checks.
+const legacyChecked = [
+  'cost_per_1000', 'sensitivity', 'precision', 'specificity', 'f1', 'brier_score',
+  'roc_auc', 'average_precision',
+];
+const counts = new Set(['n', 'tp', 'tn', 'fp', 'fn']);
 
 function Check({ check, report }: { check: Eda['check']; report: Report }) {
   if (!check || (check.run_id && check.run_id !== report.run_id)) {
@@ -76,24 +79,64 @@ function Check({ check, report }: { check: Eda['check']; report: Report }) {
       <code className="text-xs">python -m scripts.engine verify</code>
     </details>;
   }
-  const names = new Map(report.models.map(m => [m.key, m.name]));
+  const models = new Map(report.models.map(m => [m.key, m]));
   const keys = new Set(check.rows.map(row => row.model));
-  const complete = names.size === keys.size && keys.size === check.rows.length && [...names.keys()].every(k => keys.has(k));
-  const matches = complete && Number.isFinite(check.max_difference) && check.max_difference <= check.tolerance;
+  const complete = models.size === keys.size && keys.size === check.rows.length && [...models.keys()].every(k => keys.has(k));
+  const checked = new Set(check.checked_metrics ?? legacyChecked);
+  const unavailable = new Set(check.unavailable_report_metrics ?? []);
+  const columns = TEST_COLUMNS.filter(c => checked.has(c.key) || unavailable.has(c.key));
+  const verified = columns.filter(c => checked.has(c.key) && !unavailable.has(c.key));
+  const absolute = check.tolerance;
+  const relative = check.relative_tolerance ?? 0;
+  let largestValue = 0;
+  const cellsMatch = verified.length > 0 && check.rows.every(row => {
+    const model = models.get(row.model);
+    if (!model) return false;
+    return verified.every(c => {
+      if (!Object.prototype.hasOwnProperty.call(row, c.key)) return false;
+      const actual = row[c.key];
+      const expected = value(model, c.key);
+      if (actual === null || expected === null) return actual === expected;
+      if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
+      const scale = Math.max(Math.abs(actual), Math.abs(expected));
+      largestValue = Math.max(largestValue, scale);
+      return counts.has(c.key)
+        ? actual === expected
+        : Math.abs(actual - expected) <= Math.max(absolute, relative * scale);
+    });
+  });
+  const toleranceValid = Number.isFinite(absolute) && absolute >= 0 && Number.isFinite(relative) && relative >= 0;
+  const matches = complete && cellsMatch && toleranceValid && Number.isFinite(check.max_difference)
+    && check.max_difference >= 0 && check.max_difference <= Math.max(absolute, relative * largestValue);
   const difference = Number.isFinite(check.max_difference) ? check.max_difference.toExponential(1).replace('.', ',') : '—';
+  const display = check.rows.slice().sort((a,b) => {
+    const x = typeof a.cost_per_1000 === 'number' ? a.cost_per_1000 : Infinity;
+    const y = typeof b.cost_per_1000 === 'number' ? b.cost_per_1000 : Infinity;
+    return x === y ? 0 : x - y;
+  });
   return <details className="spark-check">
     <summary>Сверка Spark SQL
       <span className={matches ? 'text-leaf' : 'text-beet'}>
-        {!complete ? 'Разный набор моделей' : matches ? 'Метрики совпадают' : 'Есть расхождения'}
+        {!complete ? 'Разный набор моделей' : !matches ? 'Есть расхождения' : unavailable.size ? 'Частичная сверка' : 'Метрики совпадают'}
       </span>
       <span className="spark-diff">Макс. Δ {difference}</span>
     </summary>
-    <div className="spark-verify-info">Допуск {check.tolerance.toExponential(0)} · Время сверки {clock(check.seconds)}</div>
-    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]">
-      <thead><tr><th scope="col">Модель</th>{checkedColumns.map(([k, label]) => <th scope="col" key={k}>{label}</th>)}</tr></thead>
-      <tbody>{check.rows.map(r => <tr key={r.model}>
-        <th scope="row">{names.get(r.model) ?? r.model}</th>
-        {checkedColumns.map(([k, , digits]) => <td key={k}>{number(r[k] as number | null, digits)}</td>)}
+    <div className="spark-verify-info">
+      Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
+      {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
+      {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
+    </div>
+    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
+      style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>
+      <thead><tr><th scope="col">Модель</th>{columns.map(c =>
+        <th scope="col" key={c.key} className="whitespace-nowrap" title={c.hint + (unavailable.has(c.key) ? ' · эталон отсутствует' : '')}>{c.label}</th>)}</tr></thead>
+      <tbody>{display.map(r => <tr key={r.model}>
+        <th scope="row">{models.get(r.model)?.name ?? r.model}</th>
+        {columns.map(c => {
+          const raw = r[c.key];
+          const v = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+          return <td key={c.key} title={v === null ? '—' : String(v)}>{show(c.key, v)}</td>;
+        })}
       </tr>)}</tbody>
     </table></div>
     <div className="mt-2"><Disclosure label="Показать SQL">
@@ -111,6 +154,11 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
   const stages = report.stages ?? [];
   const total = stages.reduce((a, s) => a + (timed(s.seconds) ? s.seconds : 0), 0);
   const nModels = report.models.filter(m => m.kind === 'model').length;
+  const analyticsTimed = stages.some(s => s.stage === 'Операционная аналитика' && timed(s.seconds));
+  const legacyPartial = !!report.holdout && !analyticsTimed;
+  const timingHint = legacyPartial
+    ? 'Только записанные этапы: в этом отчёте время операционной аналитики не зафиксировано. Не полное время запуска.'
+    : 'Сумма зафиксированных этапов, включая операционную аналитику; без скачивания, ожидания между стадиями и сверки SQL';
   const stats = [
     ['Строк Parquet', compact(q.rows_raw), number(q.rows_raw)],
     ['После проверки', compact(q.rows_valid), number(q.rows_valid)],
@@ -119,7 +167,7 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
     ['Parallelism', number(c.parallelism)],
     ['Shuffle partitions', number(c.shuffle_partitions)],
     ['Доля валидных строк', q.rows_raw > 0 ? percent(q.rows_valid / q.rows_raw, 2) : '—'],
-    ['Сумма этапов', stages.some(s => timed(s.seconds)) ? clock(total) : '—', 'По журналу этапов, без загрузки датасета и сверки SQL'],
+    [legacyPartial ? 'Учтено этапами' : 'Сумма этапов', stages.some(s => timed(s.seconds)) ? clock(total) : '—', timingHint],
   ];
   const services = ([['Spark Master', links?.spark], ['Airflow', links?.airflow], ['JupyterLab', links?.jupyter],
     ['ClickHouse', links?.clickhouse], ['Документация API', links?.api]] as const).filter(([, url]) => url);

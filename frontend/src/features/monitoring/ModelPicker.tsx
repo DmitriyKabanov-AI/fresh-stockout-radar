@@ -1,8 +1,9 @@
 import { Timer } from 'lucide-react';
 import type { ModelRow, Report } from '../../api/types';
 import { duration, number, percent } from '../../lib/format';
-import { distribution, families, familyOf, leaders } from './selection';
+import { distribution, families, familyOf, leaders, minimumCostModel } from './selection';
 import { SplitStrip } from './SplitStrip';
+import { value } from './modelMetrics';
 
 function Star() {
   return (
@@ -43,9 +44,7 @@ export function ModelPicker({
             {families.map((f) => {
               const rows = report.models.filter((m) => familyOf(m) === f);
               if (!rows.length && f === 'Другие') return null;
-              const first = [...rows].sort(
-                (a, b) => (a.metrics.cost_per_1000 ?? Infinity) - (b.metrics.cost_per_1000 ?? Infinity),
-              )[0];
+              const first = minimumCostModel(rows) ?? rows[0];
               return (
                 <button
                   type="button"
@@ -53,7 +52,7 @@ export function ModelPicker({
                   aria-pressed={family === f}
                   disabled={!first}
                   title={first ? f : 'В этом расчёте нет моделей семейства «' + f + '»'}
-                  onClick={() => family !== f && onSelect(first.key)}
+                  onClick={() => first && family !== f && onSelect(first.key)}
                 >
                   {f}
                   {rows.some((m) => best.has(m.key)) && <Star />}
@@ -100,7 +99,7 @@ export function ModelPicker({
           }
         >
           <b>{active.name}</b>
-          <span className="pill">Cost / 1000 · {number(active.metrics.cost_per_1000, 2)}</span>
+          <span className="pill">Cost / 1000 · {number(value(active, 'cost_per_1000'), 2)}</span>
           {counts ? (
             <>
               <span

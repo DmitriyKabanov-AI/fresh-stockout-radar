@@ -165,6 +165,9 @@ export interface Eda {
     run_id?: string;
     rows: ({ model: string } & Record<string, number | null | string>)[];
     max_difference: number; tolerance: number; sql: string; seconds: number;
+    relative_tolerance?: number;
+    checked_metrics?: string[];
+    unavailable_report_metrics?: string[];
   } | null;
 }
 

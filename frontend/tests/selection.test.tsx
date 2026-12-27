@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import type { Report } from '../src/api/types';
 import { ModelPicker } from '../src/features/monitoring/ModelPicker';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { distribution, familyOf, leaders, splitParts } from '../src/features/monitoring/selection';
+import { activeModel, distribution, familyOf, leaders, splitParts } from '../src/features/monitoring/selection';
 import raw from '../src/mocks/fixtures/report.json';
 
 const report = raw as unknown as Report;
@@ -57,4 +57,23 @@ it('сохраняет четыре семейства для старого р�
   expect(group.getAllByRole('button')).toHaveLength(4);
   expect(group.getByRole('button', { name: 'Деревья' })).toBeDisabled();
   expect(familyOf({ ...cat, key: 'other_model' })).toBe('Другие');
+});
+
+it('по умолчанию открывает Test-лидера в holdout, сохраняет выбор в одном run и сбрасывает его в новом', () => {
+  const best = { ...report.models.find(m => m.key === 'random_forest')!,
+    metrics: { ...cat.metrics, cost_per_1000: 260.88 } };
+  const working = { ...cat, metrics: { ...cat.metrics, cost_per_1000: 261.29 } };
+  const run = { ...report, champion: working.key, models: [working, best] };
+  expect(run.holdout).toBeDefined();
+  expect(activeModel(run).key).toBe(best.key);
+  const {container} = render(<>
+    <ModelPicker report={run} active={activeModel(run)} onSelect={vi.fn()} />
+    <ModelTable report={run} selected={activeModel(run).key} onSelect={vi.fn()} />
+  </>);
+  expect(container.querySelector('.family button[aria-pressed=true]')).toHaveTextContent('Деревья');
+  expect(container.querySelector('.family button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelector('.mc-btn[aria-pressed=true] .mc-star')).not.toBeNull();
+  expect(activeModel(run, {runId: run.run_id, key: working.key}).key).toBe(working.key);
+  expect(activeModel({...run, run_id: 'next'}, {runId: run.run_id, key: working.key}).key).toBe(best.key);
 });

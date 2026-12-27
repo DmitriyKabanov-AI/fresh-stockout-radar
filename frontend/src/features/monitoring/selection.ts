@@ -1,4 +1,5 @@
 import type { ModelMetrics, ModelRow, Report } from '../../api/types';
+import { value } from './modelMetrics';
 
 export const families = ['Baseline', 'Линейные', 'Деревья', 'Бустинг', 'Другие'] as const;
 export type Family = (typeof families)[number];
@@ -28,10 +29,37 @@ export function familyOf(row: ModelRow): Family {
 
 // В таблице и на кнопках сравниваются точные тестовые метрики.
 // Рабочая модель выбирается сервером на валидации независимо от этого списка.
+// A single source for family buttons, learner buttons and comparison stars.
+export function minimumCostModel(rows: ModelRow[]): ModelRow | undefined {
+  let best: ModelRow | undefined;
+  let min = Infinity;
+  for (const row of rows) {
+    const cost = value(row, 'cost_per_1000');
+    if (cost !== null && cost < min) {
+      best = row;
+      min = cost;
+    }
+  }
+  return best;
+}
+
 export function leaders(rows: ModelRow[]) {
-  const valid = rows.filter((m) => m.kind === 'model' && Number.isFinite(m.metrics.cost_per_1000));
-  const min = Math.min(...valid.map((m) => m.metrics.cost_per_1000));
-  return new Set(valid.filter((m) => m.metrics.cost_per_1000 === min).map((m) => m.key));
+  const valid = rows.filter(m => m.kind === 'model');
+  const first = minimumCostModel(valid);
+  if (!first) return new Set<string>();
+  const min = value(first, 'cost_per_1000');
+  return new Set(valid.filter(m => value(m, 'cost_per_1000') === min).map(m => m.key));
+}
+
+export type ModelChoice = { runId: string; key: string };
+
+export function activeModel(report: Report, choice?: ModelChoice) {
+  // A manual selection is respected within this run, not carried over to a new run.
+  const selected = choice?.runId === report.run_id ? report.models.find(m => m.key === choice.key) : undefined;
+  return selected
+    ?? minimumCostModel(report.models.filter(m => m.kind === 'model'))
+    ?? report.models.find(m => m.key === report.champion)
+    ?? report.models[0];
 }
 
 export function distribution({ tp, fp, tn, fn }: ModelMetrics) {

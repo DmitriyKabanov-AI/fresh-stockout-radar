@@ -53,9 +53,22 @@ export const COLUMNS: Column[] = [
   { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Файл на диске', better: 'low', priority: 18 },
 ];
 
-const divide = (a: number, b: number) => b > 0 ? a / b : null;
+const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
+const divide = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && b > 0 ? a / b : null;
+export const TEST_COLUMNS = COLUMNS.filter(c => !['validation_cost', 'train_seconds', 'size_bytes', 'inference_ms_per_1000'].includes(c.key));
+
+export function relativeCost(row: ModelRow, models: ModelRow[]): number | null {
+  const base = models.find(m => m.kind === 'baseline' && m.key === 'never');
+  const cost = value(row, 'cost_per_1000');
+  const reference = base && value(base, 'cost_per_1000');
+  return reference != null && reference > 0 && cost !== null ? cost / reference - 1 : null;
+}
 export const value = (m: ModelRow, key: MetricKey): number | null => {
-  // Prefer persisted API measurements; only derive missing fields for earlier reports.
+  // Selection and resource measurements are separate from Test.
+  if (key === 'validation_cost') return finite(m.validation?.cost_per_1000);
+  if (key === 'train_seconds' || key === 'size_bytes' || key === 'inference_ms_per_1000') return finite(m[key]);
+  // Probability-based metrics come from the backend; do not reconstruct from rounded curves.
+  // Persisted test measurements take precedence; derive absent confusion metrics for old reports.
   if (Object.prototype.hasOwnProperty.call(m.metrics, key)) {
     const saved = m.metrics[key as keyof ModelMetrics];
     return typeof saved === 'number' && Number.isFinite(saved) ? saved : null;
@@ -68,8 +81,14 @@ export const value = (m: ModelRow, key: MetricKey): number | null => {
   const chance = n ? ((tp + fp) * (tp + fn) + (tn + fn) * (tn + fp)) / n ** 2 : 1;
   let v: number | null | undefined;
   switch (key) {
-    case 'train_seconds': case 'size_bytes': case 'inference_ms_per_1000': v = m[key]; break;
-    case 'validation_cost': v = m.validation?.cost_per_1000; break;
+    case 'n': v = n; break;
+    case 'accuracy': v = divide(tp + tn, n); break;
+    case 'sensitivity': v = tpr; break;
+    case 'specificity': v = tnr; break;
+    case 'precision': v = divide(tp, tp + fp); break;
+    case 'npv': v = divide(tn, tn + fn); break;
+    case 'alert_share': v = divide(tp + fp, n); break;
+    case 'f1': v = f1pos ?? 0; break;
     case 'balanced_accuracy': v = tpr === null || tnr === null ? null : (tpr + tnr) / 2; break;
     case 'fpr': v = divide(fp, fp + tn); break;
     case 'fnr': v = divide(fn, fn + tp); break;

@@ -2,7 +2,7 @@ import Data from './Data';
 import { HoldoutPanel } from '../features/monitoring/HoldoutPanel';
 import { useState } from 'react';
 import { useEda } from '../api/client';
-import { leaders } from '../features/monitoring/selection';
+import { activeModel, type ModelChoice } from '../features/monitoring/selection';
 import { ModelPicker } from '../features/monitoring/ModelPicker';
 import { useReportData } from '../app/ReportContext';
 import { Facts, PageTitle, Panel } from '../components/ui';
@@ -21,11 +21,10 @@ import { formatFull, number, percent } from '../lib/format';
 export default function Models() {
   const report = useReportData();
   const { data: eda } = useEda(report.run_id);
-  const [choice, setChoice] = useState<string>();
+  const [choice, setChoice] = useState<ModelChoice>();
   const champion = report.models.find((m) => m.key === report.champion) ?? report.models[0];
-  const best = leaders(report.models);
-  const active =
-    report.models.find((m) => m.key === choice) ?? (report.holdout ? champion : report.models.find((m) => best.has(m.key)) ?? champion);
+  const active = activeModel(report, choice);
+  const select = (key: string) => setChoice({ runId: report.run_id, key });
   const selected = active.key;
   const { test } = report.splits;
   const { onset, duration, demand } = report;
@@ -46,10 +45,10 @@ export default function Models() {
         <ModelPicker
           report={report}
           active={active}
-          onSelect={setChoice}
+          onSelect={select}
           validRows={eda?.spark.quality.rows_valid}
         />
-        <ModelTable report={report} selected={selected} onSelect={setChoice} />
+        <ModelTable report={report} selected={selected} onSelect={select} />
         {report.holdout && <HoldoutPanel holdout={report.holdout} active={active}/>}
         <div className="grid gap-6 xl:grid-cols-2">
           <Panel

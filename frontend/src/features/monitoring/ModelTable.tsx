@@ -5,7 +5,7 @@ import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, show, sortModels, value, type MetricKey } from './modelMetrics';
+import { COLUMNS, show, sortModels, value, relativeCost, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
@@ -17,9 +17,9 @@ const shortNames: Record<string, string> = {
   history: 'Дефицит за 28 дней',
 };
 
-function delta(row: ModelRow) {
+function delta(row: ModelRow, models: ModelRow[]) {
   if (row.key === 'never') return 'база';
-  const d = row.cost_delta;
+  const d = relativeCost(row, models);
   if (d == null) return '—';
   return (d > 0 ? '+' : '') + percent(d, 1);
 }
@@ -123,7 +123,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       m.name,
       m.kind,
       m.champion ? 'Да' : 'Нет',
-      m.cost_delta == null ? null : m.cost_delta * 100,
+      relativeCost(m, models) == null ? null : relativeCost(m, models)! * 100,
       ...COLUMNS.map((c) => value(m, c.key)),
     ]),
   ];
@@ -248,7 +248,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                         }
                       >
                         <span className="mc-value">{show(c.key, v)}</span>
-                        {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m)}</small>}
+                        {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m, models)}</small>}
                       </td>
                     );
                   })}

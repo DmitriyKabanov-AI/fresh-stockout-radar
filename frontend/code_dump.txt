@@ -512,7 +512,7 @@ export const useScenario = (runId: string, q: ScenarioQuery) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\types.ts
-### SIZE: 10886 B   MODIFIED: 2026-12-23 04:04:43
+### SIZE: 11301 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 export interface ModelMetrics {
@@ -537,6 +537,18 @@ export interface ModelMetrics {
   ece: number;
   alert_share: number;
   n: number;
+  // Available on expanded runs; old reports are derived from confusion counts.
+  balanced_accuracy?: number | null;
+  fpr?: number | null;
+  fnr?: number | null;
+  fdr?: number | null;
+  forate?: number | null;
+  f1_neg?: number | null;
+  macro_f1?: number | null;
+  gmean?: number | null;
+  kappa?: number | null;
+  youden_j?: number | null;
+  prevalence?: number | null;
 }
 
 export interface ModelRow {
@@ -554,6 +566,7 @@ export interface ModelRow {
   } | null;
   train_seconds: number | null;
   size_bytes: number | null;
+  inference_ms_per_1000?: number | null;
 }
 
 export interface Stage {
@@ -3594,19 +3607,19 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\modelMetrics.ts
-### SIZE: 5057 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 10112 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 import type { ModelMetrics, ModelRow } from '../../api/types';
-import { bytes, duration, number } from '../../lib/format';
+import { bytes, duration, number, percent } from '../../lib/format';
 
-export type MetricKey = keyof ModelMetrics | 'train_seconds' | 'size_bytes';
+export type MetricKey = keyof ModelMetrics | 'train_seconds' | 'size_bytes' | 'inference_ms_per_1000' | 'validation_cost';
 export interface Column {
   key: MetricKey;
   label: string;
   short: string;
   hint: string;
-  better: 'low' | 'high';
+  better: 'low' | 'high' | 'neutral';
   priority: number;
 }
 
@@ -3627,21 +3640,73 @@ export const COLUMNS: Column[] = [
   { key: 'roc_auc', label: 'ROC-AUC', short: 'ROC-AUC', hint: 'Качество ранжирования по риску', better: 'high', priority: 15 },
   { key: 'f1', label: 'F1', short: 'F1', hint: 'Гармоническое среднее точности и полноты', better: 'high', priority: 16 },
   { key: 'ece', label: 'ECE', short: 'ECE', hint: 'Ошибка калибровки вероятностей', better: 'low', priority: 17 },
+  { key: 'validation_cost', label: 'Цена · Validation', short: 'Цена\nValidation', hint: 'Цена на независимой части Calibration; критерий выбора до Test', better: 'low', priority: 30 },
+  { key: 'accuracy', label: 'Accuracy', short: 'Accuracy', hint: 'Доля всех правильных решений', better: 'high', priority: 31 },
+  { key: 'balanced_accuracy', label: 'Balanced Accuracy', short: 'Balanced\nAccuracy', hint: 'Среднее TPR и TNR', better: 'high', priority: 32 },
+  { key: 'fpr', label: 'FPR', short: 'FPR', hint: 'FP / (FP + TN): доля ложных тревог среди наличия', better: 'low', priority: 33 },
+  { key: 'fnr', label: 'FNR', short: 'FNR', hint: 'FN / (FN + TP): доля пропущенных дефицитов', better: 'low', priority: 34 },
+  { key: 'fdr', label: 'FDR', short: 'FDR', hint: 'FP / (TP + FP): доля ошибочных предупреждений', better: 'low', priority: 35 },
+  { key: 'forate', label: 'FOR', short: 'FOR', hint: 'FN / (TN + FN): доля пропусков среди прогнозов наличия', better: 'low', priority: 36 },
+  { key: 'f1_neg', label: 'F1 · наличие', short: 'F1\nналичие', hint: 'Гармоническое среднее NPV и TNR', better: 'high', priority: 37 },
+  { key: 'macro_f1', label: 'Macro F1', short: 'Macro\nF1', hint: 'Среднее F1 обоих классов', better: 'high', priority: 38 },
+  { key: 'gmean', label: 'G-Mean', short: 'G-Mean', hint: 'Корень из произведения TPR и TNR', better: 'high', priority: 39 },
+  { key: 'kappa', label: 'Cohen Kappa', short: 'Cohen\nKappa', hint: 'Согласие с поправкой на случайное', better: 'high', priority: 40 },
+  { key: 'youden_j', label: 'Youden J', short: 'Youden J', hint: 'TPR + TNR − 1', better: 'high', priority: 41 },
+  { key: 'log_loss', label: 'Log Loss', short: 'Log Loss', hint: 'Логарифмическая потеря вероятностей', better: 'low', priority: 42 },
+  { key: 'alert_share', label: 'Доля предупреждений', short: 'Доля\nтревог', hint: '(TP + FP) / N; нагрузка закупки, не цель сама по себе', better: 'neutral', priority: 43 },
+  { key: 'prevalence', label: 'Доля фактических дефицитов', short: 'Доля\nдефицитов', hint: '(TP + FN) / N, одинаковая выборка для всех', better: 'neutral', priority: 44 },
+  { key: 'tp', label: 'TP · найдено', short: 'TP', hint: 'Верно предупреждённые дефициты', better: 'high', priority: 45 },
+  { key: 'tn', label: 'TN · наличие', short: 'TN', hint: 'Верно предсказанное наличие', better: 'high', priority: 46 },
+  { key: 'fp', label: 'FP · ложная тревога', short: 'FP', hint: 'Ложные тревоги', better: 'low', priority: 47 },
+  { key: 'fn', label: 'FN · пропуск', short: 'FN', hint: 'Пропущенные дефициты', better: 'low', priority: 48 },
+  { key: 'n', label: 'N · наблюдений', short: 'N', hint: 'Число прогнозов с фактом', better: 'neutral', priority: 49 },
+  { key: 'inference_ms_per_1000', label: 'Инференс, мс / 1000', short: 'Инференс\nмс / 1000', hint: 'Время predict + Platt на полном месячном прогнозе на 1000 строк, без ETL', better: 'low', priority: 50 },
   { key: 'train_seconds', label: 'Время обучения', short: 'Время\nобучения', hint: 'Без подготовки признаков', better: 'low', priority: 10 },
   { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Файл на диске', better: 'low', priority: 18 },
 ];
 
+const divide = (a: number, b: number) => b > 0 ? a / b : null;
 export const value = (m: ModelRow, key: MetricKey): number | null => {
-  const v = key === 'train_seconds' || key === 'size_bytes' ? m[key] : m.metrics[key];
+  // Prefer persisted API measurements; only derive missing fields for earlier reports.
+  if (Object.prototype.hasOwnProperty.call(m.metrics, key)) {
+    const saved = m.metrics[key as keyof ModelMetrics];
+    return typeof saved === 'number' && Number.isFinite(saved) ? saved : null;
+  }
+  const { tp, tn, fp, fn } = m.metrics;
+  const n = tp + tn + fp + fn;
+  const tpr = divide(tp, tp + fn), tnr = divide(tn, tn + fp);
+  const f1neg = divide(2 * tn, 2 * tn + fn + fp);
+  const f1pos = divide(2 * tp, 2 * tp + fp + fn);
+  const chance = n ? ((tp + fp) * (tp + fn) + (tn + fn) * (tn + fp)) / n ** 2 : 1;
+  let v: number | null | undefined;
+  switch (key) {
+    case 'train_seconds': case 'size_bytes': case 'inference_ms_per_1000': v = m[key]; break;
+    case 'validation_cost': v = m.validation?.cost_per_1000; break;
+    case 'balanced_accuracy': v = tpr === null || tnr === null ? null : (tpr + tnr) / 2; break;
+    case 'fpr': v = divide(fp, fp + tn); break;
+    case 'fnr': v = divide(fn, fn + tp); break;
+    case 'fdr': v = divide(fp, fp + tp); break;
+    case 'forate': v = divide(fn, fn + tn); break;
+    case 'f1_neg': v = f1neg; break;
+    case 'macro_f1': v = f1neg === null || f1pos === null ? null : (f1pos + f1neg) / 2; break;
+    case 'gmean': v = tpr === null || tnr === null ? null : Math.sqrt(tpr * tnr); break;
+    case 'youden_j': v = tpr === null || tnr === null ? null : tpr + tnr - 1; break;
+    case 'kappa': v = n && chance !== 1 ? ((tp + tn) / n - chance) / (1 - chance) : null; break;
+    case 'prevalence': v = divide(tp + fn, n); break;
+    default: v = m.metrics[key];
+  }
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 };
 
 export const show = (key: MetricKey, v: number | null) =>
-  key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) : number(v, key === 'cost_per_1000' ? 2 : 4);
+  key === 'train_seconds' ? duration(v) : key === 'size_bytes' ? bytes(v) :
+  ['alert_share', 'prevalence'].includes(key) ? percent(v, 2) :
+  number(v, ['tp','tn','fp','fn','n'].includes(key) ? 0 :
+    ['cost_per_1000','validation_cost','inference_ms_per_1000'].includes(key) ? 2 : 4);
 
 export function sortModels(models: ModelRow[], key: MetricKey, reverse = false): ModelRow[] {
   const column = COLUMNS.find(c => c.key === key)!;
-  const sign = (column.better === 'low' ? 1 : -1) * (reverse ? -1 : 1);
+  const sign = (column.better === 'high' ? -1 : 1) * (reverse ? -1 : 1);
   return [...models].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'model' ? -1 : 1;
     const x = value(a, key);
@@ -3651,14 +3716,9 @@ export function sortModels(models: ModelRow[], key: MetricKey, reverse = false):
   });
 }
 
-// В кратком режиме выбранная для сортировки метрика всегда видна.
-export function visibleColumns(width: number, all: boolean, sort: MetricKey) {
-  if (all) return COLUMNS;
-  const limit = width < 600 ? 4 : width < 760 ? 5 : width < 940 ? 7 : width < 1160 ? 10 : 14;
-  const cols = [...COLUMNS].sort((a, b) => a.priority - b.priority).slice(0, limit);
-  const target = COLUMNS.find(c => c.key === sort);
-  if (target && !cols.includes(target)) cols[cols.length - 1] = target;
-  return COLUMNS.filter(c => cols.includes(c));
+// Все метрики видны при любой ширине; на десктопе горизонтальная прокрутка.
+export function visibleColumns(_width: number, _all: boolean, _sort: MetricKey) {
+  return COLUMNS;
 }
 
 
@@ -3806,22 +3866,25 @@ export function ModelPicker({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\ModelTable.tsx
-### SIZE: 10678 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 10349 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import type { ModelRow, Report } from '../../api/types';
 import { ripple } from '../../components/ui';
 import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, show, sortModels, value, visibleColumns, type MetricKey } from './modelMetrics';
+import { COLUMNS, show, sortModels, value, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
 const shortNames: Record<string, string> = {
   logreg: 'LogReg',
+  sklearn_rf: 'RF · sklearn',
+  random_forest: 'RF · XGBoost',
+  gaussian_nb: 'Gaussian NB',
   history: 'Дефицит за 28 дней',
 };
 
@@ -3832,6 +3895,12 @@ function delta(row: ModelRow) {
   return (d > 0 ? '+' : '') + percent(d, 1);
 }
 
+const descriptions: Record<string, string> = {
+  catboost: 'Градиентный бустинг', lightgbm: 'Градиентный бустинг', xgboost: 'Градиентный бустинг',
+  random_forest: 'XGBRFClassifier', sklearn_rf: 'Случайный лес', extra_trees: 'Случайные разбиения',
+  decision_tree: 'Дерево решений', logreg: 'Логистическая регрессия',
+  sgd: 'Линейная SGD / Elastic Net', gaussian_nb: 'Наивный Байес',
+};
 function ModelName({
   row,
   active,
@@ -3875,13 +3944,7 @@ function ModelName({
               ? 'Выбор до Test'
               : !trained
                 ? 'Базовое правило'
-                : row.key === 'random_forest'
-                  ? 'XGBRFClassifier'
-                  : row.key === 'logreg'
-                    ? 'Логистическая регрессия'
-                    : ['catboost', 'lightgbm', 'xgboost'].includes(row.key)
-                      ? 'Градиентный бустинг'
-                      : 'Обученная модель'}
+                : descriptions[row.key] ?? 'Обученная модель'}
           </small>
         </span>
       </span>
@@ -3899,18 +3962,9 @@ export function ModelTable({ report, selected, onSelect }: Props) {
   const { models, cost } = report;
   const [sort, setSort] = useState<MetricKey>('cost_per_1000');
   const [reverse, setReverse] = useState(false);
-  const [all, setAll] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1280);
   const id = useId();
-  useLayoutEffect(() => {
-    const node = box.current!;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
   const rows = sortModels(models, sort, reverse);
-  const columns = visibleColumns(width, all, sort);
+  const columns = COLUMNS;
   const cheapest = leaders(models);
   const ranked = models.filter((m) => m.kind === 'model');
   const best = Object.fromEntries(
@@ -3919,7 +3973,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       return [c.key, c.better === 'low' ? Math.min(...values) : Math.max(...values)];
     }),
   );
-  const ascending = (COLUMNS.find((c) => c.key === sort)!.better === 'low') !== reverse;
+  const ascending = (COLUMNS.find((c) => c.key === sort)!.better !== 'high') !== reverse;
   const current = models.find((m) => m.key === selected);
   const arrow = ascending ? '↑' : '↓';
   const chooseSort = (key: MetricKey) => {
@@ -3988,23 +4042,11 @@ export function ModelTable({ report, selected, onSelect }: Props) {
               ))}
             </select>
           </div>
-          <button
-            className="report-tool"
-            type="button"
-            aria-pressed={all}
-            title={all ? 'Вернуть краткую таблицу' : 'Показать все метрики'}
-            onClick={() => {
-              setAll(!all);
-              if (box.current) box.current.scrollLeft = 0;
-            }}
-          >
-            {all ? 'Кратко' : 'Все ' + COLUMNS.length}
-          </button>
           <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
         </div>
       </div>
-      <div className="mc-table-wrap" ref={box} tabIndex={all && width < 1300 && width >= 600 ? 0 : undefined}>
-        <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={all}>
+      <div className="mc-table-wrap" tabIndex={0} aria-label="Все метрики, горизонтальная прокрутка">
+        <table className="mc-table" aria-label="Сравнение всех моделей" role="table" data-full={true}>
           <colgroup>
             <col className="mc-model-col" />
             {columns.map((c) => (
@@ -4062,7 +4104,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                   </th>
                   {columns.map((c) => {
                     const v = value(m, c.key);
-                    const top = m.kind === 'model' && v !== null && v === best[c.key];
+                    const top = m.kind === 'model' && c.better !== 'neutral' && v !== null && v === best[c.key];
                     return (
                       <td
                         key={c.key}
@@ -4090,6 +4132,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       <div className="mc-foot">
         <div className="mc-legend">
           <span>Лучшее среди моделей</span>
+          <span>{models.filter(m => m.kind === 'model').length} моделей · {models.filter(m => m.kind === 'baseline').length} правил · {COLUMNS.length} метрик</span>
           <span>Δ к правилу «Всегда хватит»</span>
         </div>
         {current && (
@@ -4294,7 +4337,7 @@ export function PanelIcon({ spark = false }: { spark?: boolean }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\selection.ts
-### SIZE: 2233 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 2296 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 import type { ModelMetrics, ModelRow, Report } from '../../api/types';
@@ -4305,9 +4348,12 @@ export type Family = (typeof families)[number];
 export function familyOf(row: ModelRow): Family {
   if (row.kind === 'baseline') return 'Baseline';
   switch (row.key) {
+    case 'sgd':
     case 'logreg':
     case 'logistic_regression':
       return 'Линейные';
+    case 'sklearn_rf':
+    case 'extra_trees':
     case 'random_forest':
     case 'decision_tree':
     case 'rf':
@@ -5881,7 +5927,7 @@ export function clampHorizon(days: number, maxDays: number) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\lib\theme.ts
-### SIZE: 1964 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 2347 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 import { useSyncExternalStore } from 'react';
@@ -5928,6 +5974,11 @@ export function chartColors(theme: Theme): ChartColors {
 /** Цвет закреплён за моделью, а не за местом в таблице. */
 const MODEL_SLOT: Record<string, number> = { catboost: 0, lightgbm: 1, xgboost: 2, logreg: 3 };
 export const modelColor = (key: string, c: ChartColors) =>
+  key === 'decision_tree' ? (c.surface === '#ffffff' ? '#657d22' : '#b0c76b') :
+  key === 'sklearn_rf' ? (c.surface === '#ffffff' ? '#347b9b' : '#76b4d2') :
+  key === 'extra_trees' ? (c.surface === '#ffffff' ? '#966e34' : '#dbb878') :
+  key === 'sgd' ? (c.surface === '#ffffff' ? '#8065a6' : '#b8a1e4') :
+  key === 'gaussian_nb' ? (c.surface === '#ffffff' ? '#64748b' : '#a9b8cb') :
   key === 'random_forest' ? (c.surface === '#ffffff' ? '#8550c8' : '#bc9df3') : c.series[MODEL_SLOT[key] ?? 0];
 
 
@@ -8613,7 +8664,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\monitoring.css
-### SIZE: 14291 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 14291 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 /* Обе панели наследуют палитру и шрифты основного интерфейса. */
@@ -8693,7 +8744,7 @@ button[aria-pressed='true'] .winner {
   line-height: 1.25;
   text-align: right;
 }
-.mc-table[data-full=true] { min-width: 1290px; }
+.mc-table[data-full=true] { min-width: 3400px; }
 .mc-model-col { width: 182px; }
 .mc-col-cost_per_1000 { width: 83px; }
 .mc-col-train_seconds { width: 85px; }
@@ -10882,7 +10933,7 @@ it('для полного периода 05.06.2023–20.07.2025 отсечен�
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\monitoring.test.tsx
-### SIZE: 5329 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 6041 B   MODIFIED: 2026-12-27 15:11:53
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -10890,7 +10941,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Eda, Report } from '../src/api/types';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { COLUMNS, sortModels, visibleColumns } from '../src/features/monitoring/modelMetrics';
+import { COLUMNS, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
 import { makeCsv } from '../src/features/monitoring/ReportTools';
 import { SparkPanel } from '../src/features/monitoring/SparkPanel';
 import raw from '../src/mocks/fixtures/report.json';
@@ -10902,11 +10953,11 @@ const report = raw as unknown as Report;
 const eda = analysis as unknown as Eda;
 
 describe('Сравнение моделей', () => {
-  it('краткая таблица сохраняет выбранную метрику при изменении ширины', () => {
+  it('все метрики видны при любой ширине', () => {
     for (const width of [320, 650, 800, 1100, 1300]) {
       for (const c of COLUMNS) {
         const keys = visibleColumns(width, false, c.key).map(col => col.key);
-        expect(keys).toContain(c.key);
+        expect(keys).toEqual(COLUMNS.map(col => col.key));
         expect(keys).toContain('cost_per_1000');
         expect(new Set(keys).size).toBe(keys.length);
       }
@@ -10921,12 +10972,11 @@ describe('Сравнение моделей', () => {
     }
   });
 
-  it('открывает 18 метрик, меняет порядок и позволяет выбрать строку', async () => {
+  it('сразу показывает все метрики, меняет порядок и позволяет выбрать строку', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<ModelTable report={report} selected={report.champion} onSelect={onSelect} />);
-    await user.click(screen.getByRole('button', { name: 'Все 18' }));
-    expect(screen.getAllByRole('columnheader')).toHaveLength(19);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(COLUMNS.length + 1);
     await user.click(screen.getByRole('button', { name: 'Average Precision' }));
     const th = screen.getByRole('columnheader', { name: 'Average Precision' });
     expect(th).toHaveAttribute('aria-sort', 'descending');
@@ -10936,6 +10986,17 @@ describe('Сравнение моделей', () => {
     await user.click(within(rf).getAllByRole('cell')[2]);
     expect(onSelect).toHaveBeenLastCalledWith('random_forest');
     expect(screen.getByRole('button', { name: 'Всегда «хватит»' }).closest('tr')!.querySelector('[data-best=true]')).toBeNull();
+  });
+
+  it('показывает новые модели из API и не подменяет отсутствующие измерения', () => {
+    const row = {...report.models[0], key: 'extra_trees', name: 'Extra Trees', champion: false};
+    render(<ModelTable report={{...report, models: [...report.models, row]}} selected={row.key} onSelect={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Extra Trees' })).toBeVisible();
+    const {tp, tn, fp, fn} = row.metrics;
+    expect(value(row, 'balanced_accuracy')).toBeCloseTo((tp/(tp+fn)+tn/(tn+fp))/2);
+    expect(value(row, 'fpr')).toBeCloseTo(fp/(fp+tn));
+    expect(value(row, 'inference_ms_per_1000')).toBeNull();
+    expect(value({...row, inference_ms_per_1000: 12.5}, 'inference_ms_per_1000')).toBe(12.5);
   });
 
   it('экспорт не меняет точность значений, экранирует имена и сохраняет пустые ячейки', () => {

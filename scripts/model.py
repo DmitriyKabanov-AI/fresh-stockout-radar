@@ -986,17 +986,26 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "categories": sorted(map(int, cur.first_category_id.unique())),
         "feature_names": FEATURE_NAMES, "stages": [*meta["stages"], *timer.rows],
     }
+    # Time these previously unrecorded stages. Timer owns contiguous durations;
+    # copy its complete journal only after the remaining work has finished.
+    timer.add("Подготовка итогового отчёта", "сериализация модели и метрик",
+              "модель, тестовые прогнозы, профили", "model.json и report",
+              len(table))
     log.info("ML: операционная аналитика, 30 горизонтов и профиль восстановления")
     materialize_analytics(report, encoder=encode, classifier=model, onset=onset, duration=duration)
+    timer.add("Операционная аналитика", "30 горизонтов + профиль восстановления",
+              "месячный прогноз и обученные модели", "analytics_month.parquet; recovery_profile.json",
+              len(s.planned))
     log.info("ML: сохранение полного CSV и публикация метрик")
     write_full_csv(report, folder / "model_metrics_full.csv")
+    timer.add("Экспорт метрик в CSV", "сериализация 39 показателей",
+              "Test, Selection, ресурсы моделей", "model_metrics_full.csv", len(table), kind="storage")
     if publish:
-        started = time.perf_counter()
         count = publish_model_metrics(report)
-        report["stages"].append({"stage": "Запись метрик в ClickHouse", "kind": "storage",
-                                 "expression": "INSERT INTO ml_model_metrics",
-                                 "inputs": "Test, Selection, ресурсы моделей", "output": f"{cfg.DATABASE}.ml_model_metrics",
-                                 "rows": count, "seconds": round(time.perf_counter() - started, 3)})
+        timer.add("Запись метрик в ClickHouse", "INSERT INTO ml_model_metrics",
+                  "Test, Selection, ресурсы моделей", f"{cfg.DATABASE}.ml_model_metrics",
+                  count, kind="storage")
+    report["stages"] = [*meta["stages"], *timer.rows]
     atomic_json(cfg.ART / "report.json", report)
     return report
 
