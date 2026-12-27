@@ -8,8 +8,7 @@ from pathlib import Path
 
 from scripts import storage as cfg
 from scripts.storage import atomic_json, read_json
-from scripts.ml_metrics import TEST_COLUMNS, full_split
-from .session import build_session, describe, spark_progress
+from scripts.metrics import TEST_COLUMNS, full_split
 
 log = logging.getLogger("radar.spark")
 CHECKED = list(TEST_COLUMNS)
@@ -64,6 +63,8 @@ def compare_rows(rows, report):
 
 
 def run() -> dict:
+    from .pipeline import build_session, describe, spark_progress
+
     report = read_json(cfg.ART / "report.json")
     query, rendered = render_sql(report)
     started = time.perf_counter()

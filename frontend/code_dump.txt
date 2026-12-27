@@ -512,7 +512,7 @@ export const useScenario = (runId: string, q: ScenarioQuery) =>
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\api\types.ts
-### SIZE: 11301 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 11409 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 export interface ModelMetrics {
@@ -682,6 +682,9 @@ export interface Eda {
     run_id?: string;
     rows: ({ model: string } & Record<string, number | null | string>)[];
     max_difference: number; tolerance: number; sql: string; seconds: number;
+    relative_tolerance?: number;
+    checked_metrics?: string[];
+    unavailable_report_metrics?: string[];
   } | null;
 }
 
@@ -3607,7 +3610,7 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\modelMetrics.ts
-### SIZE: 10112 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 11309 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import type { ModelMetrics, ModelRow } from '../../api/types';
@@ -3665,9 +3668,22 @@ export const COLUMNS: Column[] = [
   { key: 'size_bytes', label: 'Размер модели', short: 'Размер\nмодели', hint: 'Файл на диске', better: 'low', priority: 18 },
 ];
 
-const divide = (a: number, b: number) => b > 0 ? a / b : null;
+const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
+const divide = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && b > 0 ? a / b : null;
+export const TEST_COLUMNS = COLUMNS.filter(c => !['validation_cost', 'train_seconds', 'size_bytes', 'inference_ms_per_1000'].includes(c.key));
+
+export function relativeCost(row: ModelRow, models: ModelRow[]): number | null {
+  const base = models.find(m => m.kind === 'baseline' && m.key === 'never');
+  const cost = value(row, 'cost_per_1000');
+  const reference = base && value(base, 'cost_per_1000');
+  return reference != null && reference > 0 && cost !== null ? cost / reference - 1 : null;
+}
 export const value = (m: ModelRow, key: MetricKey): number | null => {
-  // Prefer persisted API measurements; only derive missing fields for earlier reports.
+  // Selection and resource measurements are separate from Test.
+  if (key === 'validation_cost') return finite(m.validation?.cost_per_1000);
+  if (key === 'train_seconds' || key === 'size_bytes' || key === 'inference_ms_per_1000') return finite(m[key]);
+  // Probability-based metrics come from the backend; do not reconstruct from rounded curves.
+  // Persisted test measurements take precedence; derive absent confusion metrics for old reports.
   if (Object.prototype.hasOwnProperty.call(m.metrics, key)) {
     const saved = m.metrics[key as keyof ModelMetrics];
     return typeof saved === 'number' && Number.isFinite(saved) ? saved : null;
@@ -3680,8 +3696,14 @@ export const value = (m: ModelRow, key: MetricKey): number | null => {
   const chance = n ? ((tp + fp) * (tp + fn) + (tn + fn) * (tn + fp)) / n ** 2 : 1;
   let v: number | null | undefined;
   switch (key) {
-    case 'train_seconds': case 'size_bytes': case 'inference_ms_per_1000': v = m[key]; break;
-    case 'validation_cost': v = m.validation?.cost_per_1000; break;
+    case 'n': v = n; break;
+    case 'accuracy': v = divide(tp + tn, n); break;
+    case 'sensitivity': v = tpr; break;
+    case 'specificity': v = tnr; break;
+    case 'precision': v = divide(tp, tp + fp); break;
+    case 'npv': v = divide(tn, tn + fn); break;
+    case 'alert_share': v = divide(tp + fp, n); break;
+    case 'f1': v = f1pos ?? 0; break;
     case 'balanced_accuracy': v = tpr === null || tnr === null ? null : (tpr + tnr) / 2; break;
     case 'fpr': v = divide(fp, fp + tn); break;
     case 'fnr': v = divide(fn, fn + tp); break;
@@ -3724,14 +3746,15 @@ export function visibleColumns(_width: number, _all: boolean, _sort: MetricKey) 
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\ModelPicker.tsx
-### SIZE: 4841 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 4804 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import { Timer } from 'lucide-react';
 import type { ModelRow, Report } from '../../api/types';
 import { duration, number, percent } from '../../lib/format';
-import { distribution, families, familyOf, leaders } from './selection';
+import { distribution, families, familyOf, leaders, minimumCostModel } from './selection';
 import { SplitStrip } from './SplitStrip';
+import { value } from './modelMetrics';
 
 function Star() {
   return (
@@ -3772,9 +3795,7 @@ export function ModelPicker({
             {families.map((f) => {
               const rows = report.models.filter((m) => familyOf(m) === f);
               if (!rows.length && f === 'Другие') return null;
-              const first = [...rows].sort(
-                (a, b) => (a.metrics.cost_per_1000 ?? Infinity) - (b.metrics.cost_per_1000 ?? Infinity),
-              )[0];
+              const first = minimumCostModel(rows) ?? rows[0];
               return (
                 <button
                   type="button"
@@ -3782,7 +3803,7 @@ export function ModelPicker({
                   aria-pressed={family === f}
                   disabled={!first}
                   title={first ? f : 'В этом расчёте нет моделей семейства «' + f + '»'}
-                  onClick={() => family !== f && onSelect(first.key)}
+                  onClick={() => first && family !== f && onSelect(first.key)}
                 >
                   {f}
                   {rows.some((m) => best.has(m.key)) && <Star />}
@@ -3829,7 +3850,7 @@ export function ModelPicker({
           }
         >
           <b>{active.name}</b>
-          <span className="pill">Cost / 1000 · {number(active.metrics.cost_per_1000, 2)}</span>
+          <span className="pill">Cost / 1000 · {number(value(active, 'cost_per_1000'), 2)}</span>
           {counts ? (
             <>
               <span
@@ -3866,7 +3887,7 @@ export function ModelPicker({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\ModelTable.tsx
-### SIZE: 10349 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 10425 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useState } from 'react';
@@ -3876,7 +3897,7 @@ import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
 import { CsvButton, PanelIcon } from './ReportTools';
-import { COLUMNS, show, sortModels, value, type MetricKey } from './modelMetrics';
+import { COLUMNS, show, sortModels, value, relativeCost, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
 
@@ -3888,9 +3909,9 @@ const shortNames: Record<string, string> = {
   history: 'Дефицит за 28 дней',
 };
 
-function delta(row: ModelRow) {
+function delta(row: ModelRow, models: ModelRow[]) {
   if (row.key === 'never') return 'база';
-  const d = row.cost_delta;
+  const d = relativeCost(row, models);
   if (d == null) return '—';
   return (d > 0 ? '+' : '') + percent(d, 1);
 }
@@ -3994,7 +4015,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
       m.name,
       m.kind,
       m.champion ? 'Да' : 'Нет',
-      m.cost_delta == null ? null : m.cost_delta * 100,
+      relativeCost(m, models) == null ? null : relativeCost(m, models)! * 100,
       ...COLUMNS.map((c) => value(m, c.key)),
     ]),
   ];
@@ -4119,7 +4140,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
                         }
                       >
                         <span className="mc-value">{show(c.key, v)}</span>
-                        {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m)}</small>}
+                        {c.key === 'cost_per_1000' && <small className="mc-delta">{delta(m, models)}</small>}
                       </td>
                     );
                   })}
@@ -4337,10 +4358,11 @@ export function PanelIcon({ spark = false }: { spark?: boolean }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\selection.ts
-### SIZE: 2296 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 3228 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import type { ModelMetrics, ModelRow, Report } from '../../api/types';
+import { value } from './modelMetrics';
 
 export const families = ['Baseline', 'Линейные', 'Деревья', 'Бустинг', 'Другие'] as const;
 export type Family = (typeof families)[number];
@@ -4370,10 +4392,37 @@ export function familyOf(row: ModelRow): Family {
 
 // В таблице и на кнопках сравниваются точные тестовые метрики.
 // Рабочая модель выбирается сервером на валидации независимо от этого списка.
+// A single source for family buttons, learner buttons and comparison stars.
+export function minimumCostModel(rows: ModelRow[]): ModelRow | undefined {
+  let best: ModelRow | undefined;
+  let min = Infinity;
+  for (const row of rows) {
+    const cost = value(row, 'cost_per_1000');
+    if (cost !== null && cost < min) {
+      best = row;
+      min = cost;
+    }
+  }
+  return best;
+}
+
 export function leaders(rows: ModelRow[]) {
-  const valid = rows.filter((m) => m.kind === 'model' && Number.isFinite(m.metrics.cost_per_1000));
-  const min = Math.min(...valid.map((m) => m.metrics.cost_per_1000));
-  return new Set(valid.filter((m) => m.metrics.cost_per_1000 === min).map((m) => m.key));
+  const valid = rows.filter(m => m.kind === 'model');
+  const first = minimumCostModel(valid);
+  if (!first) return new Set<string>();
+  const min = value(first, 'cost_per_1000');
+  return new Set(valid.filter(m => value(m, 'cost_per_1000') === min).map(m => m.key));
+}
+
+export type ModelChoice = { runId: string; key: string };
+
+export function activeModel(report: Report, choice?: ModelChoice) {
+  // A manual selection is respected within this run, not carried over to a new run.
+  const selected = choice?.runId === report.run_id ? report.models.find(m => m.key === choice.key) : undefined;
+  return selected
+    ?? minimumCostModel(report.models.filter(m => m.kind === 'model'))
+    ?? report.models.find(m => m.key === report.champion)
+    ?? report.models[0];
 }
 
 export function distribution({ tp, fp, tn, fn }: ModelMetrics) {
@@ -4404,7 +4453,7 @@ export function splitParts(splits: Report['splits']) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SparkPanel.tsx
-### SIZE: 9248 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 12346 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useState } from 'react';
@@ -4413,6 +4462,7 @@ import type { Eda, Report, Stage } from '../../api/types';
 import { Disclosure, Segmented } from '../../components/ui';
 import { compact, duration, number, percent, plural } from '../../lib/format';
 import { CsvButton, PanelIcon } from './ReportTools';
+import { TEST_COLUMNS, show, value } from './modelMetrics';
 
 const KIND = { spark: 'Spark', ml: 'ML', storage: 'Хранилище' };
 
@@ -4471,11 +4521,13 @@ function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runI
   </div>;
 }
 
-const checkedColumns = [
-  ['cost_per_1000', 'Цена / 1 000', 2], ['sensitivity', 'Sensitivity', 4], ['precision', 'Precision', 4],
-  ['specificity', 'Specificity', 4], ['f1', 'F1', 4], ['brier_score', 'Brier', 4],
-  ['roc_auc', 'ROC-AUC', 4], ['average_precision', 'AP', 4],
-] as const;
+// The previous verifier checked eight metrics. Current runs explicitly publish
+// checked_metrics (35 Test metrics); Validation and resource costs are not SQL checks.
+const legacyChecked = [
+  'cost_per_1000', 'sensitivity', 'precision', 'specificity', 'f1', 'brier_score',
+  'roc_auc', 'average_precision',
+];
+const counts = new Set(['n', 'tp', 'tn', 'fp', 'fn']);
 
 function Check({ check, report }: { check: Eda['check']; report: Report }) {
   if (!check || (check.run_id && check.run_id !== report.run_id)) {
@@ -4485,24 +4537,64 @@ function Check({ check, report }: { check: Eda['check']; report: Report }) {
       <code className="text-xs">python -m scripts.engine verify</code>
     </details>;
   }
-  const names = new Map(report.models.map(m => [m.key, m.name]));
+  const models = new Map(report.models.map(m => [m.key, m]));
   const keys = new Set(check.rows.map(row => row.model));
-  const complete = names.size === keys.size && keys.size === check.rows.length && [...names.keys()].every(k => keys.has(k));
-  const matches = complete && Number.isFinite(check.max_difference) && check.max_difference <= check.tolerance;
+  const complete = models.size === keys.size && keys.size === check.rows.length && [...models.keys()].every(k => keys.has(k));
+  const checked = new Set(check.checked_metrics ?? legacyChecked);
+  const unavailable = new Set(check.unavailable_report_metrics ?? []);
+  const columns = TEST_COLUMNS.filter(c => checked.has(c.key) || unavailable.has(c.key));
+  const verified = columns.filter(c => checked.has(c.key) && !unavailable.has(c.key));
+  const absolute = check.tolerance;
+  const relative = check.relative_tolerance ?? 0;
+  let largestValue = 0;
+  const cellsMatch = verified.length > 0 && check.rows.every(row => {
+    const model = models.get(row.model);
+    if (!model) return false;
+    return verified.every(c => {
+      if (!Object.prototype.hasOwnProperty.call(row, c.key)) return false;
+      const actual = row[c.key];
+      const expected = value(model, c.key);
+      if (actual === null || expected === null) return actual === expected;
+      if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
+      const scale = Math.max(Math.abs(actual), Math.abs(expected));
+      largestValue = Math.max(largestValue, scale);
+      return counts.has(c.key)
+        ? actual === expected
+        : Math.abs(actual - expected) <= Math.max(absolute, relative * scale);
+    });
+  });
+  const toleranceValid = Number.isFinite(absolute) && absolute >= 0 && Number.isFinite(relative) && relative >= 0;
+  const matches = complete && cellsMatch && toleranceValid && Number.isFinite(check.max_difference)
+    && check.max_difference >= 0 && check.max_difference <= Math.max(absolute, relative * largestValue);
   const difference = Number.isFinite(check.max_difference) ? check.max_difference.toExponential(1).replace('.', ',') : '—';
+  const display = check.rows.slice().sort((a,b) => {
+    const x = typeof a.cost_per_1000 === 'number' ? a.cost_per_1000 : Infinity;
+    const y = typeof b.cost_per_1000 === 'number' ? b.cost_per_1000 : Infinity;
+    return x === y ? 0 : x - y;
+  });
   return <details className="spark-check">
     <summary>Сверка Spark SQL
       <span className={matches ? 'text-leaf' : 'text-beet'}>
-        {!complete ? 'Разный набор моделей' : matches ? 'Метрики совпадают' : 'Есть расхождения'}
+        {!complete ? 'Разный набор моделей' : !matches ? 'Есть расхождения' : unavailable.size ? 'Частичная сверка' : 'Метрики совпадают'}
       </span>
       <span className="spark-diff">Макс. Δ {difference}</span>
     </summary>
-    <div className="spark-verify-info">Допуск {check.tolerance.toExponential(0)} · Время сверки {clock(check.seconds)}</div>
-    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]">
-      <thead><tr><th scope="col">Модель</th>{checkedColumns.map(([k, label]) => <th scope="col" key={k}>{label}</th>)}</tr></thead>
-      <tbody>{check.rows.map(r => <tr key={r.model}>
-        <th scope="row">{names.get(r.model) ?? r.model}</th>
-        {checkedColumns.map(([k, , digits]) => <td key={k}>{number(r[k] as number | null, digits)}</td>)}
+    <div className="spark-verify-info">
+      Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
+      {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
+      {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
+    </div>
+    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
+      style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>
+      <thead><tr><th scope="col">Модель</th>{columns.map(c =>
+        <th scope="col" key={c.key} className="whitespace-nowrap" title={c.hint + (unavailable.has(c.key) ? ' · эталон отсутствует' : '')}>{c.label}</th>)}</tr></thead>
+      <tbody>{display.map(r => <tr key={r.model}>
+        <th scope="row">{models.get(r.model)?.name ?? r.model}</th>
+        {columns.map(c => {
+          const raw = r[c.key];
+          const v = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+          return <td key={c.key} title={v === null ? '—' : String(v)}>{show(c.key, v)}</td>;
+        })}
       </tr>)}</tbody>
     </table></div>
     <div className="mt-2"><Disclosure label="Показать SQL">
@@ -4520,6 +4612,11 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
   const stages = report.stages ?? [];
   const total = stages.reduce((a, s) => a + (timed(s.seconds) ? s.seconds : 0), 0);
   const nModels = report.models.filter(m => m.kind === 'model').length;
+  const analyticsTimed = stages.some(s => s.stage === 'Операционная аналитика' && timed(s.seconds));
+  const legacyPartial = !!report.holdout && !analyticsTimed;
+  const timingHint = legacyPartial
+    ? 'Только записанные этапы: в этом отчёте время операционной аналитики не зафиксировано. Не полное время запуска.'
+    : 'Сумма зафиксированных этапов, включая операционную аналитику; без скачивания, ожидания между стадиями и сверки SQL';
   const stats = [
     ['Строк Parquet', compact(q.rows_raw), number(q.rows_raw)],
     ['После проверки', compact(q.rows_valid), number(q.rows_valid)],
@@ -4528,7 +4625,7 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
     ['Parallelism', number(c.parallelism)],
     ['Shuffle partitions', number(c.shuffle_partitions)],
     ['Доля валидных строк', q.rows_raw > 0 ? percent(q.rows_valid / q.rows_raw, 2) : '—'],
-    ['Сумма этапов', stages.some(s => timed(s.seconds)) ? clock(total) : '—', 'По журналу этапов, без загрузки датасета и сверки SQL'],
+    [legacyPartial ? 'Учтено этапами' : 'Сумма этапов', stages.some(s => timed(s.seconds)) ? clock(total) : '—', timingHint],
   ];
   const services = ([['Spark Master', links?.spark], ['Airflow', links?.airflow], ['JupyterLab', links?.jupyter],
     ['ClickHouse', links?.clickhouse], ['Документация API', links?.api]] as const).filter(([, url]) => url);
@@ -6737,14 +6834,14 @@ export default function Forecast() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Models.tsx
-### SIZE: 8885 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 8835 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import Data from './Data';
 import { HoldoutPanel } from '../features/monitoring/HoldoutPanel';
 import { useState } from 'react';
 import { useEda } from '../api/client';
-import { leaders } from '../features/monitoring/selection';
+import { activeModel, type ModelChoice } from '../features/monitoring/selection';
 import { ModelPicker } from '../features/monitoring/ModelPicker';
 import { useReportData } from '../app/ReportContext';
 import { Facts, PageTitle, Panel } from '../components/ui';
@@ -6763,11 +6860,10 @@ import { formatFull, number, percent } from '../lib/format';
 export default function Models() {
   const report = useReportData();
   const { data: eda } = useEda(report.run_id);
-  const [choice, setChoice] = useState<string>();
+  const [choice, setChoice] = useState<ModelChoice>();
   const champion = report.models.find((m) => m.key === report.champion) ?? report.models[0];
-  const best = leaders(report.models);
-  const active =
-    report.models.find((m) => m.key === choice) ?? (report.holdout ? champion : report.models.find((m) => best.has(m.key)) ?? champion);
+  const active = activeModel(report, choice);
+  const select = (key: string) => setChoice({ runId: report.run_id, key });
   const selected = active.key;
   const { test } = report.splits;
   const { onset, duration, demand } = report;
@@ -6788,10 +6884,10 @@ export default function Models() {
         <ModelPicker
           report={report}
           active={active}
-          onSelect={setChoice}
+          onSelect={select}
           validRows={eda?.spark.quality.rows_valid}
         />
-        <ModelTable report={report} selected={selected} onSelect={setChoice} />
+        <ModelTable report={report} selected={selected} onSelect={select} />
         {report.holdout && <HoldoutPanel holdout={report.holdout} active={active}/>}
         <div className="grid gap-6 xl:grid-cols-2">
           <Panel
@@ -10933,7 +11029,7 @@ it('для полного периода 05.06.2023–20.07.2025 отсечен�
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\monitoring.test.tsx
-### SIZE: 6041 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 8989 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -10941,7 +11037,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Eda, Report } from '../src/api/types';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { COLUMNS, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
+import { COLUMNS, TEST_COLUMNS, relativeCost, sortModels, visibleColumns, value } from '../src/features/monitoring/modelMetrics';
 import { makeCsv } from '../src/features/monitoring/ReportTools';
 import { SparkPanel } from '../src/features/monitoring/SparkPanel';
 import raw from '../src/mocks/fixtures/report.json';
@@ -11035,6 +11131,44 @@ describe('Spark', () => {
   it('отмечает ошибку, если допуск превышен', () => {
     render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
     expect(screen.getByText('Есть расхождения')).toBeVisible();
+  });
+});
+
+describe('расширенная сверка и согласованность таблиц', () => {
+  const check = { ...eda.check!, checked_metrics: TEST_COLUMNS.map(c => c.key),
+    relative_tolerance: 1e-10,
+    rows: report.models.map(m => ({ model: m.key, ...Object.fromEntries(TEST_COLUMNS.map(c => [c.key, value(m, c.key)])) })),
+    max_difference: 0 };
+  it('показывает все 35 проверенных Test-метрик, без Validation и ресурсов', async () => {
+    const {container} = render(<SparkPanel eda={{ ...eda, check }} report={report} />);
+    expect(screen.getByText('Метрики совпадают')).toBeVisible();
+    await userEvent.setup().click(container.querySelector('.spark-check > summary')!);
+    expect(screen.getByText(/Проверено 35 из 35/)).toBeVisible();
+    expect(container.querySelectorAll('.spark-sql thead th')).toHaveLength(36);
+    expect(container.querySelectorAll('.spark-sql tbody tr:first-child td')).toHaveLength(35);
+    expect(container.querySelector('.spark-sql')).toHaveTextContent('Balanced Accuracy');
+    expect(container.querySelector('.spark-sql')).not.toHaveTextContent('Время обучения');
+  });
+  it('не подтверждает совпадение, если значение отсутствует или изменено', () => {
+    const rows = check.rows.map((r, i) => i === 0 ? { ...r, fp: 123456 } : r);
+    render(<SparkPanel eda={{ ...eda, check: { ...check, rows } }} report={report}/>);
+    expect(screen.getByText('Есть расхождения')).toBeVisible();
+  });
+  it('пересчитывает дельту по фактической цене baseline, не по устаревшему cost_delta', () => {
+    const row = {...report.models[0], cost_delta: 0.99};
+    const base = report.models.find(m => m.key === 'never')!;
+    expect(relativeCost(row, report.models)).toBeCloseTo(row.metrics.cost_per_1000 / base.metrics.cost_per_1000 - 1);
+    expect(relativeCost(row, [row])).toBeNull();
+    expect(relativeCost(base, report.models)).toBe(0);
+  });
+  it('показывает действительное время аналитики в журнале, старый отчёт отмечает как неполный', () => {
+    const { rerender } = render(<SparkPanel eda={eda} report={report}/>);
+    expect(screen.getByText('Учтено этапами')).toBeVisible();
+    const stage = {stage: 'Операционная аналитика', kind: 'ml' as const, expression: '30 горизонтов',
+      inputs: 'прогноз', output: 'аналитика', rows: 14400, seconds: 1055};
+    rerender(<SparkPanel eda={eda} report={{...report, stages: [...report.stages, stage]}} />);
+    expect(screen.getByText('Сумма этапов')).toBeVisible();
+    expect(screen.getAllByText('Операционная аналитика')[0]).toBeVisible();
   });
 });
 
@@ -11230,7 +11364,7 @@ it('пустая выгрузка сохраняет таблицу с заго�
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\selection.test.tsx
-### SIZE: 3535 B   MODIFIED: 2026-12-21 01:41:01
+### SIZE: 4892 B   MODIFIED: 2026-12-27 16:35:49
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -11238,7 +11372,7 @@ import { expect, it, vi } from 'vitest';
 import type { Report } from '../src/api/types';
 import { ModelPicker } from '../src/features/monitoring/ModelPicker';
 import { ModelTable } from '../src/features/monitoring/ModelTable';
-import { distribution, familyOf, leaders, splitParts } from '../src/features/monitoring/selection';
+import { activeModel, distribution, familyOf, leaders, splitParts } from '../src/features/monitoring/selection';
 import raw from '../src/mocks/fixtures/report.json';
 
 const report = raw as unknown as Report;
@@ -11292,6 +11426,25 @@ it('сохраняет четыре семейства для старого р�
   expect(group.getAllByRole('button')).toHaveLength(4);
   expect(group.getByRole('button', { name: 'Деревья' })).toBeDisabled();
   expect(familyOf({ ...cat, key: 'other_model' })).toBe('Другие');
+});
+
+it('по умолчанию открывает Test-лидера в holdout, сохраняет выбор в одном run и сбрасывает его в новом', () => {
+  const best = { ...report.models.find(m => m.key === 'random_forest')!,
+    metrics: { ...cat.metrics, cost_per_1000: 260.88 } };
+  const working = { ...cat, metrics: { ...cat.metrics, cost_per_1000: 261.29 } };
+  const run = { ...report, champion: working.key, models: [working, best] };
+  expect(run.holdout).toBeDefined();
+  expect(activeModel(run).key).toBe(best.key);
+  const {container} = render(<>
+    <ModelPicker report={run} active={activeModel(run)} onSelect={vi.fn()} />
+    <ModelTable report={run} selected={activeModel(run).key} onSelect={vi.fn()} />
+  </>);
+  expect(container.querySelector('.family button[aria-pressed=true]')).toHaveTextContent('Деревья');
+  expect(container.querySelector('.family button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelector('.mc-btn[aria-pressed=true] .mc-star')).not.toBeNull();
+  expect(activeModel(run, {runId: run.run_id, key: working.key}).key).toBe(working.key);
+  expect(activeModel({...run, run_id: 'next'}, {runId: run.run_id, key: working.key}).key).toBe(best.key);
 });
 
 

@@ -12,9 +12,9 @@ import numpy as np
 import pandas as pd
 from sklearn import metrics as sk
 
-from scripts.ml_metrics import (TABLE_COLUMNS, TEST_COLUMNS, comparison_row, confusion_extras,
+from scripts.metrics import (TABLE_COLUMNS, TEST_COLUMNS, comparison_row, confusion_extras,
                                 clickhouse_rows, write_full_csv)
-from scripts.ml_artifacts import write_parquet_tables
+from scripts.storage import write_parquet_tables
 
 
 def report_fixture():

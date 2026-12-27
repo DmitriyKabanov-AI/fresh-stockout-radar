@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.repair_model_timing import analytics_seconds, repair
+from scripts.engine import analytics_seconds, repair
 
 RUN = "ca259e1e" + "0" * 24
 LOG = """12:27:03 ML: операционная аналитика, 30 горизонтов и профиль восстановления

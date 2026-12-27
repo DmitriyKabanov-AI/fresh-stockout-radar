@@ -12,7 +12,6 @@ import time
 from contextlib import contextmanager
 import sys
 from datetime import date, timedelta
-import shutil
 
 
 # ── Пути ────────────────────────────────────────────────────────────────────
@@ -166,6 +165,32 @@ def atomic_json(path: Path, obj: object) -> None:
     finally:
         if os.path.exists(name):
             os.unlink(name)
+
+
+def write_parquet_tables(path: Path, tables, compression="zstd") -> None:
+    import pyarrow.parquet as pq
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".parquet.tmp")
+    os.close(fd)
+    writer = None
+    try:
+        for table in tables:
+            if writer is None:
+                writer = pq.ParquetWriter(temp, table.schema, compression=compression)
+            writer.write_table(table, row_group_size=262144)
+        if writer is None:
+            raise ValueError("No tables to write")
+        writer.close()
+        writer = None
+        os.chmod(temp, 0o644)
+        os.replace(temp, path)
+    finally:
+        if writer is not None:
+            writer.close()
+        if os.path.exists(temp):
+            os.unlink(temp)
 
 
 def read_json(path: Path) -> dict:
@@ -397,7 +422,7 @@ def publish_predictions(run_id: str, rows: list[dict]) -> None:
 
 def publish_model_metrics(report: dict) -> int:
     """Publish the complete model comparison without modifying operational tables."""
-    from .ml_metrics import clickhouse_rows
+    from .metrics import clickhouse_rows
 
     columns = [
         "run_id", "dataset", "revision", "source", "origin", "test_end", "target_window",
@@ -511,132 +536,17 @@ def migrate_run(root: Path) -> Path | None:
     return target
 
 
-def archive_old_code(root: Path) -> Path | None:
-    """Сохранить старые исходники за пределами проекта. Локальные данные остаются на месте."""
-    candidates = [root / "utils"]
-    candidates.extend(root / name for name in (
-        "scripts/cli.py", "scripts/config.py", "scripts/metrics.py", "scripts/scenario.py",
-        "scripts/synthetic.py", "scripts/upgrade.py", "scripts/worker.py",
-        "scripts/spark_job_client.py", "scripts/spark_job_runner.py", "scripts/spark_job_service.py",
-        "spark/prepare.py", "spark/metrics.py", "spark/session.py"))
-    for folder in (root, root / "scripts", root / "frontend"):
-        if folder.is_dir() and not folder.is_symlink():
-            candidates.extend(p for p in folder.iterdir()
-                              if p.suffix.lower() in {".ps1", ".psm1", ".psd1"})
-    candidates.extend(root / "frontend" / name for name in OLD_FRONTEND)
-    candidates.extend(root / name for name in ("repair_frontend_legacy.py", "scripts/repair_frontend_legacy.py"))
-    paths = [p for p in candidates if p.exists() or p.is_symlink()]
-    if not paths:
-        return None
-    if any(p.parent.resolve() != p.parent for p in paths):
-        raise ValueError("В старых каталогах обнаружены ссылки. Перенос кода отменён.")
-    backup = Path(tempfile.mkdtemp(prefix=root.name + "-previous-", dir=root.parent))
-    print("Копия старого кода:", backup)
-    for path in paths:
-        target = backup / path.relative_to(root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), str(target))
-    return backup
-
-
 def migrate_project():
+    """Only migrate the explicitly known legacy run. Source cleanup is handled by PowerShell."""
     root = Path(__file__).resolve().parents[1]
-    if not all((root / p).is_file() for p in ("compose.yaml", "frontend/src/app/main.tsx",
-                                               "frontend/src/components/ui.tsx", "tests/test_pipeline.py")):
-        raise SystemExit("Сначала распакуйте обновление целиком в корень проекта.")
+    if not (root / "compose.yaml").is_file():
+        raise SystemExit("Запустите из корня проекта.")
     moved = migrate_run(root)
     if moved:
         print("Перенесено:", moved)
-    elif (root / "models" / "artifacts" / LEGACY_RUN).is_dir():
-        print("Каталог расчёта уже на месте.")
     else:
-        print("Старого каталога расчёта здесь нет. Веса не переносились.")
-    if archive_old_code(root) is None:
-        print("Устаревших файлов не найдено.")
+        print("Старого каталога расчёта нет или он уже перенесён. Код не изменён.")
 
-
-# Только файлы прежнего фронтенда из списка исключений версии 2.0.
-OLD_FRONTEND = (
-    ".env.example",
-    "App.jsx.diff",
-    "MIDDLE_DASHBOARD.md",
-    "docker-compose.snippet.yml",
-    "docker-compose.yml",
-    "docs/README.md",
-    "eslint.config.js",
-    "nginx.conf",
-    "postcss.config.js",
-    "src/App.jsx",
-    "src/api/adapters.ts",
-    "src/api/queries.ts",
-    "src/api/schemas.ts",
-    "src/app/providers.tsx",
-    "src/app/router.tsx",
-    "src/app/theme.tsx",
-    "src/components/AnimatedNumber.tsx",
-    "src/components/Banners.tsx",
-    "src/components/ChartCard.tsx",
-    "src/components/DataTable.tsx",
-    "src/components/EChart.tsx",
-    "src/components/FilterBar.tsx",
-    "src/components/KpiCard.tsx",
-    "src/components/Monitoring.jsx",
-    "src/components/PageHeader.tsx",
-    "src/components/Pagination.tsx",
-    "src/components/ProbabilityBar.tsx",
-    "src/components/RiskBadge.tsx",
-    "src/components/Segmented.tsx",
-    "src/components/Skeleton.tsx",
-    "src/components/States.tsx",
-    "src/components/icons.jsx",
-    "src/components/labels.js",
-    "src/components/middle/ActionTable.jsx",
-    "src/components/middle/AnalystPanel.jsx",
-    "src/components/middle/CostPanel.jsx",
-    "src/components/middle/MiddleDashboard.jsx",
-    "src/components/middle/OverviewKpis.jsx",
-    "src/components/middle/TrendCharts.jsx",
-    "src/components/middle/shared.jsx",
-    "src/components/ui.jsx",
-    "src/features/monitoring/RunStatusCard.tsx",
-    "src/features/monitoring/charts.tsx",
-    "src/features/products/HistoryChart.tsx",
-    "src/features/products/ProfileChart.tsx",
-    "src/features/products/ShapBars.tsx",
-    "src/features/risks/CityRiskList.tsx",
-    "src/features/risks/riskColumns.tsx",
-    "src/features/risks/useRiskFilters.ts",
-    "src/features/stores/StoreDemandHeatmap.tsx",
-    "src/lib/cn.ts",
-    "src/lib/echartsTheme.ts",
-    "src/lib/env.ts",
-    "src/lib/motion.ts",
-    "src/lib/risk.ts",
-    "src/lib/useDebounced.ts",
-    "src/main.jsx",
-    "src/main.tsx",
-    "src/mocks/browser.ts",
-    "src/mocks/fixtures/data.ts",
-    "src/mocks/fixtures/random.ts",
-    "src/mocks/server.ts",
-    "src/pages/AboutPage.tsx",
-    "src/pages/MonitoringPage.tsx",
-    "src/pages/NotFoundPage.tsx",
-    "src/pages/OverviewPage.tsx",
-    "src/pages/ProductDetailPage.tsx",
-    "src/pages/RiskListPage.tsx",
-    "src/pages/StoreDetailPage.tsx",
-    "src/pages/StoresPage.tsx",
-    "src/style.css",
-    "src/styles/tokens.css",
-    "tailwind.config.js",
-    "tests/errors.test.tsx",
-    "tests/filters.test.tsx",
-    "tests/motion.test.tsx",
-    "tests/pages.test.tsx",
-    "tests/utils.tsx",
-    "vite.config.js",
-)
 
 if __name__ == "__main__":
     migrate_project()
