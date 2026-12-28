@@ -16,6 +16,7 @@ import polars as pl
 from . import storage as cfg
 from .storage import atomic_json, publish_predictions, publish_model_metrics, write_parquet_tables
 from . import metrics as mt
+from . import low_memory as lm
 # Public aliases preserve callers and tests of the previous model API.
 from .metrics import (confusion_extras, write_full_csv, ratio, cost_threshold, confusion,
                       reliability, classification, curves, regression, sweep, psi)
@@ -141,7 +142,44 @@ def labels(data: pl.LazyFrame, end: date, start: date | None = None) -> pl.LazyF
 
 
 
+def _compact(frame):
+    # Numeric matrices are ~4 bytes/cell; dates/nullable onset remain separate.
+    return frame.with_columns(
+        pl.col(c).cast(pl.Int32) for c in cfg.IDS + ["horizon"]
+    ).with_columns(
+        pl.col(c).cast(pl.Float32) for c in NUMERIC if c != "horizon"
+    )
+
+
+def full_training_block(data, start, end, *, hourly=False):
+    parts, total = [], 0
+    targets = LABELS if hourly else LABELS[:3]
+    columns = [*BASE_COLUMNS, "label_end", *targets] + (["profile"] if hourly else [])
+    for grid, observed in lm.target_chunks(data, start, end, profile=hourly, seed=cfg.SEED,
+                                           max_horizon=MONTH_DAYS, chunk_days=cfg.FULL_CHUNK_DAYS):
+        total += observed
+        if not grid.height:
+            continue
+        lo, hi = grid["target_date"].min(), grid["target_date"].max()
+        part = grid.lazy().join(labels(data, hi, lo).select("store_id", "product_id",
+                                  "target_date", "label_end", *targets),
+                                 on=["store_id", "product_id", "target_date"], how="inner").select(columns).collect()
+        if part.height != grid.height:
+            raise RuntimeError("Нарушена полнота присоединения меток")
+        if hourly:
+            part = part.with_columns(pl.col("profile", "target_hour_sales").cast(pl.List(pl.Float32)),
+                                     pl.col("target_status").cast(pl.List(pl.Int8)))
+        parts.append(_compact(part).to_pandas())
+    if not parts:
+        raise ValueError(f"Нет прогнозируемых целей {start}—{end}")
+    result = pd.concat(parts, ignore_index=True, copy=False)
+    return result, total
+
+
 def training_block(data: pl.LazyFrame, start: date, end: date, cap: int, *, hourly=False):
+    if cfg.FULL_DATASET:
+        return full_training_block(data, start, end, hourly=hourly)
+
     # Один детерминированный горизонт на исторический ключ (25% H=1,
     # остальные H=1…30). Не раздуваем 7,9 млн строк в 238 млн.
     lag = complete_lag()
@@ -179,6 +217,20 @@ def forecast_grid(data: pl.LazyFrame, origin: date, days: int = MONTH_DAYS) -> p
 
 def matched_labels(data: pl.LazyFrame, grid: pl.DataFrame, end: date) -> pd.DataFrame:
     # Факт присоединяется по точному ID и дате. Неизвестный факт — не нулевой.
+    if cfg.FULL_DATASET:
+        parts = []
+        for lo, hi in lm.intervals(grid["target_date"].min(), grid["target_date"].max(), cfg.FULL_CHUNK_DAYS):
+            subset = grid.filter(pl.col("target_date").is_between(lo, hi))
+            if subset.is_empty():
+                continue
+            part = subset.lazy().join(labels(data, min(end, hi), lo),
+                        on=["store_id", "product_id", "target_date"], how="inner").collect()
+            part = part.with_columns(pl.col("target_hour_sales").cast(pl.List(pl.Float32)),
+                                     pl.col("target_status").cast(pl.List(pl.Int8)))
+            parts.append(part.to_pandas())
+        if not parts:
+            return pd.DataFrame()
+        return pd.concat(parts, ignore_index=True, copy=False).sort_values("plan_index").reset_index(drop=True)
     return grid.lazy().join(
         labels(data, end, grid["target_date"].min()), on=["store_id", "product_id", "target_date"], how="inner"
     ).sort("plan_index").collect().to_pandas()
@@ -218,6 +270,9 @@ def _test_grid(data: pl.LazyFrame, start: date, end: date, cap: int) -> tuple[pl
     total = available.select(pl.len()).collect().item()
     if not total:
         raise ValueError("В ML Test нет прогнозов с наблюдаемым фактом")
+    if cfg.FULL_DATASET:
+        # Legacy fixed-origin test is only used in sampled mode.
+        return available.collect(), total
     # Hash only IDs and dates. Never sample by target or by the model's output.
     key = pl.struct("store_id", "product_id", "target_date").hash(cfg.SEED)
     sample = (available.with_columns(key.alias("_order"))
@@ -235,7 +290,49 @@ def _balanced_unit(train_rows: int, calibration_rows: int, selection_rows: int, 
     return unit
 
 
+def load_full_splits(meta, asof=None):
+    latest = evaluation_date(meta, asof)
+    data = _scan()
+    first = date.fromisoformat(meta["date_min"])
+    blocks = lm.date_blocks(data, first, latest, MONTH_DAYS)
+    origin = blocks["test"][1]
+    history = data.filter(pl.col("dt") <= origin)
+    out, info = {}, {}
+    for name in ("calibration", "selection", "train"):
+        start, end = blocks[name]
+        out[name], available = full_training_block(history, start, end, hourly=name == "calibration")
+        info[name] = describe_split(out[name], start, end, available)
+        log.info("Full-data %s: %s/%s (без сэмплирования)", name, len(out[name]), available)
+    start, end = blocks["test"]
+    grids, available = [], 0
+    for part, count in lm.target_chunks(history, start, end, profile=True, seed=cfg.SEED,
+                                          max_horizon=MONTH_DAYS, chunk_days=cfg.FULL_CHUNK_DAYS):
+        available += count
+        if part.height:
+            grids.append(_compact(part).with_columns(pl.col("profile").cast(pl.List(pl.Float32))))
+    if not grids:
+        raise ValueError("Нет прогнозируемых целей ML Test")
+    test_grid = pl.concat(grids, rechunk=False).with_row_index("plan_index")
+    info["test"] = {"start": str(start), "end": str(end), "rows": test_grid.height,
+                    "rows_available": available}
+    fit, sel = info["calibration"], info.pop("selection")
+    n = fit["rows"] + sel["rows"]
+    info["calibration"] = {"start": fit["start"], "end": sel["end"], "rows": n,
+        "rows_available": fit["rows_available"] + sel["rows_available"],
+        "prevalence": (fit["prevalence"]*fit["rows"] + sel["prevalence"]*sel["rows"])/n}
+    for key, value in info.items():
+        value["excluded_no_history"] = value["rows_available"]-value["rows"]
+    grid = forecast_grid(history, origin)
+    planned = grid.to_pandas()
+    current = planned[planned.horizon == 1].copy().reset_index(drop=True)
+    return Splits(**out, current=current, planned=planned, grid=grid, test_grid=test_grid,
+                  asof=origin, latest=latest, info=info, calibration_parts={"fit": fit, "selection": sel})
+
+
 def load_splits(meta: dict, asof: str | None = None) -> Splits:
+    if cfg.FULL_DATASET:
+        return load_full_splits(meta, asof)
+
     latest = evaluation_date(meta, asof)
     data = _scan()
     if not {"observed_status", "observed_sales"}.issubset(data.collect_schema().names()):
@@ -309,10 +406,18 @@ class CatBoostModel:
 
     def fit(self, x, y):
         from catboost import CatBoostClassifier
-        self.m = CatBoostClassifier(
+        from catboost import Pool
+        params = dict(
             iterations=cfg.ITERATIONS, depth=7, learning_rate=0.08, random_seed=cfg.SEED,
             thread_count=cfg.THREADS, max_ctr_complexity=1, verbose=False,
-            allow_writing_files=False).fit(x, y, cat_features=cfg.IDS)
+            allow_writing_files=False)
+        self.m = CatBoostClassifier(**params)
+        if cfg.FULL_DATASET:
+            pool = Pool(x, y, cat_features=cfg.IDS)
+            pool.quantize()
+            self.m.fit(pool)
+        else:
+            self.m.fit(x, y, cat_features=cfg.IDS)
         return self
 
     def raw(self, x):
@@ -342,7 +447,7 @@ class LightGBMModel:
         return self
 
     def raw(self, x):
-        return self.m.predict_proba(x)[:, 1]
+        return self.m.predict_proba(x)[:, 1] if hasattr(self.m, "predict_proba") else self.m.booster_.predict(x)
 
     def contributions(self, x):
         return self.m.booster_.predict(x, pred_contrib=True)[:, :-1]
@@ -357,6 +462,10 @@ class XGBoostModel:
     name, family, key = "XGBoost", "gbdt", "xgboost"
 
     def fit(self, x, y):
+        if cfg.FULL_DATASET:
+            from .stream_models import fit_xgboost
+            self.m = fit_xgboost(x, y, forest=False)
+            return self
         from xgboost import XGBClassifier
         self.m = XGBClassifier(
             n_estimators=cfg.ITERATIONS, max_depth=8, learning_rate=0.07, subsample=0.8,
@@ -383,6 +492,10 @@ class RandomForestModel(XGBoostModel):
     name, family, key = "Random Forest", "forest", "random_forest"
 
     def fit(self, x, y):
+        if cfg.FULL_DATASET:
+            from .stream_models import fit_xgboost
+            self.m = fit_xgboost(x, y, forest=True)
+            return self
         from xgboost import XGBRFClassifier
         self.m = XGBRFClassifier(
             n_estimators=min(128, cfg.ITERATIONS), max_depth=9,
@@ -407,13 +520,22 @@ class LogRegModel:
         from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
         self.numeric = [c for c in NUMERIC if c not in self.onehot]
+        if cfg.FULL_DATASET:
+            from scipy.sparse import vstack
+            from .stream_models import BatchPreprocessor
+            self.prep = BatchPreprocessor(self.numeric, self.onehot, cfg.TRAIN_BATCH).fit(x)
+            z = vstack([self.prep.transform(x.iloc[start:start+cfg.TRAIN_BATCH])
+                        for start in range(0, len(x), cfg.TRAIN_BATCH)], format="csr", dtype=np.float32)
+            self.center = np.asarray(z.mean(0)).ravel()
+            self.m = LogisticRegression(max_iter=400, C=0.5, random_state=cfg.SEED).fit(z, y)
+            return self
         self.prep = ColumnTransformer([
             ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()),
              self.numeric),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False,
-                                  dtype=np.float32), self.onehot)])
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=cfg.FULL_DATASET,
+                                  dtype=np.float32), self.onehot)], sparse_threshold=1.0 if cfg.FULL_DATASET else .3)
         z = self.prep.fit_transform(x).astype("float32")
-        self.center = z.mean(0)
+        self.center = np.asarray(z.mean(0)).ravel()
         self.m = LogisticRegression(max_iter=400, C=0.5, random_state=cfg.SEED).fit(z, y)
         return self
 
@@ -421,7 +543,10 @@ class LogRegModel:
         return self.m.predict_proba(self.prep.transform(x).astype("float32"))[:, 1]
 
     def contributions(self, x):
-        z = (self.prep.transform(x) - self.center) * self.m.coef_[0]
+        z = self.prep.transform(x)
+        if hasattr(z, "toarray"):
+            z = z.toarray()
+        z = (z - self.center) * self.m.coef_[0]
         names = self.prep.get_feature_names_out()
         out = np.zeros((len(x), len(FEATURES)))
         for j, name in enumerate(names):
@@ -492,7 +617,9 @@ class OnsetModel:
 
     def distribution(self, x):
         out = np.zeros((len(x), cfg.ONSET_SLOTS))
-        out[:, self.classes] = self.m.predict_proba(x[NUMERIC])
+        for start in range(0, len(x), cfg.PREDICT_BATCH):
+            end = min(start + cfg.PREDICT_BATCH, len(x))
+            out[start:end, self.classes] = self.m.predict_proba(x.iloc[start:end][NUMERIC])
         return out / out.sum(1, keepdims=True)
 
     @staticmethod
@@ -560,7 +687,7 @@ def category_demand_profile(report: dict, history: pl.LazyFrame, cohort: pl.Data
     def fit(data):
         return CatBoostRegressor(iterations=220, depth=6, learning_rate=.08,
             loss_function="RMSE", random_seed=cfg.SEED, thread_count=cfg.THREADS,
-            verbose=False, allow_writing_files=False, allow_const_label=True).fit(
+            verbose=False, allow_writing_files=False, allow_const_label=True, bootstrap_type="No").fit(
                 data[features], data.rate, sample_weight=data.n, cat_features=["category"])
     cutoff = origin - timedelta(days=7)
     train, validation = frame[frame.date <= cutoff], frame[frame.date > cutoff]
@@ -606,10 +733,11 @@ def restore_explainer(folder: Path, key: str):
             return None
         instance.prep, instance.m, instance.center = saved["prep"], saved["model"], saved["center"]
     else:
-        from xgboost import XGBClassifier, XGBRFClassifier
-        klass = XGBRFClassifier if key == "random_forest" else XGBClassifier
-        instance.m = klass(n_jobs=cfg.THREADS)
-        instance.m.load_model(str(folder / FILES[key]))
+        from xgboost import Booster
+        from .stream_models import NativeXGB
+        booster = Booster(params={"nthread": cfg.THREADS})
+        booster.load_model(str(folder / FILES[key]))
+        instance.m = NativeXGB(booster)
     return instance
 
 
@@ -756,7 +884,9 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
             continue
         enc = Encoder(tr)
         y = te.target_any.to_numpy(int)
-        p = MODELS[champion]().fit(enc(tr), tr.target_any.to_numpy(int)).raw(enc(te))
+        candidate = MODELS[champion]().fit(enc(tr), tr.target_any.to_numpy(int))
+        p = _predict_batches(candidate, lambda p: p, enc(te), champion + " Backtest")
+        del candidate
         score = mt.classification(y, p, mt.cost_threshold(cfg.COST_FP, cfg.COST_FN),
                                   float(tr.target_any.mean()), cfg.COST_FP, cfg.COST_FN)
         rows.append({"train_end": str(cut), "start": str(start), "end": str(end), "n": len(te),
@@ -780,7 +910,7 @@ def _predict_batches(classifier, calibration, x, name):
 
 def _fit_auxiliary(train, x_train, folder):
     positive = np.flatnonzero(train.target_any.to_numpy() == 1)
-    ix = positive[::max(1, (len(positive) + 249_999) // 250_000)]
+    ix = positive if cfg.FULL_DATASET else positive[::max(1, (len(positive) + 249_999) // 250_000)]
     if not len(ix):
         raise ValueError("Нет дефицитов для моделей часа начала и длительности")
     x = x_train.iloc[ix]
@@ -827,7 +957,7 @@ def _fit_comparison(cal, probabilities):
     profile = np.stack(cal.profile.to_numpy())
     available = np.stack(cal.target_status.to_numpy()) == 0
     idx = np.flatnonzero(available)
-    if len(idx) > 200_000:
+    if not cfg.FULL_DATASET and len(idx) > 200_000:
         idx = np.random.default_rng(cfg.SEED).choice(idx, 200_000, replace=False)
     i, hour = np.unravel_index(idx, available.shape)
     # Forecast the residual of the historical hourly profile, never a lost sale.
@@ -850,27 +980,45 @@ def _score_comparison(rows, probabilities, models, conditional, profile, observe
     events = rows.target_any.to_numpy() == 1
     true_onset = rows.target_onset.to_numpy()[events].astype(float)
     actual_hours = rows.target_hours.to_numpy(float)
-    sales = observed[available]
+    sales = None if cfg.FULL_DATASET else observed[available]
     width = profile.shape[1]
     result = {}
     for key, risk in probabilities.items():
         onset_model, demand_model = models[key]
         slots = predict(onset_model, _onset_features(rows, risk))
         slots = np.clip(np.rint(slots), 0, width - 1)
-        # Availability is used only to score. Its actual value is never a feature.
-        sales_hat = profile[available].copy()
-        if demand_model is not None:
-            offset = 0
+        # For full mode accumulate exact sufficient statistics over hourly batches
+        # rather than allocating a flattened vector of all observed hours.
+        if cfg.FULL_DATASET:
+            stats = lm.RegressionAccumulator()
             for start in range(0, len(rows), 8192):
                 i, h = np.nonzero(available[start:start+8192])
                 if not len(i):
                     continue
-                x = _demand_features(rows, risk, profile, i + start, h)
-                sales_hat[offset:offset+len(i)] += predict(demand_model, x)
-                offset += len(i)
-        result[key] = mt.regression_scores(
-            actual_hours, risk * conditional, true_onset, slots[events], sales, np.maximum(0, sales_hat))
-    return result, {"onset_events": len(true_onset), "demand_hours": len(sales), "duration_rows": len(rows)}
+                i = i + start
+                pred = profile[i, h].astype(float)
+                if demand_model is not None:
+                    pred += predict(demand_model, _demand_features(rows, risk, profile, i, h))
+                stats.add(observed[i, h], np.maximum(0, pred))
+            rs = mt.regression_scores(actual_hours, risk * conditional, true_onset,
+                                      slots[events], np.array([]), np.array([]))
+            rs.update({"demand_"+k: v for k,v in stats.metrics().items() if k != "n"})
+            result[key] = rs
+        else:
+            # Availability is used only to score. Its actual value is never a feature.
+            sales_hat = profile[available].copy()
+            if demand_model is not None:
+                offset = 0
+                for start in range(0, len(rows), 8192):
+                    i, h = np.nonzero(available[start:start+8192])
+                    if not len(i):
+                        continue
+                    x = _demand_features(rows, risk, profile, i + start, h)
+                    sales_hat[offset:offset+len(i)] += predict(demand_model, x)
+                    offset += len(i)
+            result[key] = mt.regression_scores(
+                actual_hours, risk * conditional, true_onset, slots[events], sales, np.maximum(0, sales_hat))
+    return result, {"onset_events": len(true_onset), "demand_hours": int(available.sum()) if cfg.FULL_DATASET else len(sales), "duration_rows": len(rows)}
 
 
 def _refit_champion(s, champion, folder):
@@ -889,8 +1037,11 @@ def _refit_champion(s, champion, folder):
     encoder = Encoder(train)
     xt = encoder(train)
     model = MODELS[champion]().fit(xt, train.target_any.to_numpy(int))
-    calibrator = Platt().fit(model.raw(encoder(cal)), cal.target_any.to_numpy(int))
+    calibrator = Platt().fit(_predict_batches(model, lambda p: p, encoder(cal), champion + " Refit Calibration"), cal.target_any.to_numpy(int))
     weights = folder / "forecast"
+    if weights.exists():
+        import shutil
+        shutil.rmtree(weights)
     weights.mkdir()
     model.save(weights)
     onset, duration, _ = _fit_auxiliary(train, xt, weights)
@@ -961,7 +1112,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer = Timer()
     log.info("ML: подготовка выборок, cap Train=%s, Eval=%s, threads=%s, iterations=%s", f"{cfg.TRAIN_CAP:,}", f"{cfg.EVAL_CAP:,}", cfg.THREADS, cfg.ITERATIONS)
     s = load_splits(meta, asof)
-    timer.add("Хронологические выборки", "80/10/10 по строкам + 30 дней отдельно",
+    timer.add("Хронологические выборки", "Хронологические блоки около 80/10/10 + 30 дней отдельно" if cfg.FULL_DATASET else "80/10/10 по строкам + 30 дней отдельно",
               "processed/features", "Train, Calibration (fit + selection), ML Test",
               sum(v["rows"] for v in s.info.values()))
     y = {k: getattr(s, k).target_any.to_numpy(int)
@@ -979,9 +1130,15 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     def score(labels, p):
         return mt.classification(labels, p, threshold, prior, cfg.COST_FP, cfg.COST_FN)
 
-    run_id = uuid.uuid4().hex
-    folder = cfg.ART / run_id
-    folder.mkdir(parents=True)
+    state = None
+    if cfg.FULL_DATASET:
+        lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB)
+        state, folder = lm.checkpoint(meta, s.asof, random_forest)
+        run_id = state["run_id"]
+    else:
+        run_id = uuid.uuid4().hex
+        folder = cfg.ART / run_id
+        folder.mkdir(parents=True)
     calibrators, cal_p, planned_p, test_p, table = {}, {}, {}, {}, []
     fitted_keys = []
     best_model, best_key, best_cost = None, None, float("inf")
@@ -992,15 +1149,26 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     for index, (key, cls) in enumerate(candidates, 1):
         log.info("ML [%d/%d] %s: начало fit (%s строк)", index, len(candidates), cls.name, f"{len(y['train']):,}")
         started = time.perf_counter()
-        item = cls().fit(x["train"], y["train"])
-        train_seconds = time.perf_counter() - started
+        lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB if cfg.FULL_DATASET else 0)
+        saved = state["models"].get(key) if state else None
+        weight = folder / FILES[key]
+        if saved and weight.is_file() and weight.stat().st_size == saved["size"] and lm.file_hash(weight) == saved["sha256"]:
+            item = restore_explainer(folder, key)
+            train_seconds = saved["seconds"]
+            log.info("Checkpoint: %s восстановлен, тест/калибровка пересчитываются", key)
+        else:
+            item = cls().fit(x["train"], y["train"])
+            train_seconds = time.perf_counter() - started
+            item.save(folder)
+            if state is not None:
+                lm.mark_fit(state, key, weight, train_seconds)
         log.info("ML [%d/%d] %s: fit %.1f с; Platt, Selection и сохранение", index, len(candidates), cls.name, train_seconds)
-        raw_cal = item.raw(x["calibration"])
+        raw_cal = _predict_batches(item, lambda p: p, x["calibration"], cls.name + " Calibration")
         calibrator = Platt().fit(raw_cal, y["calibration"])
         cal_p[key] = calibrator(raw_cal)
         calibrators[key] = calibrator
-        size = item.save(folder).stat().st_size
-        validation = score(y["selection"], calibrator(item.raw(x["selection"])))
+        size = weight.stat().st_size
+        validation = score(y["selection"], _predict_batches(item, calibrator, x["selection"], cls.name + " Selection"))
         row = {"key": key, "name": cls.name, "kind": "model",
                "validation": validation, "train_seconds": round(train_seconds, 2), "size_bytes": size}
         fitted_keys.append(key)
@@ -1008,7 +1176,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         timer.add(f"Обучение, {cls.name}", "σ(a · logit(f(x, h)) + b), калибровка Платта",
                   f"{len(FEATURES)} признаков", FILES[key], len(y["train"]))
         if validation["cost_per_1000"] < best_cost:
-            best_model, best_key, best_cost = item, key, validation["cost_per_1000"]
+            best_model, best_key, best_cost = (None if cfg.FULL_DATASET else item), key, validation["cost_per_1000"]
         log.info("ML [%d/%d] %s: Selection Cost=%.4f", index, len(candidates), cls.name, validation["cost_per_1000"])
         test_p[key] = _predict_batches(item, calibrator, x["test"], cls.name + " Test")
         # Keep the model selector functional for every candidate on the monthly chart.
@@ -1031,7 +1199,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                       "train_seconds": 0.0, "size_bytes": 0,
                       "inference_ms_per_1000": elapsed * 1_000_000 / len(s.planned)})
     champion = best_key
-    model, platt = best_model, calibrators[champion]
+    model, platt = (restore_explainer(folder, champion) if cfg.FULL_DATASET else best_model), calibrators[champion]
     log.info("ML: champion=%s (выбран на Selection)", champion)
     comparison, fit_info = _fit_comparison(s.calibration, cal_p)
     del cal_p
@@ -1066,14 +1234,26 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         scored.with_columns(pl.lit(run_id).alias("run_id"), pl.lit(k).alias("model"),
                             pl.Series("p", v.astype(float, copy=False)), pl.lit(threshold).alias("threshold")).to_arrow()
         for k, v in test_p.items()))
-    timer.add("Оценка ML Test", "Снимки до 30 дней, модель зафиксирована на Selection",
+    timer.add("Оценка ML Test", "Исторические снимки 1–30 дней, модель зафиксирована на Selection",
               "Test", "scored_test.parquet", len(p) * len(test_p))
     log.info("ML: оценка моделей начала и длительности дефицита на ML Test")
     onset, duration, cap = _fit_auxiliary(s.train, x["train"], folder)
-    dist_test = onset.distribution(x["test"])
+    if cfg.FULL_DATASET:
+        del x["train"], x["calibration"], x["selection"], x["planned"]
+        gc.collect()
+    dist_test = None
     hit = y["test"] == 1
     actual = s.test.target_onset.to_numpy()[hit].astype(int)
-    guess = onset.median(dist_test)[hit]
+    if cfg.FULL_DATASET:
+        medians = np.empty(len(s.test), dtype=np.int16)
+        for start in range(0, len(s.test), cfg.PREDICT_BATCH):
+            end = min(start + cfg.PREDICT_BATCH, len(s.test))
+            medians[start:end] = onset.median(onset.distribution(x["test"].iloc[start:end]))
+        guess = medians[hit]
+        del medians
+    else:
+        dist_test = onset.distribution(x["test"])
+        guess = onset.median(dist_test)[hit]
     typical = int(np.median(s.train.target_onset.to_numpy()[cap]))
 
     def onset_score(pred):
@@ -1083,14 +1263,17 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                 "n": int(hit.sum())}
 
     n_open = len(cfg.forecast_hours())
-    conditional = np.clip(duration.predict(x["test"]), 0, n_open)
+    conditional = np.empty(len(s.test), dtype=float)
+    for start in range(0, len(s.test), cfg.PREDICT_BATCH):
+        end = min(start + cfg.PREDICT_BATCH, len(s.test))
+        conditional[start:end] = np.clip(duration.predict(x["test"].iloc[start:end]), 0, n_open)
     hours_test = p * conditional
     timer.add("Начало и длительность дефицита", "p · E[часы | дефицит]", "строки с дефицитом",
               "onset.cbm и duration.cbm", len(cap))
 
     # Оценка профиля спроса там, где товар был на полке и спрос виден.
-    profile = np.stack(s.test.profile.to_numpy()).astype(float)
-    observed = np.stack(s.test.target_hour_sales.to_numpy()).astype(float)
+    profile = np.stack(s.test.profile.to_numpy()).astype(np.float32 if cfg.FULL_DATASET else float)
+    observed = np.stack(s.test.target_hour_sales.to_numpy()).astype(np.float32 if cfg.FULL_DATASET else float)
     available = np.stack(s.test.target_status.to_numpy()) == 0
 
     numeric, test_info = _score_comparison(s.test, test_p, comparison, conditional, profile, observed, available)
@@ -1099,12 +1282,26 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     del comparison, conditional
     timer.add("Регрессия на ML Test", "Длительность, час начала и почасовой спрос по каждой строке",
               "Наблюдаемые факты", "10 показателей на модель", len(s.test) * len(table))
+    if cfg.FULL_DATASET:
+        demand_stat = lm.RegressionAccumulator()
+        for start in range(0, len(s.test), 8192):
+            end = min(len(s.test), start+8192)
+            mask = available[start:end]
+            demand_stat.add(observed[start:end][mask], profile[start:end][mask])
+        full_test_demand = demand_stat.metrics()
+        observed = available = profile = None
+        gc.collect()
+    sample = s.train.sample(min(len(s.train), 50_000), random_state=cfg.SEED)
+    if cfg.FULL_DATASET:
+        s.train = s.calibration = s.selection = pd.DataFrame()
+        s.test_grid = pl.DataFrame()
+        test_x = None
+        gc.collect()
     log.info("ML: исторический backtest")
     folds = backtest(meta, champion, date.fromisoformat(s.info["test"]["start"]))
     timer.add("Скользящая проверка", "обучение до окна, оценка на следующих днях",
               "processed/features", f"{len(folds)} окна", sum(f["n"] for f in folds))
 
-    sample = s.train.sample(min(len(s.train), 50_000), random_state=cfg.SEED)
     monitored = ["sales_today", "oos_today", "available_rate7", "sales_mean7", "oos_rate28"]
     # Сдвиг признаков измеряется на действительно доступном исходном снимке,
     # а не на факте внутри закрытого месяца.
@@ -1125,7 +1322,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                                                            "label": cfg.cycle_label(typical)}}
     test_duration = {"model": mt.regression(s.test.target_hours, hours_test),
                      "baseline": mt.regression(s.test.target_hours, s.test.oos_mean7)}
-    test_demand = mt.regression(observed[available], profile[available])
+    test_demand = full_test_demand if cfg.FULL_DATASET else mt.regression(observed[available], profile[available])
     test_sweep = mt.sweep(y["test"], p)
     vocab = {k: v.tolist() for k, v in encode.vocab.items()}
     del model, best_model, onset, duration, encode, x, test_x, y, test_p, sample, dist_test, observed, available, profile
@@ -1175,6 +1372,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer.add("Прогноз следующего цикла", "Σ профиль(h) · P(пусто в час h)",
               f"дневные строки за {s.asof}", "таблица predictions", len(rows))
     if publish:
+        if state is not None:
+            state["publication_started"] = True
+            atomic_json(cfg.ART / "full_pending.json", state)
         publish_predictions(run_id, rows)
         timer.add("Запись прогнозов", "INSERT INTO predictions", "прогноз", "ClickHouse",
                   len(rows), kind="storage")
@@ -1212,8 +1412,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "importance": sorted(({"feature": f, "value": float(v)}
                               for f, v in zip(FEATURES, importance)),
                              key=lambda r: -r["value"])[:15],
-        "training": {"split_policy": "chronological_80_10_10", "random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
-                     "train_cap": cfg.TRAIN_CAP, "eval_cap": cfg.EVAL_CAP,
+        "training": {"full_dataset": cfg.FULL_DATASET, "split_policy": "chronological_full_target_approx_80_10_10" if cfg.FULL_DATASET else "chronological_80_10_10", "train_batch": cfg.TRAIN_BATCH, "sgd_epochs": cfg.SGD_EPOCHS, "random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
+                     "train_cap": s.info["train"]["rows"] if cfg.FULL_DATASET else cfg.TRAIN_CAP, "sampling_caps_applied": not cfg.FULL_DATASET, "eval_cap": max(s.info["test"]["rows"], s.info["calibration"]["rows"]) if cfg.FULL_DATASET else cfg.EVAL_CAP,
                      "features": len(FEATURES), "predict_batch": cfg.PREDICT_BATCH},
         "cities": sorted(map(int, cur.city_id.unique())),
         "categories": sorted(map(int, cur.first_category_id.unique())),
@@ -1242,6 +1442,8 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     report["stages"] = [*meta["stages"], *timer.rows]
     os.replace(pending_test, cfg.PROCESSED / "scored_test.parquet")
     atomic_json(cfg.ART / "report.json", report)
+    if state is not None:
+        (cfg.ART / "full_pending.json").unlink(missing_ok=True)
     return report
 
 

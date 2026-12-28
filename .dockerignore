@@ -1,10 +1,15 @@
-.git
-.env
-data
-models
-spark-state
-frontend
-docs
-airflow
-**/__pycache__
-**/.ipynb_checkpoints
+# Runtime build only needs the paths copied by the supplied Dockerfile.
+*
+!Dockerfile
+!requirements.txt
+!scripts/
+!scripts/**
+!spark/
+!spark/**
+!db/
+!db/**
+!tests/
+!tests/**
+**/__pycache__/
+**/*.pyc
+**/.env*

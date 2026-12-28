@@ -27,6 +27,7 @@ from urllib.request import Request, urlopen
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from . import low_memory as lm
 from . import storage
 from .storage import atomic_json, read_json
 
@@ -41,7 +42,9 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
     from spark.pipeline import prepare as run
 
     with storage.pipeline_lock():
+        lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB if cfg.FULL_DATASET else 0)
         log.info("Spark ETL: начало подготовки, mode=%s", mode)
+        (cfg.ART / "prepare_incomplete").touch()
         meta = run(mode)
         if publish:
             for table, rows in (("hourly", meta["hourly_rows"]),
@@ -55,6 +58,12 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
                     "inputs": f"processed/{table}", "output": f"{storage.DATABASE}.{table}",
                     "rows": rows, "seconds": round(time.perf_counter() - started, 3)})
             storage.atomic_json(cfg.ART / "spark.json", meta)
+            if cfg.FULL_DATASET:
+                import shutil
+                hourly = cfg.PROCESSED / "hourly"
+                if hourly.is_dir() and not hourly.is_symlink():
+                    shutil.rmtree(hourly)
+        (cfg.ART / "prepare_incomplete").unlink(missing_ok=True)
     return meta
 
 
@@ -62,6 +71,8 @@ def train(asof: str | None = None, publish: bool = True, random_forest: bool | N
     from .model import run
 
     path = cfg.ART / "spark.json"
+    if (cfg.ART / "prepare_incomplete").exists():
+        raise RuntimeError("Предыдущий prepare не завершён; повторите prepare.")
     if not path.is_file():
         raise RuntimeError("Нет признаков Spark. Сначала выполните prepare.")
     meta = storage.read_json(path)
@@ -103,7 +114,7 @@ def _read_new_log(job: str, offset: int) -> int:
         return offset
 
 
-def watch_ml(job: str | None = None, timeout: int = 6 * 3600) -> str:
+def watch_ml(job: str | None = None, timeout: int = 7 * 24 * 3600) -> str:
     """Attach to an existing job without starting another training."""
     import requests
 
@@ -152,7 +163,7 @@ def watch_ml(job: str | None = None, timeout: int = 6 * 3600) -> str:
     raise TimeoutError(f"Истёк срок наблюдения. ML job {job} может работать; подключитесь командой watch --job-id {job}")
 
 
-def submit(asof: str | None = None, timeout: int = 6 * 3600, *, random_forest: bool | None = None) -> str:
+def submit(asof: str | None = None, timeout: int = 7 * 24 * 3600, *, random_forest: bool | None = None) -> str:
     """Отправляет ML в engine и показывает ход обучения в реальном времени."""
     import requests
 
@@ -192,7 +203,16 @@ def print_status(job: str | None = None) -> None:
 def verify() -> dict:
     from spark.pipeline import verify as run
     with storage.pipeline_lock():
+        report = storage.read_json(cfg.ART / "report.json")
+        if not (cfg.PROCESSED / "scored_test.parquet").is_file() and (cfg.ART / "cleanup.json").is_file():
+            marker = storage.read_json(cfg.ART / "cleanup.json")
+            result = storage.read_json(cfg.ART / "spark_metrics.json")
+            if marker["run_id"] == report["run_id"] == result["run_id"] and result.get("forecast"):
+                log.info("Test уже очищен. Возвращаем сохранённый результат SQL, без повторного расчёта")
+                return {**result, "cached_after_cleanup": True}
         result = run()
+        if cfg.FULL_DATASET and cfg.CLEANUP_AFTER_SUCCESS:
+            lm.finish_cleanup(report, result)
     log.info("Spark SQL и отчёт совпадают, расхождение ML Test %.1e", result["max_difference"])
     if "forecast" in result:
         log.info("Spark SQL: отдельный прогноз совпадает, расхождение %.1e", result["forecast"]["max_difference"])
@@ -336,7 +356,13 @@ def create_worker() -> FastAPI:
                 with (JOBS / f"{job_id}.log").open("w", encoding="utf-8") as handle:
                     process = active = subprocess.Popen(
                         command, cwd=cfg.ROOT, stdout=handle, stderr=subprocess.STDOUT,
-                        env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                        env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+                    def disk_notice(line):
+                        log.error("ML disk guard: %s", line)
+                        with (JOBS / f"{job_id}.log").open("a", encoding="utf-8") as diagnostic:
+                            diagnostic.write("\n" + line + "\n")
+                    lm.watch_process(process, cfg.ROOT, cfg.MIN_FREE_DISK_GB if cfg.FULL_DATASET else 0,
+                                     disk_notice)
                 initial["pid"] = process.pid
                 atomic_json(path, initial)
             except Exception:
@@ -550,7 +576,10 @@ class Jobs:
                 cmd = [sys.executable, '-u', '-m', 'scripts.engine', 'spark-stage', job['stage'], str(result)]
                 with subprocess.Popen(cmd, cwd=env.get('PROJECT_ROOT', '/app'), env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, encoding='utf-8', errors='replace', bufsize=1) as proc:
+                                      text=True, encoding='utf-8', errors='replace', bufsize=1,
+                                      start_new_session=True) as proc:
+                    lm.watch_process(proc, cfg.ROOT, cfg.MIN_FREE_DISK_GB if cfg.FULL_DATASET else 0,
+                                     lambda line: self._log(job, line))
                     for line in proc.stdout:
                         self._log(job, line)
                     code = proc.wait()

@@ -105,7 +105,7 @@ class ClassicRandomForestModel(SklearnTreeModel):
         from sklearn.ensemble import RandomForestClassifier
         return RandomForestClassifier(n_estimators=max(16, min(64, cfg.ITERATIONS)), max_depth=12,
                                       min_samples_leaf=80, max_features="sqrt", max_samples=.65,
-                                      n_jobs=cfg.THREADS, random_state=cfg.SEED)
+                                      n_jobs=1 if cfg.FULL_DATASET else cfg.THREADS, random_state=cfg.SEED)
 
 
 class ExtraTreesModel(SklearnTreeModel):
@@ -114,7 +114,7 @@ class ExtraTreesModel(SklearnTreeModel):
         from sklearn.ensemble import ExtraTreesClassifier
         return ExtraTreesClassifier(n_estimators=max(16, min(64, cfg.ITERATIONS)), max_depth=12,
                                     min_samples_leaf=80, max_features="sqrt",
-                                    n_jobs=cfg.THREADS, random_state=cfg.SEED)
+                                    n_jobs=1 if cfg.FULL_DATASET else cfg.THREADS, random_state=cfg.SEED)
 
 
 class LinearCandidate(SklearnTreeModel):
@@ -130,6 +130,29 @@ class LinearCandidate(SklearnTreeModel):
         cfg, features, numeric = _context()
         self.features = list(features)
         cols = [c for c in numeric if c not in self.onehot]
+        if cfg.FULL_DATASET:
+            from .stream_models import BatchPreprocessor
+            import logging
+            self.prep = BatchPreprocessor(cols, self.onehot, cfg.TRAIN_BATCH).fit(x)
+            self.m = self.estimator(cfg)
+            epochs = cfg.SGD_EPOCHS if self.key == "sgd" else 1
+            total = seen = None
+            for epoch in range(epochs):
+                starts = list(range(0, len(x), cfg.TRAIN_BATCH))
+                if self.key == "sgd":
+                    np.random.default_rng(cfg.SEED + epoch).shuffle(starts)
+                for start in starts:
+                    end = min(len(x), start + cfg.TRAIN_BATCH)
+                    z = self.prep.transform(x.iloc[start:end])
+                    if epoch == 0:
+                        v = np.asarray(z.sum(axis=0)).ravel().astype(float)
+                        total = v if total is None else total + v
+                        seen = (seen or 0) + end-start
+                    self.m.partial_fit(z.toarray() if self.key == "gaussian_nb" else z,
+                                       y[start:end], classes=np.array([0, 1]))
+                logging.getLogger("radar.model").info("%s: epoch %s/%s, %s rows", self.key, epoch+1, epochs, len(x))
+            self.center = total / seen
+            return self
         self.prep = ColumnTransformer([
             ("num", make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler()), cols),
             ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False, dtype=np.float32), self.onehot),
@@ -139,8 +162,16 @@ class LinearCandidate(SklearnTreeModel):
         self.center = z.mean(0)
         return self
 
+    def raw(self, x):
+        z = self.prep.transform(x[self.features]).astype(np.float32)
+        if self.key == "gaussian_nb" and hasattr(z, "toarray"):
+            z = z.toarray()
+        return self.m.predict_proba(z)[:, 1]
+
     def contributions(self, x):
         z = self.prep.transform(x[self.features]).astype(np.float32)
+        if hasattr(z, "toarray"):
+            z = z.toarray()
         parts = self.components(z)
         out = np.zeros((len(x), len(self.features)))
         for j, name in enumerate(self.prep.get_feature_names_out()):

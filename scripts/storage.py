@@ -68,6 +68,13 @@ EVAL_CAP = int(os.getenv("EVAL_CAP", "400000"))
 THREADS = int(os.getenv("ML_THREADS", "6"))
 ITERATIONS = int(os.getenv("ML_ITERATIONS", "350"))
 PREDICT_BATCH = max(1, int(os.getenv("ML_PREDICT_BATCH", "100000")))
+# Full-data mode is explicit; old sampled mode remains available.
+FULL_DATASET = os.getenv("FULL_DATASET", "0").lower() in {"1", "true", "yes"}
+TRAIN_BATCH = max(1000, int(os.getenv("ML_TRAIN_BATCH", "50000")))
+FULL_CHUNK_DAYS = max(1, int(os.getenv("FULL_CHUNK_DAYS", "7")))
+SGD_EPOCHS = max(1, int(os.getenv("ML_SGD_EPOCHS", "10")))
+MIN_FREE_DISK_GB = max(0., float(os.getenv("MIN_FREE_DISK_GB", "3")))
+CLEANUP_AFTER_SUCCESS = os.getenv("CLEANUP_AFTER_SUCCESS", "0").lower() in {"1", "true", "yes"}
 HOLDOUT_DAYS = 30
 BACKTEST_FOLDS = int(os.getenv("BACKTEST_FOLDS", "3"))
 

@@ -7,6 +7,8 @@ import threading
 import math
 import time
 from scripts import storage as cfg
+from scripts import low_memory as lm
+from datetime import timedelta
 from scripts.storage import atomic_json, check_manifest, raw_files
 from scripts.storage import DATA, SPARK_STATE
 
@@ -162,14 +164,27 @@ def prepare(mode: str = "real") -> dict:
                    hourly_rows)
 
         log.info("Spark: оконные признаки, лаги и метки")
-        features = _features(daily, F)
         path = str(cfg.PROCESSED / "features")
-        features.write.mode("overwrite").partitionBy("month").parquet(path)
+        if cfg.FULL_DATASET:
+            bounds = daily.agg(F.min("dt").alias("first"), F.max("dt").alias("last")).first()
+            # 27-day history + 1-day label margin preserve the existing windows.
+            for i, (lo, hi) in enumerate(lm.intervals(bounds["first"], bounds["last"], 31)):
+                lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB)
+                log.info("Spark full features: %s — %s", lo, hi)
+                chunk = daily.filter(F.col("dt").between(lo-timedelta(days=27), hi+timedelta(days=1)))
+                features = _features(chunk, F).filter(F.col("dt").between(lo, hi))
+                features.write.mode("overwrite" if i == 0 else "append").partitionBy("month").parquet(path)
+        else:
+            features = _features(daily, F)
+            features.write.mode("overwrite").partitionBy("month").parquet(path)
         features = spark.read.parquet(path)
+        feature_count = features.count()
+        if feature_count != quality["rows_valid"]:
+            raise RuntimeError(f"Количество признаков {feature_count} != {quality['rows_valid']}")
         stages.add("Признаки и метки",
                    "окна rangeBetween(−27, 0) по магазину и товару; метка = exists(цикл, x = 1)",
                    "дни ≤ t для признаков, t+1 для метки", "processed/features",
-                   features.count())
+                   feature_count)
 
         log.info("Spark: агрегаты EDA по часам, городам и категориям")
         eda = _eda(spark, daily, features, F)
@@ -306,8 +321,17 @@ def _write_facts(d, F) -> None:
     for name, frame in (("hourly", hourly), ("daily", daily)):
         log.info("Spark: запись processed/%s", name)
         # Раздел «месяц + город»: разбивка по дням дала бы десятки тысяч мелких файлов.
-        (frame.repartition("month", "city_id").write.mode("overwrite")
-         .partitionBy("month", "city_id").parquet(str(cfg.PROCESSED / name)))
+        if cfg.FULL_DATASET:
+            months = [r.month for r in base.select("month").distinct().orderBy("month").collect()]
+            for i, month in enumerate(months):
+                lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB)
+                log.info("Spark %s: month=%s (%s/%s)", name, month, i+1, len(months))
+                (frame.filter(F.col("month") == month).repartition("city_id")
+                 .write.mode("overwrite" if i == 0 else "append")
+                 .partitionBy("month", "city_id").parquet(str(cfg.PROCESSED / name)))
+        else:
+            (frame.repartition("month", "city_id").write.mode("overwrite")
+             .partitionBy("month", "city_id").parquet(str(cfg.PROCESSED / name)))
         log.info("Spark: processed/%s готов", name)
 
 
