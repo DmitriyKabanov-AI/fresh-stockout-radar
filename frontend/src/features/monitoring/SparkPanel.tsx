@@ -6,6 +6,32 @@ import { compact, duration, number, percent, plural } from '../../lib/format';
 import { CsvButton, PanelIcon } from './ReportTools';
 import { TEST_COLUMNS, show, value } from './modelMetrics';
 
+type ResourceSample = {
+  ram_start_bytes?: number | null; ram_peak_bytes?: number | null; ram_end_bytes?: number | null;
+  ram_limit_bytes?: number | null; cpu_avg_pct?: number | null; cpu_peak_pct?: number | null;
+  disk_start_free_bytes?: number | null; disk_min_free_bytes?: number | null; disk_end_free_bytes?: number | null;
+  cpu_cores?: number; sample_count?: number;
+};
+type ResourceStage = Stage & { resources?: ResourceSample };
+type ResourceReport = Report & {
+  after_pipeline?: { ram_bytes?: number | null; ram_limit_bytes?: number | null; disk_free_bytes?: number | null; cpu_cores?: number };
+  training?: Report['training'] & { fast_in_memory?: boolean };
+};
+function gib(n?: number | null) {
+  return typeof n === 'number' && Number.isFinite(n) ? number(n / 2**30, 2) + ' ГиБ' : '—';
+}
+function cpu(n?: number | null) {
+  return typeof n === 'number' && Number.isFinite(n) ? number(n, 1) + '%' : '—';
+}
+function diskDelta(r?: ResourceSample) {
+  return r?.disk_start_free_bytes != null && r.disk_min_free_bytes != null
+    ? gib(Math.max(0, r.disk_start_free_bytes - r.disk_min_free_bytes)) : '—';
+}
+function peak(stages: ResourceStage[], key: keyof ResourceSample, min = false) {
+  const values = stages.map(s => s.resources?.[key]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  return values.length ? (min ? Math.min(...values) : Math.max(...values)) : null;
+}
+
 const KIND = { spark: 'Spark', ml: 'ML', storage: 'Хранилище' };
 
 function timed(value: number) {
@@ -18,14 +44,21 @@ function clock(value: number) {
   return duration(value);
 }
 
-function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runId: string }) {
+function Stages({ stages, total, runId }: { stages: ResourceStage[]; total: number; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
   const rows = stages.map((s, index) => ({ ...s, index }));
   if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
   const max = Math.max(...rows.map(s => timed(s.seconds) ? s.seconds : 0));
+  const measured = rows.some(s => s.resources);
   const csv = () => [
-    ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход'],
-    ...rows.map(s => [s.index + 1, s.stage, KIND[s.kind], s.seconds, s.rows, s.expression, s.inputs, s.output]),
+    ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход',
+      'CPU среднее, % лимита', 'CPU пик выборочный, % лимита', 'RAM начало, байт', 'RAM пик, байт',
+      'RAM конец, байт', 'RAM лимит, байт', 'Диск свободно начало, байт',
+      'Диск свободно минимум, байт', 'Диск свободно конец, байт'],
+    ...rows.map(s => [s.index + 1, s.stage, KIND[s.kind], s.seconds, s.rows, s.expression, s.inputs, s.output,
+      s.resources?.cpu_avg_pct ?? null, s.resources?.cpu_peak_pct ?? null, s.resources?.ram_start_bytes ?? null,
+      s.resources?.ram_peak_bytes ?? null, s.resources?.ram_end_bytes ?? null, s.resources?.ram_limit_bytes ?? null,
+      s.resources?.disk_start_free_bytes ?? null, s.resources?.disk_min_free_bytes ?? null, s.resources?.disk_end_free_bytes ?? null]),
   ];
   if (!rows.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
   return <div className="spark-stages">
@@ -37,7 +70,29 @@ function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runI
         <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
       </div>
     </div>
-    <div className="spark-list">
+    {measured ? <>
+      <p className="mt-2 mb-3 text-xs text-muted">CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
+        диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.</p>
+      <div className="overflow-x-auto">
+        <table className="spark-sql w-full min-w-[1050px]" aria-label="Ресурсы и время по этапам">
+          <thead><tr>
+            <th>Этап</th><th>Время</th><th>Строк</th><th>CPU сред. / пик</th>
+            <th>RAM пик</th><th>RAM конец</th><th>Диск + пик</th><th>Свободно в конце</th>
+          </tr></thead>
+          <tbody>{rows.map(s => <tr key={s.index}>
+            <td><details><summary>{s.stage}</summary>
+              <div className="text-xs text-muted mt-2">{KIND[s.kind]} · {s.inputs} → {s.output}<p>{s.expression}</p></div>
+            </details></td>
+            <td title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</td>
+            <td>{s.rows == null ? '—' : number(s.rows)}</td>
+            <td>{cpu(s.resources?.cpu_avg_pct)} / {cpu(s.resources?.cpu_peak_pct)}</td>
+            <td>{gib(s.resources?.ram_peak_bytes)}</td><td>{gib(s.resources?.ram_end_bytes)}</td>
+            <td title="Максимальное уменьшение свободного места относительно начала этапа">{diskDelta(s.resources)}</td>
+            <td>{gib(s.resources?.disk_end_free_bytes)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </> : <div className="spark-list">
       {rows.map(s => {
         const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
         return <details key={s.index} className="spark-stage">
@@ -59,7 +114,8 @@ function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runI
           </div>
         </details>;
       })}
-    </div>
+    </div>}
+    {!measured && <p className="mt-3 text-xs text-muted">Замеры CPU, RAM и диска появятся после нового расчёта.</p>}
   </div>;
 }
 
@@ -152,14 +208,16 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
   const { cluster: c, quality: q, hourly_rows, stores, products, download_seconds } = eda.spark;
   const local = /^local(?:\[|$)/.test(c.master);
   const localThreads = /^local\[(\d+)/.exec(c.master)?.[1] ?? (c.master === 'local' ? '1' : null);
-  const stages = report.stages ?? [];
+  const stages: ResourceStage[] = report.stages ?? [];
+  const runtime = report as ResourceReport;
+  const measured = stages.some(s => s.resources);
   const total = stages.reduce((a, s) => a + (timed(s.seconds) ? s.seconds : 0), 0);
   const nModels = report.models.filter(m => m.kind === 'model').length;
   const analyticsTimed = stages.some(s => s.stage === 'Операционная аналитика' && timed(s.seconds));
   const legacyPartial = !!report.holdout && !analyticsTimed;
   const timingHint = legacyPartial
     ? 'Только записанные этапы: в этом отчёте время операционной аналитики не зафиксировано. Не полное время запуска.'
-    : 'Сумма зафиксированных этапов, включая операционную аналитику; без скачивания, ожидания между стадиями и сверки SQL';
+    : 'Сумма зафиксированных этапов, включая сверку и очистку, если они записаны; без скачивания и ожидания между задачами';
   const stats = [
     ['Строк Parquet', compact(q.rows_raw), number(q.rows_raw)],
     ['После проверки', compact(q.rows_valid), number(q.rows_valid)],
@@ -184,6 +242,16 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
       </div>
       <dl className="spark-stats">{stats.map(([label, value, title]) =>
         <div key={label} title={title}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      {measured && <dl className="spark-stats mt-4">
+        <div><dt>Режим ML</dt><dd>{runtime.training?.fast_in_memory ? 'In-memory · процессы' : 'Поэтапный'}</dd></div>
+        <div><dt>CPU · пик</dt><dd>{cpu(peak(stages, 'cpu_peak_pct'))}</dd></div>
+        <div><dt>RAM · пик</dt><dd>{gib(peak(stages, 'ram_peak_bytes'))}</dd></div>
+        <div><dt>RAM · лимит</dt><dd>{gib(peak(stages, 'ram_limit_bytes'))}</dd></div>
+        <div><dt>Диск · минимум свободно</dt><dd>{gib(peak(stages, 'disk_min_free_bytes', true))}</dd></div>
+        <div><dt>RAM после выхода Spark</dt><dd>{gib(runtime.after_pipeline?.ram_bytes)}</dd></div>
+        <div><dt>Диск после расчёта</dt><dd>{gib(runtime.after_pipeline?.disk_free_bytes)}</dd></div>
+        <div><dt>CPU · доступно</dt><dd>{peak(stages, 'cpu_cores') ?? '—'}</dd></div>
+      </dl>}
       <Stages key={report.run_id} stages={stages} total={total} runId={report.run_id} />
       <div className="spark-meta">
         <span title={number(hourly_rows)}>Почасовых строк <b>{compact(hourly_rows)}</b></span>

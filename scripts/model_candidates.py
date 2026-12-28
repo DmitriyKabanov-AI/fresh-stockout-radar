@@ -105,7 +105,7 @@ class ClassicRandomForestModel(SklearnTreeModel):
         from sklearn.ensemble import RandomForestClassifier
         return RandomForestClassifier(n_estimators=max(16, min(64, cfg.ITERATIONS)), max_depth=12,
                                       min_samples_leaf=80, max_features="sqrt", max_samples=.65,
-                                      n_jobs=1 if cfg.FULL_DATASET else cfg.THREADS, random_state=cfg.SEED)
+                                      n_jobs=min(4, cfg.THREADS) if cfg.FAST_IN_MEMORY else (1 if cfg.FULL_DATASET else cfg.THREADS), random_state=cfg.SEED)
 
 
 class ExtraTreesModel(SklearnTreeModel):
@@ -114,7 +114,7 @@ class ExtraTreesModel(SklearnTreeModel):
         from sklearn.ensemble import ExtraTreesClassifier
         return ExtraTreesClassifier(n_estimators=max(16, min(64, cfg.ITERATIONS)), max_depth=12,
                                     min_samples_leaf=80, max_features="sqrt",
-                                    n_jobs=1 if cfg.FULL_DATASET else cfg.THREADS, random_state=cfg.SEED)
+                                    n_jobs=min(4, cfg.THREADS) if cfg.FAST_IN_MEMORY else (1 if cfg.FULL_DATASET else cfg.THREADS), random_state=cfg.SEED)
 
 
 class LinearCandidate(SklearnTreeModel):

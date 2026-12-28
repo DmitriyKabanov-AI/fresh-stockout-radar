@@ -418,8 +418,14 @@ def create_api() -> FastAPI:
     return app
 
 
+def _history_path(report: dict):
+    if report.get("history_artifact") == "history_daily":
+        return cfg.ART / report["run_id"] / "history_daily" / "**" / "*.parquet"
+    return cfg.PROCESSED / "daily" / "**" / "*.parquet"
+
+
 def history(report: dict, store: int, product: int, days: int) -> list[dict]:
-    if report["warehouse"]:
+    if report["warehouse"] and not report.get("history_artifact"):
         with storage.clickhouse() as c:
             rows = c.query(
                 "SELECT dt, sales, oos_hours, activity FROM daily WHERE store_id={s:UInt32} "
@@ -429,11 +435,11 @@ def history(report: dict, store: int, product: int, days: int) -> list[dict]:
         from datetime import date
 
         import polars as pl
-        rows = (pl.scan_parquet(cfg.PROCESSED / "daily" / "**" / "*.parquet")
+        rows = (pl.scan_parquet(_history_path(report), hive_partitioning=True)
                 .filter((pl.col("store_id") == store) & (pl.col("product_id") == product)
                         & (pl.col("dt") <= date.fromisoformat(report["asof"])))
                 .sort("dt", descending=True).head(days)
-                .select("dt", "sales", "oos_hours", "activity").collect().rows())
+                .select("dt", "sales", "oos_hours", "activity").collect(engine="streaming").rows())
     return [{"date": str(d), "sales": round(float(s), 4), "oos_hours": int(o), "activity": int(a)}
             for d, s, o, a in reversed(rows)]
 
@@ -441,7 +447,7 @@ def history(report: dict, store: int, product: int, days: int) -> list[dict]:
 def group_history(report: dict, key: str, entity: int, other: str,
                   ids: list[int], asof: str, days: int) -> list[dict]:
     """Observed history for exactly the selected forecast cohort."""
-    if report["warehouse"]:
+    if report["warehouse"] and not report.get("history_artifact"):
         with storage.clickhouse() as c:
             rows = c.query(
                 f"SELECT dt, sum(sales), sum(oos_hours), sum(activity), count() FROM daily "
@@ -450,12 +456,12 @@ def group_history(report: dict, key: str, entity: int, other: str,
                 parameters={"entity": entity, "ids": ids, "d": asof, "n": days}).result_rows
     else:
         import polars as pl
-        rows = (pl.scan_parquet(cfg.PROCESSED / "daily" / "**" / "*.parquet")
+        rows = (pl.scan_parquet(_history_path(report), hive_partitioning=True)
                 .filter((pl.col(key) == entity) & pl.col(other).is_in(ids)
                         & (pl.col("dt") <= date.fromisoformat(asof)))
                 .group_by("dt").agg(pl.col("sales").sum(), pl.col("oos_hours").sum(),
                                     pl.col("activity").sum(), pl.len().alias("positions"))
                 .sort("dt", descending=True).head(days)
-                .select("dt", "sales", "oos_hours", "activity", "positions").collect().rows())
+                .select("dt", "sales", "oos_hours", "activity", "positions").collect(engine="streaming").rows())
     return [{"date": str(d), "sales": round(float(s), 4), "oos_hours": int(o),
              "activity": int(a), "positions": int(n)} for d, s, o, a, n in reversed(rows)]

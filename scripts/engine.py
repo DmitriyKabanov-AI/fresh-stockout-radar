@@ -28,6 +28,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from . import low_memory as lm
+from .resources import StageProbe, observation
 from . import storage
 from .storage import atomic_json, read_json
 
@@ -47,16 +48,24 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
         (cfg.ART / "prepare_incomplete").touch()
         meta = run(mode)
         if publish:
-            for table, rows in (("hourly", meta["hourly_rows"]),
-                                ("daily", meta["quality"]["rows_valid"])):
+            tables = [("daily", meta["quality"]["rows_valid"])]
+            if not cfg.FAST_IN_MEMORY:
+                tables.insert(0, ("hourly", meta["hourly_rows"]))
+            meta["hourly_published"] = not cfg.FAST_IN_MEMORY
+            for table, rows in tables:
+                probe = StageProbe(cfg.ROOT)
                 started = time.perf_counter()
                 log.info("ClickHouse: начало публикации %s (%s строк)", table, f"{rows:,}")
-                storage.publish_facts(table, rows)
+                try:
+                    storage.publish_facts(table, rows)
+                    resources = probe.take()
+                finally:
+                    probe.close()
                 meta["stages"].append({
                     "stage": f"Загрузка {table} в ClickHouse", "kind": "storage",
                     "expression": f"EXCHANGE TABLES {table} AND {table}_stage",
                     "inputs": f"processed/{table}", "output": f"{storage.DATABASE}.{table}",
-                    "rows": rows, "seconds": round(time.perf_counter() - started, 3)})
+                    "rows": rows, "seconds": round(time.perf_counter() - started, 3), "resources": resources})
             storage.atomic_json(cfg.ART / "spark.json", meta)
             if cfg.FULL_DATASET:
                 import shutil
@@ -210,9 +219,25 @@ def verify() -> dict:
             if marker["run_id"] == report["run_id"] == result["run_id"] and result.get("forecast"):
                 log.info("Test уже очищен. Возвращаем сохранённый результат SQL, без повторного расчёта")
                 return {**result, "cached_after_cleanup": True}
-        result = run()
-        if cfg.FULL_DATASET and cfg.CLEANUP_AFTER_SUCCESS:
-            lm.finish_cleanup(report, result)
+        probe = StageProbe(cfg.ROOT)
+        started = time.perf_counter()
+        try:
+            result = run()
+            report["stages"] = [s for s in report.get("stages", []) if s["stage"] not in ("Сверка Spark SQL", "Очистка после сверки")]
+            report["stages"].append({"stage": "Сверка Spark SQL", "kind": "spark",
+                "expression": "Независимая сверка метрик Test и Forecast", "inputs": "scored_test, month_forecasts",
+                "output": "spark_metrics.json", "rows": None, "seconds": round(time.perf_counter()-started, 3),
+                "resources": probe.take()})
+            if cfg.FULL_DATASET and cfg.CLEANUP_AFTER_SUCCESS:
+                started = time.perf_counter()
+                lm.finish_cleanup(report, result)
+                report["stages"].append({"stage": "Очистка после сверки", "kind": "storage",
+                    "expression": "Проверка артефактов → удаление временных данных", "inputs": "raw, processed, Spark temp",
+                    "output": "Веса, метрики, артефакты интерфейса", "rows": None,
+                    "seconds": round(time.perf_counter()-started, 3), "resources": probe.take()})
+            storage.atomic_json(cfg.ART / "report.json", report)
+        finally:
+            probe.close()
     log.info("Spark SQL и отчёт совпадают, расхождение ML Test %.1e", result["max_difference"])
     if "forecast" in result:
         log.info("Spark SQL: отдельный прогноз совпадает, расхождение %.1e", result["forecast"]["max_difference"])
@@ -589,7 +614,16 @@ class Jobs:
                     job['diagnostics'] = {'before': before, 'after': after, 'exit_code': code, 'oom_kill_increased': killed}
                     if code == 0 and result.is_file():
                         job['result'] = json.loads(result.read_text(encoding='utf-8'))
-                        job['status'] = 'succeeded'
+                        if job['stage'] == 'verify':
+                            try:
+                                with storage.pipeline_lock():
+                                    report = read_json(cfg.ART / "report.json")
+                                    if report["run_id"] == job["result"]["run_id"] and not job["result"].get("cached_after_cleanup"):
+                                        report["after_pipeline"] = observation(cfg.ROOT)
+                                        atomic_json(cfg.ART / "report.json", report)
+                            except Exception:
+                                log.exception("Не удалось записать замер после выхода Spark; результаты сохранены")
+                        job['status'] = 'succeeded' 
                     else:
                         job['error'] = ('Зафиксирован OOM kill в cgroup engine. ' if killed else '') + f'Spark process exited with code {code}. See job logs.'
                         job['status'] = 'failed'

@@ -129,11 +129,11 @@ def checkpoint(meta, asof, random_forest):
         stat = path.stat()
         inputs.append((str(path.relative_to(c.PROCESSED)), stat.st_size, stat.st_mtime_ns))
     code = []
-    for name in ("model.py", "model_candidates.py", "low_memory.py", "stream_models.py", "storage.py"):
+    for name in ("model.py", "model_candidates.py", "low_memory.py", "stream_models.py", "storage.py", "isolated_models.py"):
         code.append(hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest())
     payload = [inputs, code, meta.get("revision"), meta.get("source"), str(asof), random_forest,
                c.TARGET_WINDOW, c.ITERATIONS, c.SEED, c.THREADS, c.TRAIN_BATCH,
-               c.SGD_EPOCHS, c.FULL_CHUNK_DAYS, c.COST_FP, c.COST_FN]
+               c.SGD_EPOCHS, c.FAST_IN_MEMORY, c.FULL_CHUNK_DAYS, c.COST_FP, c.COST_FN]
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     marker = c.ART / "full_pending.json"
     if marker.is_file():
@@ -205,10 +205,35 @@ def finish_cleanup(report, verification):
     if not report.get("warehouse"):
         raise RuntimeError("Очистка запрещена: не опубликована история в ClickHouse")
     spark = c.read_json(c.ART / "spark.json")
-    with c.clickhouse() as client:
-        for table, expected in (("daily", spark["quality"]["rows_valid"]), ("hourly", spark["hourly_rows"])):
-            if client.query(f"SELECT count() FROM {table}").result_rows[0][0] != expected:
-                raise RuntimeError(f"Очистка запрещена: неполная история {table}")
+    if report.get("training", {}).get("fast_in_memory"):
+        # The API needs historical chart data, not the exploded hourly warehouse.
+        # Move a verified compact daily artifact into this run BEFORE purging facts.
+        import polars as pl
+        archive = folder / "history_daily"
+        expected = spark["quality"]["rows_valid"]
+        if not archive.is_dir():
+            source = c.PROCESSED / "daily"
+            staging = folder / ".history_daily_pending"
+            if staging.exists():
+                shutil.rmtree(staging)
+            check_disk(c.ROOT, c.MIN_FREE_DISK_GB)
+            shutil.copytree(source, staging)
+            if pl.scan_parquet(staging / "**" / "*.parquet", hive_partitioning=True).select(pl.len()).collect().item() != expected:
+                raise RuntimeError("Очистка запрещена: неполный архив дневной истории")
+            staging.rename(archive)
+        if pl.scan_parquet(archive / "**" / "*.parquet", hive_partitioning=True).select(pl.len()).collect().item() != expected:
+            raise RuntimeError("Очистка запрещена: дневной архив повреждён")
+        report["history_artifact"] = "history_daily"
+        c.atomic_json(c.ART / "report.json", report)
+        with c.clickhouse() as client:
+            # Owned project tables: predictions and ml_model_metrics remain intact.
+            for table in ("hourly", "hourly_stage", "daily", "daily_stage"):
+                client.command(f"TRUNCATE TABLE {table}")
+    else:
+        with c.clickhouse() as client:
+            for table, expected in (("daily", spark["quality"]["rows_valid"]), ("hourly", spark["hourly_rows"])):
+                if client.query(f"SELECT count() FROM {table}").result_rows[0][0] != expected:
+                    raise RuntimeError(f"Очистка запрещена: неполная история {table}")
     before = free_gib(c.ROOT)
     for path in (c.RAW, c.PROCESSED, c.DATA / "spark-temp"):
         if path.is_symlink():

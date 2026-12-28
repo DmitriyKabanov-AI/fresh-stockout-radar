@@ -17,6 +17,7 @@ from . import storage as cfg
 from .storage import atomic_json, publish_predictions, publish_model_metrics, write_parquet_tables
 from . import metrics as mt
 from . import low_memory as lm
+from .resources import StageProbe
 # Public aliases preserve callers and tests of the previous model API.
 from .metrics import (confusion_extras, write_full_csv, ratio, cost_threshold, confusion,
                       reliability, classification, curves, regression, sweep, psi)
@@ -443,7 +444,7 @@ class LightGBMModel:
             n_estimators=cfg.ITERATIONS, num_leaves=127, learning_rate=0.06,
             min_child_samples=80, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
             cat_smooth=50, random_state=cfg.SEED, n_jobs=cfg.THREADS, deterministic=True,
-            force_row_wise=True, verbose=-1).fit(x, y, categorical_feature=cfg.IDS)
+            force_row_wise=not cfg.FAST_IN_MEMORY, force_col_wise=cfg.FAST_IN_MEMORY, histogram_pool_size=1024 if cfg.FAST_IN_MEMORY else -1, verbose=-1).fit(x, y, categorical_feature=cfg.IDS)
         return self
 
     def raw(self, x):
@@ -462,7 +463,7 @@ class XGBoostModel:
     name, family, key = "XGBoost", "gbdt", "xgboost"
 
     def fit(self, x, y):
-        if cfg.FULL_DATASET:
+        if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
             from .stream_models import fit_xgboost
             self.m = fit_xgboost(x, y, forest=False)
             return self
@@ -492,7 +493,7 @@ class RandomForestModel(XGBoostModel):
     name, family, key = "Random Forest", "forest", "random_forest"
 
     def fit(self, x, y):
-        if cfg.FULL_DATASET:
+        if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
             from .stream_models import fit_xgboost
             self.m = fit_xgboost(x, y, forest=True)
             return self
@@ -596,6 +597,17 @@ class Platt:
 
     def __call__(self, p):
         return self.m.predict_proba(self.logit(p))[:, 1].astype(float)
+
+    @classmethod
+    def from_params(cls, params):
+        from sklearn.linear_model import LogisticRegression
+        obj = cls()
+        obj.m = LogisticRegression(C=1e6)
+        obj.m.coef_ = np.array([[params["coef"]]])
+        obj.m.intercept_ = np.array([params["intercept"]])
+        obj.m.classes_ = np.array([0, 1])
+        obj.m.n_features_in_ = 1
+        return obj
 
     def params(self):
         return {"coef": float(self.m.coef_[0, 0]), "intercept": float(self.m.intercept_[0])}
@@ -851,13 +863,14 @@ class Timer:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self._t = time.perf_counter()
+        self.probe = StageProbe(cfg.ROOT)
 
     def add(self, stage, expression, inputs, output, rows=None, kind="ml") -> float:
         now = time.perf_counter()
         seconds = round(now - self._t, 3)
         self._t = now
         self.rows.append({"stage": stage, "kind": kind, "expression": expression,
-                          "inputs": inputs, "output": output, "rows": rows, "seconds": seconds})
+                          "inputs": inputs, "output": output, "rows": rows, "seconds": seconds, "resources": self.probe.take()})
         log.info("%s: %.1f с", stage, seconds)
         return seconds
 
@@ -884,7 +897,13 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
             continue
         enc = Encoder(tr)
         y = te.target_any.to_numpy(int)
-        candidate = MODELS[champion]().fit(enc(tr), tr.target_any.to_numpy(int))
+        if cfg.FAST_IN_MEMORY:
+            import tempfile
+            from .isolated_models import fit_saved
+            with tempfile.TemporaryDirectory(prefix="backtest-", dir=cfg.PROCESSED) as tmp:
+                candidate = fit_saved(champion, enc(tr), tr.target_any.to_numpy(int), Path(tmp))
+        else:
+            candidate = MODELS[champion]().fit(enc(tr), tr.target_any.to_numpy(int))
         p = _predict_batches(candidate, lambda p: p, enc(te), champion + " Backtest")
         del candidate
         score = mt.classification(y, p, mt.cost_threshold(cfg.COST_FP, cfg.COST_FN),
@@ -914,6 +933,23 @@ def _fit_auxiliary(train, x_train, folder):
     if not len(ix):
         raise ValueError("Нет дефицитов для моделей часа начала и длительности")
     x = x_train.iloc[ix]
+    if cfg.FAST_IN_MEMORY:
+        from . import isolated_models as iso
+        import tempfile
+        from catboost import CatBoostClassifier, CatBoostRegressor
+        with tempfile.TemporaryDirectory(prefix="aux-", dir=cfg.PROCESSED) as tmp:
+            path = Path(tmp) / "positive.arrow"
+            iso.write_matrix(path, x, train.target_onset.to_numpy()[ix].astype(int))
+            iso.invoke("aux", "onset", path, folder)
+            iso.write_matrix(path, x, train.target_hours.to_numpy(float)[ix])
+            iso.invoke("aux", "duration", path, folder)
+        onset = OnsetModel()
+        onset.m = CatBoostClassifier(thread_count=cfg.THREADS)
+        onset.m.load_model(str(folder / "onset.cbm"))
+        onset.classes = np.asarray(onset.m.classes_, int).ravel()
+        duration = CatBoostRegressor(thread_count=cfg.THREADS)
+        duration.load_model(str(folder / "duration.cbm"))
+        return onset, duration, ix
     onset = OnsetModel().fit(x, train.target_onset.to_numpy()[ix].astype(int))
     duration = fit_duration(x, train.target_hours.to_numpy(float)[ix])
     onset.m.save_model(str(folder / "onset.cbm"))
@@ -1036,14 +1072,18 @@ def _refit_champion(s, champion, folder):
         raise ValueError("Для финального обучения и Platt необходимы наблюдения обоих классов")
     encoder = Encoder(train)
     xt = encoder(train)
-    model = MODELS[champion]().fit(xt, train.target_any.to_numpy(int))
-    calibrator = Platt().fit(_predict_batches(model, lambda p: p, encoder(cal), champion + " Refit Calibration"), cal.target_any.to_numpy(int))
     weights = folder / "forecast"
     if weights.exists():
         import shutil
         shutil.rmtree(weights)
     weights.mkdir()
-    model.save(weights)
+    if cfg.FAST_IN_MEMORY:
+        from .isolated_models import fit_saved
+        model = fit_saved(champion, xt, train.target_any.to_numpy(int), weights)
+    else:
+        model = MODELS[champion]().fit(xt, train.target_any.to_numpy(int))
+        model.save(weights)
+    calibrator = Platt().fit(_predict_batches(model, lambda p: p, encoder(cal), champion + " Refit Calibration"), cal.target_any.to_numpy(int))
     onset, duration, _ = _fit_auxiliary(train, xt, weights)
     refit = {"champion": champion, "train": describe_split(train, first, end, count),
              "calibration": describe_split(cal, cal_start, s.asof, cal_count),
@@ -1121,9 +1161,13 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         raise ValueError("В Train и двух частях Calibration нужны оба класса.")
     log.info("ML: кодирование признаков Train, Calibration, Selection и сетки")
     encode = Encoder(s.train)
-    x = {k: encode(getattr(s, k)) for k in (*y, "current", "planned")}
     test_x = s.test_grid.to_pandas()
-    x["test"] = encode(test_x)
+    if cfg.FAST_IN_MEMORY:
+        # Keep only the test matrix needed later for auxiliary inference/SHAP.
+        x = {"test": encode(test_x)}
+    else:
+        x = {k: encode(getattr(s, k)) for k in (*y, "current", "planned")}
+        x["test"] = encode(test_x)
     prior = float(y["train"].mean())
     threshold = mt.cost_threshold(cfg.COST_FP, cfg.COST_FN)
 
@@ -1139,6 +1183,24 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         run_id = uuid.uuid4().hex
         folder = cfg.ART / run_id
         folder.mkdir(parents=True)
+    shared = None
+    if cfg.FAST_IN_MEMORY:
+        import shutil
+        from . import isolated_models as iso
+        shared = cfg.PROCESSED / "ml-work" / run_id
+        if shared.exists():
+            shutil.rmtree(shared)
+        shared.mkdir(parents=True)
+        for k in (*y, "planned"):
+            lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB)
+            log.info("ML: общая матрица %s (%s строк)", k, f"{len(getattr(s, k)):,}")
+            iso.write_matrix(shared / (k + ".arrow"), encode(getattr(s, k)), y.get(k))
+        iso.write_matrix(shared / "test.arrow", x["test"])
+        cfg.atomic_json(shared / "config.json", {"prior": prior})
+        gc.collect()
+        timer.add("Подготовка общих матриц", "Float32/Int32 Arrow IPC, один снимок для всех моделей",
+                  "Train, Platt, Selection, Test, Forecast", "processed/ml-work (временно)",
+                  sum(len(v) for v in y.values()) + len(test_x) + len(s.planned))
     calibrators, cal_p, planned_p, test_p, table = {}, {}, {}, {}, []
     fitted_keys = []
     best_model, best_key, best_cost = None, None, float("inf")
@@ -1152,7 +1214,32 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB if cfg.FULL_DATASET else 0)
         saved = state["models"].get(key) if state else None
         weight = folder / FILES[key]
-        if saved and weight.is_file() and weight.stat().st_size == saved["size"] and lm.file_hash(weight) == saved["sha256"]:
+        reusable = bool(saved and weight.is_file() and weight.stat().st_size == saved["size"] and lm.file_hash(weight) == saved["sha256"])
+        if cfg.FAST_IN_MEMORY:
+            iso.invoke("candidate", key, shared, folder, *(["--reuse"] if reusable else []))
+            result = cfg.read_json(shared / "result.json")
+            train_seconds = saved["seconds"] if reusable else result["seconds"]
+            if not reusable and state is not None:
+                lm.mark_fit(state, key, weight, train_seconds)
+            with np.load(shared / "prediction.npz") as values:
+                cal_p[key], test_p[key], planned_p[key] = values["cal"], values["test"], values["forecast"]
+            (shared / "prediction.npz").unlink()
+            (shared / "result.json").unlink()
+            calibrators[key] = Platt.from_params(result["platt"])
+            validation = result["validation"]
+            row = {"key": key, "name": cls.name, "kind": "model", "validation": validation,
+                   "train_seconds": round(train_seconds, 2), "size_bytes": weight.stat().st_size,
+                   "inference_ms_per_1000": result["inference_ms_per_1000"]}
+            fitted_keys.append(key)
+            table.append(row)
+            timer.add(f"Модель · {cls.name}", "Fit → Platt → Selection → Test → Forecast; exit subprocess",
+                      "Общие матрицы полного датасета", FILES[key], len(y["train"]))
+            if validation["cost_per_1000"] < best_cost:
+                best_key, best_cost = key, validation["cost_per_1000"]
+            log.info("ML [%d/%d] %s: Selection Cost=%.4f, fit %.1f с; процесс завершён",
+                     index, len(candidates), cls.name, validation["cost_per_1000"], train_seconds)
+            continue
+        if reusable:
             item = restore_explainer(folder, key)
             train_seconds = saved["seconds"]
             log.info("Checkpoint: %s восстановлен, тест/калибровка пересчитываются", key)
@@ -1237,9 +1324,17 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer.add("Оценка ML Test", "Исторические снимки 1–30 дней, модель зафиксирована на Selection",
               "Test", "scored_test.parquet", len(p) * len(test_p))
     log.info("ML: оценка моделей начала и длительности дефицита на ML Test")
-    onset, duration, cap = _fit_auxiliary(s.train, x["train"], folder)
+    if cfg.FAST_IN_MEMORY:
+        xt, _ = iso.read_matrix(shared / "train.arrow")
+        onset, duration, cap = _fit_auxiliary(s.train, xt, folder)
+        del xt
+        shutil.rmtree(shared)
+
+    else:
+        onset, duration, cap = _fit_auxiliary(s.train, x["train"], folder)
     if cfg.FULL_DATASET:
-        del x["train"], x["calibration"], x["selection"], x["planned"]
+        for k in ("train", "calibration", "selection", "planned"):
+            x.pop(k, None)
         gc.collect()
     dist_test = None
     hit = y["test"] == 1
@@ -1412,7 +1507,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "importance": sorted(({"feature": f, "value": float(v)}
                               for f, v in zip(FEATURES, importance)),
                              key=lambda r: -r["value"])[:15],
-        "training": {"full_dataset": cfg.FULL_DATASET, "split_policy": "chronological_full_target_approx_80_10_10" if cfg.FULL_DATASET else "chronological_80_10_10", "train_batch": cfg.TRAIN_BATCH, "sgd_epochs": cfg.SGD_EPOCHS, "random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
+        "training": {"full_dataset": cfg.FULL_DATASET, "fast_in_memory": cfg.FAST_IN_MEMORY, "split_policy": "chronological_full_target_approx_80_10_10" if cfg.FULL_DATASET else "chronological_80_10_10", "train_batch": cfg.TRAIN_BATCH, "sgd_epochs": cfg.SGD_EPOCHS, "random_forest": random_forest, "iterations": cfg.ITERATIONS, "threads": cfg.THREADS, "seed": cfg.SEED,
                      "train_cap": s.info["train"]["rows"] if cfg.FULL_DATASET else cfg.TRAIN_CAP, "sampling_caps_applied": not cfg.FULL_DATASET, "eval_cap": max(s.info["test"]["rows"], s.info["calibration"]["rows"]) if cfg.FULL_DATASET else cfg.EVAL_CAP,
                      "features": len(FEATURES), "predict_batch": cfg.PREDICT_BATCH},
         "cities": sorted(map(int, cur.city_id.unique())),
@@ -1440,6 +1535,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                   "Test, Selection, Forecast, ресурсы моделей", f"{cfg.DATABASE}.ml_model_metrics",
                   count, kind="storage")
     report["stages"] = [*meta["stages"], *timer.rows]
+    timer.probe.close()
     os.replace(pending_test, cfg.PROCESSED / "scored_test.parquet")
     atomic_json(cfg.ART / "report.json", report)
     if state is not None:

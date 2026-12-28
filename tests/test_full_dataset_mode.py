@@ -34,11 +34,11 @@ def fixture(days=110):
 
 class FullModeTests(unittest.TestCase):
     def setUp(self):
-        self.old = c.FULL_DATASET, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS
-        c.FULL_DATASET, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS = True, 0, 3, 2, 2
+        self.old = c.FULL_DATASET, c.FAST_IN_MEMORY, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS
+        c.FULL_DATASET, c.FAST_IN_MEMORY, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS = True, False, 0, 3, 2, 2
 
     def tearDown(self):
-        c.FULL_DATASET, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS = self.old
+        c.FULL_DATASET, c.FAST_IN_MEMORY, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS = self.old
 
     def test_full_targets(self):
         frame = fixture()
@@ -122,6 +122,63 @@ class FullModeTests(unittest.TestCase):
                 self.assertFalse((raw/"temporary").exists())
                 self.assertTrue((folder/"analytics_month.parquet").is_file())
                 self.assertTrue((art/"cleanup.json").is_file())
+
+    def test_fast_cleanup_archives_daily_before_truncate(self):
+        from unittest.mock import patch, MagicMock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data, art = root / "data", root / "models/artifacts"
+            raw, processed = data / "raw", data / "processed"
+            folder = art / "run"
+            for target in (raw, processed/"daily", data/"spark-temp", folder/"forecast"):
+                target.mkdir(parents=True)
+            pl.DataFrame({"dt": [date(2025, 1, 1)], "store_id": [1], "product_id": [2],
+                          "sales": [.5], "oos_hours": [1], "activity": [0]}).write_parquet(processed/"daily/part.parquet")
+            c.atomic_json(folder/"model.json", {"files": {"catboost": "catboost.cbm"}, "refit": {"file": "forecast/catboost.cbm"}})
+            for name in ("catboost.cbm", "forecast/catboost.cbm", "forecast/onset.cbm",
+                         "forecast/duration.cbm", "model_metrics_full.csv", "forecast_metrics.csv",
+                         "month_forecasts.parquet", "analytics_month.parquet", "recovery_profile.json"):
+                (folder/name).write_bytes(b"1")
+            c.atomic_json(art/"spark.json", {"quality": {"rows_valid": 1}, "hourly_rows": 24})
+            report = {"run_id": "run", "training": {"full_dataset": True, "fast_in_memory": True}, "warehouse": True}
+            fake = MagicMock()
+            def check_archive(command):
+                self.assertEqual(c.read_json(art/"report.json")["history_artifact"], "history_daily")
+                self.assertEqual(pl.read_parquet(folder/"history_daily/part.parquet").height, 1)
+            fake.__enter__.return_value.command.side_effect = check_archive
+            with patch.multiple(c, ROOT=root, RAW=raw, PROCESSED=processed, DATA=data, ART=art,
+                                CLEANUP_AFTER_SUCCESS=True), patch.object(c, "clickhouse", return_value=fake):
+                lm.finish_cleanup(report, {"run_id": "run", "forecast": {"checked_metrics": ["n"]}})
+                self.assertFalse((processed/"daily").exists())
+                self.assertTrue((folder/"history_daily/part.parquet").exists())
+                self.assertEqual(fake.__enter__.return_value.command.call_count, 4)
+
+    def test_fast_process_candidate(self):
+        import os
+        from unittest.mock import patch
+        from scripts import isolated_models as iso
+        frame = fixture(120)
+        rows, _ = m.full_training_block(frame.lazy(), frame["dt"].min(), frame["dt"].max())
+        enc = m.Encoder(rows)
+        x, y = enc(rows), rows.target_any.to_numpy(int)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); shared = root/"shared"; folder = root/"weights"
+            shared.mkdir(); folder.mkdir()
+            env = {"PROJECT_ROOT": str(root), "FULL_DATASET": "1", "FAST_IN_MEMORY": "1",
+                   "ML_ITERATIONS": "3", "ML_THREADS": "2", "ML_SGD_EPOCHS": "2", "MIN_FREE_DISK_GB": "0"}
+            with patch.dict(os.environ, env):
+                for key in ("train", "calibration", "selection", "test", "planned"):
+                    iso.write_matrix(shared/(key+".arrow"), x, y if key in ("train", "calibration", "selection") else None)
+                c.atomic_json(shared/"config.json", {"prior": float(y.mean())})
+                iso.invoke("candidate", "catboost", shared, folder)
+                self.assertTrue((folder/m.FILES["catboost"]).is_file())
+                result = c.read_json(shared/"result.json")
+                self.assertGreaterEqual(result["seconds"], 0)
+                with np.load(shared/"prediction.npz") as predictions:
+                    expected = m.Platt.from_params(result["platt"])(m.restore_explainer(folder, "catboost").raw(x))
+                    np.testing.assert_allclose(predictions["test"], expected, atol=1e-10)
+                iso.invoke("candidate", "catboost", shared, folder, "--reuse")
+                self.assertIsNone(c.read_json(shared/"result.json")["seconds"])
 
     def test_complete_research_small_fixture(self):
         from unittest.mock import patch

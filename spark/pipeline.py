@@ -8,6 +8,7 @@ import math
 import time
 from scripts import storage as cfg
 from scripts import low_memory as lm
+from scripts.resources import StageProbe
 from datetime import timedelta
 from scripts.storage import atomic_json, check_manifest, raw_files
 from scripts.storage import DATA, SPARK_STATE
@@ -118,12 +119,13 @@ class StageLog:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self._t = time.perf_counter()
+        self.probe = StageProbe(cfg.ROOT)
 
     def add(self, stage, expression, inputs, output, rows=None) -> None:
         now = time.perf_counter()
         self.rows.append({"stage": stage, "kind": "spark", "expression": expression,
                           "inputs": inputs, "output": output, "rows": rows,
-                          "seconds": round(now - self._t, 3)})
+                          "seconds": round(now - self._t, 3), "resources": self.probe.take()})
         log.info("%s: %.1f с", stage, now - self._t)
         self._t = now
 
@@ -157,15 +159,16 @@ def prepare(mode: str = "real") -> dict:
                    quality["rows_valid"])
 
         hourly_rows = quality["rows_valid"] * 24
-        log.info("Spark: запись %s почасовых строк и дневных фактов", f"{hourly_rows:,}")
+        log.info("Spark: дневные факты и %s почасовых наблюдений%s", f"{hourly_rows:,}", " (агрегируются без записи)" if cfg.FAST_IN_MEMORY else "")
         _write_facts(daily, F)
-        stages.add("Разворот по часам", "posexplode(arrays_zip(hours_sale, hours_stock_status))",
-                   "hours_sale, hours_stock_status", "processed/hourly, processed/daily",
-                   hourly_rows)
+        stages.add("Дневные факты" if cfg.FAST_IN_MEMORY else "Разворот по часам",
+                   "sum(hours_sale), sum(hours_stock_status)" if cfg.FAST_IN_MEMORY else "posexplode(arrays_zip(hours_sale, hours_stock_status))",
+                   "hours_sale, hours_stock_status", "processed/daily" if cfg.FAST_IN_MEMORY else "processed/hourly, processed/daily",
+                   quality["rows_valid"] if cfg.FAST_IN_MEMORY else hourly_rows)
 
         log.info("Spark: оконные признаки, лаги и метки")
         path = str(cfg.PROCESSED / "features")
-        if cfg.FULL_DATASET:
+        if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
             bounds = daily.agg(F.min("dt").alias("first"), F.max("dt").alias("last")).first()
             # 27-day history + 1-day label margin preserve the existing windows.
             for i, (lo, hi) in enumerate(lm.intervals(bounds["first"], bounds["last"], 31)):
@@ -189,7 +192,7 @@ def prepare(mode: str = "real") -> dict:
         log.info("Spark: агрегаты EDA по часам, городам и категориям")
         eda = _eda(spark, daily, features, F)
         stages.add("Профили для интерфейса", "avg(oos) GROUP BY hour, city_id, month",
-                   "processed/hourly", "artifacts/eda.json", None)
+                   "Дневные массивы (почасовой aggregate без Parquet)" if cfg.FAST_IN_MEMORY else "processed/hourly", "artifacts/eda.json", hourly_rows if cfg.FAST_IN_MEMORY else None)
 
         meta = {
             "source": mode, "dataset": cfg.DATASET_REPO if mode == "real" else "synthetic",
@@ -203,6 +206,7 @@ def prepare(mode: str = "real") -> dict:
         atomic_json(cfg.ART / "spark.json", meta)
         return meta
     finally:
+        stages.probe.close()
         monitor.stop()
         spark.stop()
 
@@ -219,7 +223,7 @@ def _validate(source, F, StorageLevel):
     )
     for column in cfg.IDS:
         ok = ok & F.col(column).isNotNull() & (F.col(column) >= 0)
-    d = d.withColumn("_ok", F.coalesce(ok, F.lit(False))).persist(StorageLevel.DISK_ONLY)
+    d = d.withColumn("_ok", F.coalesce(ok, F.lit(False))).persist(StorageLevel.MEMORY_AND_DISK if cfg.FAST_IN_MEMORY else StorageLevel.DISK_ONLY)
     log.info("DQ: подсчёт исходных и невалидных строк")
     counts = d.agg(F.count("*").alias("total"), F.sum((~F.col("_ok")).cast("long")).alias("invalid")).first()
     total, invalid = counts["total"], counts["invalid"] or 0
@@ -243,7 +247,7 @@ def _validate(source, F, StorageLevel):
         "oos_today",
         F.expr(f"aggregate(slice(hours_stock_status, {cfg.OPEN_HOUR + 1}, "
                f"{len(cfg.OPEN_HOURS)}), 0, (a, x) -> a + int(x))"),
-    ).persist(StorageLevel.DISK_ONLY)
+    ).persist(StorageLevel.MEMORY_AND_DISK if cfg.FAST_IN_MEMORY else StorageLevel.DISK_ONLY)
     log.info("DQ: подсчёт чистых строк и расхождений счётчика")
     counts = clean.agg(F.count("*").alias("n"), F.sum(F.when(F.col("oos_today") != F.col("stock_hour6_22_cnt"), 1).otherwise(0)).alias("mismatch")).first()
     n, mismatch = counts["n"], counts["mismatch"] or 0
@@ -318,10 +322,10 @@ def _write_facts(d, F) -> None:
          else F.col("oos_today")).cast("short").alias("oos_hours"),
         F.coalesce("discount", F.lit(1.0)).cast("float").alias("discount"),
         F.coalesce("activity_flag", F.lit(0)).cast("short").alias("activity"))
-    for name, frame in (("hourly", hourly), ("daily", daily)):
+    for name, frame in ((("daily", daily),) if cfg.FAST_IN_MEMORY else (("hourly", hourly), ("daily", daily))):
         log.info("Spark: запись processed/%s", name)
         # Раздел «месяц + город»: разбивка по дням дала бы десятки тысяч мелких файлов.
-        if cfg.FULL_DATASET:
+        if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
             months = [r.month for r in base.select("month").distinct().orderBy("month").collect()]
             for i, month in enumerate(months):
                 lm.check_disk(cfg.ROOT, cfg.MIN_FREE_DISK_GB)
@@ -454,11 +458,31 @@ def _eda(spark, daily, features, F) -> dict:
     # Дневные агрегаты EDA используют то же 24-часовое окно, что и история.
     if cfg.TARGET_WINDOW == "cycle":
         daily = daily.withColumn("oos_today", F.expr("aggregate(hours_stock_status, 0, (a, x) -> a + int(x))"))
-    hourly = spark.read.parquet(str(cfg.PROCESSED / "hourly"))
-    curve = hourly.groupBy("hour").agg(
-        F.avg("oos").alias("rate"),
-        F.avg(F.when(F.col("oos") == 0, F.col("sales"))).alias("sales")).orderBy("hour").collect()
-    city = hourly.groupBy("city_id", "hour").agg(F.avg("oos").alias("rate")).collect()
+    if cfg.FAST_IN_MEMORY:
+        # Same hourly denominators, no 190M-row materialized table or CH insert.
+        from pyspark.sql import Row
+        hourly = (daily.select("city_id", F.posexplode(F.arrays_zip("hours_sale", "hours_stock_status")).alias("hour", "v"))
+                  .select("city_id", "hour", F.col("v.hours_sale").cast("float").alias("sales"),
+                          F.col("v.hours_stock_status").cast("short").alias("oos")))
+        groups = hourly.groupBy("city_id", "hour").agg(
+            F.count("*").alias("n"), F.sum("oos").alias("events"),
+            F.count(F.when(F.col("oos") == 0, 1)).alias("available"),
+            F.sum(F.when(F.col("oos") == 0, F.col("sales"))).alias("sales")).collect()
+        totals = [[0, 0, 0, 0.] for _ in range(24)]
+        city = []
+        for r in groups:
+            n, events, available, sales = r.n, r.events, r.available, r.sales or 0.
+            city.append(Row(city_id=r.city_id, hour=r.hour, rate=events / n))
+            t = totals[r.hour]
+            t[0] += n; t[1] += events; t[2] += available; t[3] += sales
+        curve = [Row(hour=h, rate=events/n, sales=sales/available if available else None)
+                 for h, (n, events, available, sales) in enumerate(totals) if n]
+    else:
+        hourly = spark.read.parquet(str(cfg.PROCESSED / "hourly"))
+        curve = hourly.groupBy("hour").agg(
+            F.avg("oos").alias("rate"),
+            F.avg(F.when(F.col("oos") == 0, F.col("sales"))).alias("sales")).orderBy("hour").collect()
+        city = hourly.groupBy("city_id", "hour").agg(F.avg("oos").alias("rate")).collect()
     cities: dict[int, list] = {}
     for r in city:
         cities.setdefault(int(r["city_id"]), [0.0] * 24)[int(r["hour"])] = round(r["rate"], 5)

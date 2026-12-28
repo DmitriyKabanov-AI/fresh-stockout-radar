@@ -70,6 +70,7 @@ ITERATIONS = int(os.getenv("ML_ITERATIONS", "350"))
 PREDICT_BATCH = max(1, int(os.getenv("ML_PREDICT_BATCH", "100000")))
 # Full-data mode is explicit; old sampled mode remains available.
 FULL_DATASET = os.getenv("FULL_DATASET", "0").lower() in {"1", "true", "yes"}
+FAST_IN_MEMORY = FULL_DATASET and os.getenv("FAST_IN_MEMORY", "0").lower() in {"1", "true", "yes"}
 TRAIN_BATCH = max(1000, int(os.getenv("ML_TRAIN_BATCH", "50000")))
 FULL_CHUNK_DAYS = max(1, int(os.getenv("FULL_CHUNK_DAYS", "7")))
 SGD_EPOCHS = max(1, int(os.getenv("ML_SGD_EPOCHS", "10")))
