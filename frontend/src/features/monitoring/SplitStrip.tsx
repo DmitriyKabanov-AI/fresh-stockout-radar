@@ -7,14 +7,18 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
   const parts = splitParts(report.splits);
   const total = parts.reduce((sum, p) => sum + p.rows, 0);
   const features = report.training.features;
-  const dataset = report.source === 'demo' ? 'FreshRetailNet-LT · синтетика' : report.dataset;
   return (
     <div className="split-strip num">
       <div className="pill-row">
-        <span className="pill">
-          <Database size={14} aria-hidden />
-          {dataset}
-        </span>
+        {report.source === 'demo' ? (
+          <span className="pill">
+            <Database size={14} aria-hidden />
+            FreshRetailNet-LT · синтетика
+          </span>
+        ) : (
+          <a className="text-leaf underline" href={'https://huggingface.co/datasets/' + report.dataset}
+            target="_blank" rel="noreferrer">FreshRetailNet-LT</a>
+        )}
         {validRows != null && (
           <span className="pill" title={number(validRows) + ' строк после проверки'}>
             {compact(validRows)} строк после проверки

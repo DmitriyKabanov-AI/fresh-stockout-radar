@@ -61,7 +61,7 @@ it('показывает месячную точность выбранной м
 it('на странице моделей выбор закрытого месяца не связан с ML Test; шкала выборок не дублируется', async () => {
   const user = userEvent.setup();
   const day = { ...old.holdout!.daily_by_model[first.key][0], date: holdout.first };
-  const fullRun: Report = { ...run, holdout: { ...holdout, daily_by_model: {
+  const fullRun: Report = { ...run, source: 'real', dataset: 'Dingdong-Inc/FreshRetailNet-LT', holdout: { ...holdout, daily_by_model: {
     [working.key]: [{ ...day, matched_expected: 42.5 }],
     [leader.key]: [{ ...day, matched_expected: 99.5 }],
   }}};
@@ -96,6 +96,17 @@ it('на странице моделей выбор закрытого меся�
   ]) {
     expect(screen.queryByRole('heading', {name: title})).not.toBeInTheDocument();
   }
-  expect(screen.getByRole('heading', {name: 'Как определяется дефицит'})).toBeInTheDocument();
+  const deficit = within(screen.getByRole('region', {name: 'Час начала и длительность дефицита'}));
+  expect(deficit.getByRole('heading', {name: 'Как определяется дефицит'})).toBeInTheDocument();
+  expect(deficit.getByText('Дни с дефицитом за цикл')).toBeInTheDocument();
+  expect(deficit.getByText('Ошибка спроса, WAPE')).toBeInTheDocument();
+  expect(screen.queryByRole('region', {name: 'Как определяется дефицит'})).not.toBeInTheDocument();
+  const datasetLink = screen.getAllByRole('link', {name: 'FreshRetailNet-LT'});
+  expect(datasetLink).toHaveLength(1);
+  expect(datasetLink[0]).toHaveAttribute('href', 'https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-LT');
+  expect(datasetLink[0].closest('.pill-row')).not.toBeNull();
+  const dataHeader = screen.getByRole('heading', {name: 'Данные обучения и расчёт'}).closest('header')!;
+  expect(dataHeader.querySelector('.page-subtitle')).toBeNull();
+  expect(screen.queryByRole('link', {name: 'Этапы Spark'})).not.toBeInTheDocument();
   expect(screen.getByRole('heading', {name: 'Spark · Как это считалось'})).toBeInTheDocument();
 });

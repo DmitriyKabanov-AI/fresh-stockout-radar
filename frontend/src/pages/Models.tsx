@@ -19,6 +19,7 @@ export default function Models() {
   const { data: eda } = useEda(report.run_id);
   const s = eda?.spark;
   const q = s?.quality;
+  const cycle = report.target_window === 'cycle';
   const [choice, setChoice] = useState<ModelChoice>();
   const champion = report.models.find((m) => m.key === report.champion) ?? report.models[0];
   const active = activeModel(report, choice);
@@ -126,7 +127,8 @@ export default function Models() {
             </Panel>
           )}
         </div>
-        <Panel title="Час начала и длительность дефицита" note="Насколько модель точнее простого правила.">
+        <Panel title="Час начала и длительность дефицита" note="Насколько модель точнее простого правила."
+          action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Контрольный интервал'}</span>}>
           <Facts
             className="grid-cols-2 lg:grid-cols-5"
             items={[
@@ -149,6 +151,27 @@ export default function Models() {
               ['Ошибка спроса, WAPE', percent(demand.wape), 'по часам, когда товар был в наличии'],
             ]}
           />
+          {s && (
+            <div className="mt-4 border-t border-line pt-4">
+              <h3 className="mb-3 text-sm font-semibold text-ink">Как определяется дефицит</h3>
+              <div className="grid gap-5 md:grid-cols-2">
+                <p className="text-sm text-muted">
+                  На дату отсечения модель оценивает риск того, что товар будет отсутствовать хотя бы час
+                  {cycle
+                    ? ' с 00:00 до 23:59 прогнозируемого календарного дня (24 часа).'
+                    : ' с 06:00 до 22:00 прогнозируемого дня.'}{' '}
+                  Если в ряду нет нужного дня, строка пропускается при обучении.
+                </p>
+                <Facts
+                  className="grid-cols-2"
+                  items={[
+                    ['Дни с дефицитом за цикл', percent(s.prevalence.cycle, 1)],
+                    ['Интервал 06:00–22:00', percent(s.prevalence.open, 1)],
+                  ]}
+                />
+              </div>
+            </div>
+          )}
         </Panel>
         <section id="training-data" className="pt-2"><Data /></section>
       </div>

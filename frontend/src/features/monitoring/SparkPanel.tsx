@@ -70,51 +70,54 @@ function Stages({ stages, total, runId }: { stages: ResourceStage[]; total: numb
         <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
       </div>
     </div>
-    {measured ? <>
-      <p className="mt-2 mb-3 text-xs text-muted">CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
+    {measured && (
+      <p className="mt-2 mb-3 text-xs text-muted">Длина полосы — относительно самого долгого этапа. CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
         диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.</p>
-      <div className="overflow-x-auto">
-        <table className="spark-sql w-full min-w-[1050px]" aria-label="Ресурсы и время по этапам">
-          <thead><tr>
-            <th>Этап</th><th>Время</th><th>Строк</th><th>CPU сред. / пик</th>
-            <th>RAM пик</th><th>RAM конец</th><th>Диск + пик</th><th>Свободно в конце</th>
-          </tr></thead>
-          <tbody>{rows.map(s => <tr key={s.index}>
-            <td><details><summary>{s.stage}</summary>
-              <div className="text-xs text-muted mt-2">{KIND[s.kind]} · {s.inputs} → {s.output}<p>{s.expression}</p></div>
-            </details></td>
-            <td title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</td>
-            <td>{s.rows == null ? '—' : number(s.rows)}</td>
-            <td>{cpu(s.resources?.cpu_avg_pct)} / {cpu(s.resources?.cpu_peak_pct)}</td>
-            <td>{gib(s.resources?.ram_peak_bytes)}</td><td>{gib(s.resources?.ram_end_bytes)}</td>
-            <td title="Максимальное уменьшение свободного места относительно начала этапа">{diskDelta(s.resources)}</td>
-            <td>{gib(s.resources?.disk_end_free_bytes)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </> : <div className="spark-list">
+    )}
+    <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
       {rows.map(s => {
         const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
-        return <details key={s.index} className="spark-stage">
-          <summary className="spark-summary" title={s.stage}>
-            <span className="spark-stage-name">{s.stage}</span>
-            <span className="spark-track" aria-hidden="true">
-              <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
-            </span>
-            <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
-          </summary>
-          <div className="spark-detail">
-            <p><b>{s.stage}</b> · {KIND[s.kind]}{s.rows != null && <> · {number(s.rows)} строк</>}
-              {total > 0 && timed(s.seconds) && <> · {percent(s.seconds / total, 2)} времени</>}</p>
-            <dl>
-              <div><dt>Вход</dt><dd>{s.inputs}</dd></div>
-              <div><dt>Формула</dt><dd><code>{s.expression}</code></dd></div>
-              <div><dt>Выход</dt><dd>{s.output}</dd></div>
-            </dl>
+        return (
+          <div key={s.index} role="listitem" className={measured ? 'spark-resource-row border-b border-line/60 py-1.5' : 'spark-resource-row'}>
+            <details className="spark-stage">
+              <summary className="spark-summary" title={s.stage}>
+                <span className="spark-stage-name">{s.stage}</span>
+                <span className="spark-track" aria-hidden="true">
+                  <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+                </span>
+                <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
+              </summary>
+              <div className="spark-detail">
+                <p><b>{s.stage}</b> · {KIND[s.kind]}{s.rows != null && <> · {number(s.rows)} строк</>}
+                  {total > 0 && timed(s.seconds) && <> · {percent(s.seconds / total, 2)} времени</>}</p>
+                <dl>
+                  <div><dt>Вход</dt><dd>{s.inputs}</dd></div>
+                  <div><dt>Формула</dt><dd><code>{s.expression}</code></dd></div>
+                  <div><dt>Выход</dt><dd>{s.output}</dd></div>
+                </dl>
+              </div>
+            </details>
+            {measured && (
+              <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-2 px-3 pt-1 pb-1.5 text-xs">
+                {[
+                  ['Строк', s.rows == null ? '—' : number(s.rows)],
+                  ['CPU сред. / пик', cpu(s.resources?.cpu_avg_pct) + ' / ' + cpu(s.resources?.cpu_peak_pct)],
+                  ['RAM пик', gib(s.resources?.ram_peak_bytes)],
+                  ['RAM конец', gib(s.resources?.ram_end_bytes)],
+                  ['Диск + пик', diskDelta(s.resources)],
+                  ['Свободно в конце', gib(s.resources?.disk_end_free_bytes)],
+                ].map(([label, amount]) => (
+                  <div key={label} className="min-w-0" title={label === 'Диск + пик' ? 'Максимальное уменьшение свободного места относительно начала этапа' : undefined}>
+                    <dt className="text-muted">{label}</dt>
+                    <dd className="num mt-0.5 font-medium text-ink break-words">{amount}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
-        </details>;
+        );
       })}
-    </div>}
+    </div>
     {!measured && <p className="mt-3 text-xs text-muted">Замеры CPU, RAM и диска появятся после нового расчёта.</p>}
   </div>;
 }
