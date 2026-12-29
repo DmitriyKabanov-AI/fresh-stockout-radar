@@ -4059,7 +4059,7 @@ export function ModelPicker({
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\ModelTable.tsx
-### SIZE: 12475 B   MODIFIED: 2026-12-27 23:26:50
+### SIZE: 12582 B   MODIFIED: 2026-12-29 12:22:55
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -4068,7 +4068,7 @@ import { ripple } from '../../components/ui';
 import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
-import { CsvButton, PanelIcon } from './ReportTools';
+import { ExcelButton, PanelIcon } from './ReportTools';
 import { COLUMNS, comparisonRows, missingMetric, show, sortModels, value, relativeCost, visibleColumns, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
@@ -4187,7 +4187,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
     setReverse(key === sort && !reverse);
     setSort(key);
   };
-  const csv = () => [
+  const exportRows = () => [
     [
       'Модель',
       'Тип',
@@ -4263,7 +4263,8 @@ export function ModelTable({ report, selected, onSelect }: Props) {
           >
             {all ? 'Свернуть' : 'Все метрики'}
           </button>
-          <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
+          <ExcelButton label="Скачать все метрики в Excel" name={'models-' + report.run_id} rows={exportRows}
+            options={{ sheetName: 'Метрики моделей', freezeColumns: 1 }} />
         </div>
       </div>
       <div ref={wrap} className="mc-table-wrap" tabIndex={0}
@@ -4488,9 +4489,208 @@ export function SegmentTable({ report }: { report: Report }) {
 
 
 ════════════════════════════════════════════════════════════════════════
-### FILE: src\features\monitoring\ReportTools.tsx
-### SIZE: 2056 B   MODIFIED: 2026-12-21 01:41:01
+### FILE: src\features\monitoring\reportExcel.ts
+### SIZE: 11602 B   MODIFIED: 2026-12-29 12:22:54
 ════════════════════════════════════════════════════════════════════════
+
+/** XLSX-экспорт отчётов ML/Spark: статические значения, оформление и фильтры без новых зависимостей. */
+export type ReportCell = string | number | null | undefined;
+export interface ReportWorkbookOptions {
+  sheetName: string;
+  freezeColumns?: number;
+}
+
+const encoder = new TextEncoder();
+const xmlHead = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const pkgNs = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const esc = (s: string) => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+  let n = i;
+  for (let j = 0; j < 8; j++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(data: Uint8Array) {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** ZIP STORE — стандартный контейнер XLSX. Имена частей ASCII, контрольная сумма CRC32. */
+function zip(parts: Record<string, string>): Uint8Array<ArrayBuffer> {
+  const local: Uint8Array[] = [], central: Uint8Array[] = [];
+  let offset = 0, centralSize = 0;
+  for (const [path, content] of Object.entries(parts)) {
+    const name = encoder.encode(path), bytes = encoder.encode(content), crc = crc32(bytes);
+    const header = new Uint8Array(30 + name.length);
+    const h = new DataView(header.buffer);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true);
+    h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, bytes.length, true); h.setUint32(22, bytes.length, true);
+    h.setUint16(26, name.length, true); header.set(name, 30);
+    const record = new Uint8Array(46 + name.length);
+    const c = new DataView(record.buffer);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true);
+    c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, bytes.length, true); c.setUint32(24, bytes.length, true);
+    c.setUint16(28, name.length, true); c.setUint32(42, offset, true); record.set(name, 46);
+    local.push(header, bytes); central.push(record);
+    offset += header.length + bytes.length; centralSize += record.length;
+  }
+  const end = new Uint8Array(22), e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(8, central.length, true); e.setUint16(10, central.length, true);
+  e.setUint32(12, centralSize, true); e.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + centralSize + end.length);
+  let pos = 0;
+  for (const chunk of [...local, ...central, end]) { out.set(chunk, pos); pos += chunk.length; }
+  return out;
+}
+
+const border = ['left', 'right', 'top', 'bottom'].map(side =>
+  `<${side} style="thin"><color rgb="FF9AB3AD"/></${side}>`).join('');
+const fills = [
+  '<fill><patternFill patternType="none"/></fill>',
+  '<fill><patternFill patternType="gray125"/></fill>',
+  '<fill><patternFill patternType="solid"><fgColor rgb="FF17634C"/><bgColor indexed="64"/></patternFill></fill>',
+  '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/><bgColor indexed="64"/></patternFill></fill>',
+  '<fill><patternFill patternType="solid"><fgColor rgb="FFF0F6F3"/><bgColor indexed="64"/></patternFill></fill>',
+];
+const bodyXfs = [3, 4].flatMap(fillId => [0, 3, 164, 165].map((numFmtId, i) =>
+  `<xf numFmtId="${numFmtId}" fontId="0" fillId="${fillId}" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="${i===0 ? 'left' : 'right'}" vertical="center" wrapText="1"/></xf>`));
+const styles = xmlHead + `<styleSheet xmlns="${ns}">
+<numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.0000"/><numFmt numFmtId="165" formatCode="0.0000E+00"/></numFmts>
+<fonts count="2">
+<font><sz val="11"/><color rgb="FF17352F"/><name val="Times New Roman"/><family val="1"/></font>
+<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Times New Roman"/><family val="1"/></font>
+</fonts>
+<fills count="${fills.length}">${fills.join('')}</fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${border}<diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="${2+bodyXfs.length}">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+${bodyXfs.join('')}
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+
+// A..Z, AA..AZ, BA...: ML-таблица намного шире 26 столбцов.
+function columnName(index: number) {
+  let n = index + 1, out = '';
+  while (n > 0) { n--; out = String.fromCharCode(65 + n % 26) + out; n = Math.floor(n / 26); }
+  return out;
+}
+
+function numericStyle(v: number) {
+  if (Number.isInteger(v)) return 1;
+  return Math.abs(v) < 0.0001 && v !== 0 ? 3 : 2;
+}
+
+function displayText(v: ReportCell) {
+  if (v == null || (typeof v === 'number' && !Number.isFinite(v))) return '';
+  if (typeof v === 'string') return v;
+  const style = numericStyle(v);
+  if (style === 3) return v.toExponential(4);
+  return v.toLocaleString('ru-RU', { minimumFractionDigits: style === 1 ? 0 : 4, maximumFractionDigits: style === 1 ? 0 : 4 });
+}
+
+// Консервативная оценка ширины Times New Roman в единицах ширины цифры Excel.
+// Длинные формулы и описания переносятся; высота строки учитывает эти переносы.
+function textWidth(s: string) {
+  return Array.from(s).reduce((w, ch) => w + (/^[MWШЩЖЮФ@%]$/u.test(ch) ? 1.5 : /^[ilI.,:; !|]$/u.test(ch) ? 0.6 : 1.1), 0);
+}
+
+function lineCount(s: string, width: number) {
+  const capacity = Math.max(4, width - 3);
+  let lines = 0;
+  for (const paragraph of s.split(/\r\n|\n|\r/)) {
+    // Word wrap, with a fallback for tokens longer than the column.
+    let used = 0, count = 1;
+    for (const token of paragraph.split(/\s+/).filter(Boolean)) {
+      let w = textWidth(token);
+      if (used && used + 1 + w > capacity) { count++; used = 0; }
+      if (w > capacity) {
+        const extra = Math.ceil(w / capacity) - 1;
+        count += extra; w -= extra * capacity;
+      }
+      used += (used ? 1 : 0) + w;
+    }
+    lines += count;
+  }
+  return Math.max(1, lines);
+}
+
+function columnWidths(rows: ReportCell[][], width: number) {
+  return Array.from({ length: width }, (_, c) => {
+    let longest = 0;
+    for (let r = 0; r < rows.length; r++) {
+      const content = displayText(rows[r][c]);
+      const line = Math.max(0, ...content.split(/\r\n|\n|\r/).map(textWidth));
+      longest = Math.max(longest, line + (r === 0 ? 8 : 4)); // запас на кнопку автофильтра
+    }
+    return Math.max(13, Math.min(72, Math.ceil(longest)));
+  });
+}
+
+export function makeReportWorkbook(rows: ReportCell[][], options: ReportWorkbookOptions): Uint8Array<ArrayBuffer> {
+  const count = rows[0]?.length ?? 0;
+  if (!count) throw new Error('В выгрузке отсутствуют заголовки.');
+  if (rows.some(row => row.length !== count)) throw new Error('Неодинаковое количество столбцов в отчёте.');
+  const widths = columnWidths(rows, count);
+  const end = columnName(count - 1) + rows.length;
+  const frozen = Math.min(count - 1, Math.max(0, Math.trunc(options.freezeColumns ?? 1)));
+  const topLeft = columnName(frozen) + '2';
+  const pane = frozen ? 'bottomRight' : 'bottomLeft';
+  const cell = (value: ReportCell, c: number, r: number) => {
+    const n = typeof value === 'number' && Number.isFinite(value);
+    const style = r === 0 ? 1 : 2 + ((r - 1) % 2) * 4 + (n ? numericStyle(value) : 0);
+    const tag = `<c r="${columnName(c)}${r + 1}" s="${style}"`;
+    if (value == null || value === '' || (typeof value === 'number' && !n)) return tag + '/>';
+    if (n) return tag + `><v>${value}</v></c>`;
+    // Inline strings cannot be interpreted as executable formulas by Excel.
+    return tag + ` t="inlineStr"><is><t xml:space="preserve">${esc(String(value))}</t></is></c>`;
+  };
+  const sheetRows = rows.map((row, r) => {
+    const lines = Math.max(1, ...row.map((v, c) => lineCount(displayText(v), widths[c] - (r === 0 ? 4 : 0))));
+    const height = Math.min(409, Math.max(r === 0 ? 30 : 21, lines * 15 + 8));
+    return `<row r="${r+1}" ht="${height}" customHeight="1">${row.map((v, c) => cell(v, c, r)).join('')}</row>`;
+  }).join('');
+  const sheet = xmlHead + `<worksheet xmlns="${ns}"><dimension ref="A1:${end}"/>
+<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ${frozen ? 'xSplit="' + frozen + '" ' : ''}ySplit="1" topLeftCell="${topLeft}" activePane="${pane}" state="frozen"/><selection pane="${pane}" activeCell="${topLeft}" sqref="${topLeft}"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="21"/><cols>${widths.map((w, i) => `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${sheetRows}</sheetData><autoFilter ref="A1:${end}"/></worksheet>`;
+  const name = esc(options.sheetName.replace(/[\\/:?*\[\]]/g, ' ').slice(0, 31) || 'Отчёт');
+  return zip({
+    '[Content_Types].xml': xmlHead + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '_rels/.rels': xmlHead + `<Relationships xmlns="${pkgNs}"><Relationship Id="rId1" Type="${relNs}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': xmlHead + `<workbook xmlns="${ns}" xmlns:r="${relNs}"><bookViews><workbookView/></bookViews><sheets><sheet name="${name}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': xmlHead + `<Relationships xmlns="${pkgNs}"><Relationship Id="rId1" Type="${relNs}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${relNs}/styles" Target="styles.xml"/></Relationships>`,
+    'xl/styles.xml': styles,
+    'xl/worksheets/sheet1.xml': sheet,
+  });
+}
+
+export function downloadReportExcel(name: string, rows: ReportCell[][], options: ReportWorkbookOptions) {
+  const data = makeReportWorkbook(rows, options);
+  const blob = new Blob([data.buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url; link.download = name + '.xlsx';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: src\features\monitoring\ReportTools.tsx
+### SIZE: 2737 B   MODIFIED: 2026-12-29 12:22:55
+════════════════════════════════════════════════════════════════════════
+
+import { downloadReportExcel, type ReportWorkbookOptions } from './reportExcel';
 
 type Cell = string | number | null | undefined;
 
@@ -4535,6 +4735,21 @@ export function CsvButton({ name, label, rows }: { name: string; label: string; 
         <path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" />
       </svg>
       CSV
+    </button>
+  );
+}
+
+export function ExcelButton({ name, label, rows, options }: {
+  name: string; label: string; rows: () => Cell[][]; options: ReportWorkbookOptions;
+}) {
+  return (
+    <button type="button" className="report-tool" aria-label={label} title={label}
+      onClick={() => downloadReportExcel(name, rows(), options)}>
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" />
+      </svg>
+      Excel
     </button>
   );
 }
@@ -4661,16 +4876,16 @@ export function splitParts(splits: Report['splits']) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SparkPanel.tsx
-### SIZE: 17326 B   MODIFIED: 2026-12-29 11:35:21
+### SIZE: 17560 B   MODIFIED: 2026-12-29 12:22:55
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useState } from 'react';
+import { Search, X } from 'lucide-react';
 import { useLinks } from '../../api/client';
 import type { Eda, Report, Stage } from '../../api/types';
-import { Disclosure, Segmented } from '../../components/ui';
+import { Segmented } from '../../components/ui';
 import { compact, duration, number, percent, plural } from '../../lib/format';
-import { CsvButton, PanelIcon } from './ReportTools';
-import { TEST_COLUMNS, show, value } from './modelMetrics';
+import { ExcelButton, PanelIcon } from './ReportTools';
 
 type ResourceSample = {
   ram_start_bytes?: number | null; ram_peak_bytes?: number | null; ram_end_bytes?: number | null;
@@ -4710,13 +4925,42 @@ function clock(value: number) {
   return duration(value);
 }
 
+const KIND_ORDER = ['spark', 'ml', 'storage'] as const;
+const STAGE_METRICS = ['Строк', 'CPU сред. / пик', 'RAM пик', 'RAM конец', 'Диск + пик', 'Свободно в конце'] as const;
+
+function cpuTone(r?: ResourceSample) {
+  const peak = r?.cpu_peak_pct;
+  return typeof peak === 'number' && Number.isFinite(peak)
+    ? peak >= 95 ? 'hot' : peak >= 80 ? 'warn' : 'neutral'
+    : 'neutral';
+}
+
+function ramTone(r?: ResourceSample) {
+  const peak = r?.ram_peak_bytes, limit = r?.ram_limit_bytes;
+  if (typeof peak !== 'number' || typeof limit !== 'number' || !Number.isFinite(peak) || !Number.isFinite(limit) || limit <= 0) return 'neutral';
+  return peak / limit >= 0.9 ? 'hot' : peak / limit >= 0.75 ? 'warn' : 'neutral';
+}
+
 function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
-  const rows = stages.map((s, index) => ({ ...s, index }));
+  const [kind, setKind] = useState<'all' | Stage['kind']>('all');
+  const [query, setQuery] = useState('');
+  const indexed = stages.map((s, index) => ({ ...s, index }));
+  const q = query.trim().toLocaleLowerCase('ru');
+  const rows = indexed.filter(s => (kind === 'all' || kind === s.kind) && (!q || s.stage.toLocaleLowerCase('ru').includes(q)));
   if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
-  const max = Math.max(...rows.map(s => timed(s.seconds) ? s.seconds : 0));
-  const measured = rows.some(s => s.resources);
-  const csv = () => [
+  const max = Math.max(0, ...stages.map(s => timed(s.seconds) ? s.seconds : 0));
+  const total = stages.reduce((sum, s) => sum + (timed(s.seconds) ? s.seconds : 0), 0);
+  const hasTime = stages.some(s => timed(s.seconds));
+  const measured = stages.some(s => s.resources);
+  const filtered = kind !== 'all' || !!q;
+  const kindStats = KIND_ORDER.map(k => {
+    const items = stages.filter(s => s.kind === k);
+    const seconds = items.reduce((sum, s) => sum + (timed(s.seconds) ? s.seconds : 0), 0);
+    return { kind: k, count: items.length, seconds, share: total > 0 ? seconds / total : 0 };
+  });
+  const reset = () => { setKind('all'); setQuery(''); };
+  const exportRows = () => [
     ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход',
       'CPU среднее, % лимита', 'CPU пик выборочный, % лимита', 'RAM начало, байт', 'RAM пик, байт',
       'RAM конец, байт', 'RAM лимит, байт', 'Диск свободно начало, байт',
@@ -4726,138 +4970,98 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
       s.resources?.ram_peak_bytes ?? null, s.resources?.ram_end_bytes ?? null, s.resources?.ram_limit_bytes ?? null,
       s.resources?.disk_start_free_bytes ?? null, s.resources?.disk_min_free_bytes ?? null, s.resources?.disk_end_free_bytes ?? null]),
   ];
-  if (!rows.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
+  if (!stages.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
   return <div className="spark-stages">
     <div className="spark-list-head">
-      <h3>Время по этапам <span className="num">{rows.length}</span></h3>
-      <div className="flex items-center gap-2">
+      <div className="spark-list-title">
+        <h3>Время по этапам <span className="spark-count num" aria-live="polite">{filtered ? rows.length + ' / ' + stages.length : stages.length}</span></h3>
+        <span className="spark-total-badge num" title="Сумма длительностей зафиксированных этапов">Σ {hasTime ? clock(total) : '—'}</span>
+      </div>
+      <div className="spark-stage-controls">
+        <label className="spark-stage-search">
+          <Search size={14} aria-hidden />
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+            aria-label="Фильтр этапов по названию" placeholder="Фильтр этапов" />
+          {query && <button type="button" onClick={() => setQuery('')} aria-label="Очистить фильтр этапов"><X size={14} aria-hidden /></button>}
+        </label>
         <Segmented label="Порядок стадий" value={order} onChange={setOrder}
           options={[{ value: 'time', label: 'По времени' }, { value: 'flow', label: 'По порядку' }]} />
-        <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
+        <ExcelButton label="Скачать этапы расчёта в Excel" name={'stages-' + runId} rows={exportRows}
+          options={{ sheetName: 'Этапы расчёта', freezeColumns: 2 }} />
       </div>
     </div>
-    {measured && (
-      <p className="mt-2 mb-3 text-xs text-muted">Длина полосы — относительно самого долгого этапа. CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
-        диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.</p>
-    )}
-    <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
-      {rows.map(s => {
-        const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
-        return (
-          <div key={s.index} role="listitem" className={measured ? 'spark-resource-row border-b border-line/60 py-1.5' : 'spark-resource-row'}>
-            <div className="spark-summary" title={s.stage}>
-              <span className="spark-stage-name">{s.stage}</span>
-              <span className="spark-track" aria-hidden="true">
-                <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
-              </span>
-              <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
-            </div>
-            {measured && (
-              <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-2 px-3 pt-1 pb-1.5 text-xs">
-                {[
-                  ['Строк', s.rows == null ? '—' : number(s.rows)],
-                  ['CPU сред. / пик', cpu(s.resources?.cpu_avg_pct) + ' / ' + cpu(s.resources?.cpu_peak_pct)],
-                  ['RAM пик', gib(s.resources?.ram_peak_bytes)],
-                  ['RAM конец', gib(s.resources?.ram_end_bytes)],
-                  ['Диск + пик', diskDelta(s.resources)],
-                  ['Свободно в конце', gib(s.resources?.disk_end_free_bytes)],
-                ].map(([label, amount]) => (
-                  <div key={label} className="min-w-0" title={label === 'Диск + пик' ? 'Максимальное уменьшение свободного места относительно начала этапа' : undefined}>
-                    <dt className="text-muted">{label}</dt>
-                    <dd className="num mt-0.5 font-medium text-ink break-words">{amount}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-          </div>
-        );
-      })}
+    <div className="spark-kind-strip">
+      <div className="spark-kind-pills" role="group" aria-label="Фильтр по типу этапа">
+        <button type="button" className="spark-kind-pill" aria-pressed={kind === 'all'} onClick={() => setKind('all')}>
+          Все <b className="num">{stages.length}</b>
+        </button>
+        {kindStats.map(k => <button key={k.kind} type="button" className="spark-kind-pill" aria-pressed={kind === k.kind}
+          onClick={() => setKind(k.kind)} title={KIND[k.kind] + ' · ' + clock(k.seconds) + (total > 0 ? ' (' + percent(k.share, 1) + ')' : '')}>
+          <i className="spark-kind-dot" data-kind={k.kind} aria-hidden="true" />
+          {KIND[k.kind]} <b className="num">{k.count}</b>{total > 0 && <small className="num">{percent(k.share)}</small>}
+        </button>)}
+      </div>
+      {total > 0 && <div className="spark-breakdown" aria-label="Распределение суммарного времени по типам этапов" role="img">
+        {kindStats.filter(k => k.share > 0).map(k => <span key={k.kind} data-kind={k.kind} data-dim={kind !== 'all' && kind !== k.kind}
+          style={{ flexGrow: k.seconds }} title={KIND[k.kind] + ' · ' + clock(k.seconds) + ' · ' + percent(k.share, 1)} />)}
+      </div>}
     </div>
-    {!measured && <p className="mt-3 text-xs text-muted">Замеры CPU, RAM и диска появятся после нового расчёта.</p>}
+    <div className="spark-table-shell">
+      <div className="spark-table-scroll" tabIndex={0} role="region" aria-label="Таблица этапов расчёта">
+        <div className="spark-list-cols" aria-hidden="true">
+          <div className="spark-cols-main"><span>Этап</span><span>Доля</span><span>Время</span></div>
+          <div className="spark-cols-metrics">{STAGE_METRICS.map(label => <span key={label}>{label}</span>)}</div>
+        </div>
+        <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
+          {rows.map(s => {
+            const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
+            const share = total > 0 && timed(s.seconds) ? s.seconds / total : null;
+            const r = s.resources;
+            const diskAdded = r?.disk_start_free_bytes != null && r.disk_min_free_bytes != null
+              ? Math.max(0, r.disk_start_free_bytes - r.disk_min_free_bytes) : null;
+            const metrics = [
+              { label: STAGE_METRICS[0], amount: s.rows == null ? '—' : number(s.rows) },
+              { label: STAGE_METRICS[1], amount: cpu(r?.cpu_avg_pct) + ' / ' + cpu(r?.cpu_peak_pct), tone: cpuTone(r), hint: 'CPU среднее / пик (% доступных контейнеру ядер)' },
+              { label: STAGE_METRICS[2], amount: gib(r?.ram_peak_bytes), tone: ramTone(r), hint: 'Лимит RAM: ' + gib(r?.ram_limit_bytes) },
+              { label: STAGE_METRICS[3], amount: gib(r?.ram_end_bytes) },
+              { label: STAGE_METRICS[4], amount: diskDelta(r), tone: diskAdded != null && diskAdded >= 0.5 * 2**30 ? 'accent' : 'neutral', hint: 'Максимальное уменьшение свободного места относительно начала этапа' },
+              { label: STAGE_METRICS[5], amount: gib(r?.disk_end_free_bytes) },
+            ];
+            return (
+              <div key={s.index} role="listitem" className="spark-resource-row" data-kind={s.kind}>
+                <div className="spark-summary" title={s.stage + ' · ' + KIND[s.kind]}>
+                  <span className="spark-stage-id">
+                    <span className="spark-stage-idx num">{String(s.index + 1).padStart(2, '0')}</span>
+                    <i className="spark-kind-dot" data-kind={s.kind} title={KIND[s.kind]} aria-hidden="true" />
+                    <span className="spark-stage-name">{s.stage}</span>
+                  </span>
+                  <span className="spark-track" aria-hidden="true">
+                    <span className="bar-grow" data-kind={s.kind} style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+                  </span>
+                  <span className="spark-clock num" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>
+                    <span>{clock(s.seconds)}</span>
+                    {share != null && <small className="spark-share" title="Доля суммарного времени этапов">{share > 0 && share < 0.001 ? '<0,1%' : percent(share, 1)}</small>}
+                  </span>
+                </div>
+                <dl className="spark-metrics">
+                  {metrics.map(({label, amount, tone, hint}) => <div key={label} className="spark-metric" data-tone={tone ?? 'neutral'} title={hint ?? label + ': ' + amount}>
+                    <dt className="spark-metric-label">{label}</dt>
+                    <dd className="spark-metric-val num">{amount}</dd>
+                  </div>)}
+                </dl>
+              </div>
+            );
+          })}
+        </div>
+        {!rows.length && <div className="spark-empty"><span role="status">Нет этапов по текущему фильтру.</span><button type="button" onClick={reset}>Сбросить</button></div>}
+      </div>
+    </div>
+    <p className="spark-stages-foot">
+      Полоса — относительно самого долгого этапа; процент у времени — доля суммы этапов.
+      {measured ? ' CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache); диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.'
+        : ' Замеры CPU, RAM и диска появятся после нового расчёта.'}
+    </p>
   </div>;
-}
-
-// The previous verifier checked eight metrics. Current runs explicitly publish
-// checked_metrics (35 Test metrics); Validation and resource costs are not SQL checks.
-const legacyChecked = [
-  'cost_per_1000', 'sensitivity', 'precision', 'specificity', 'f1', 'brier_score',
-  'roc_auc', 'average_precision',
-];
-const counts = new Set(['n', 'tp', 'tn', 'fp', 'fn']);
-
-function Check({ check, report }: { check: Eda['check']; report: Report }) {
-  if (!check || (check.run_id && check.run_id !== report.run_id)) {
-    return <details className="spark-check">
-      <summary>Сверка Spark SQL <span>Нет результата для этого расчёта</span></summary>
-      <p className="mt-2 text-sm text-muted">Команда для запуска в контейнере notebook</p>
-      <code className="text-xs">python -m scripts.engine verify</code>
-    </details>;
-  }
-  const models = new Map(report.models.map(m => [m.key, m]));
-  const keys = new Set(check.rows.map(row => row.model));
-  const complete = models.size === keys.size && keys.size === check.rows.length && [...models.keys()].every(k => keys.has(k));
-  const checked = new Set(check.checked_metrics ?? legacyChecked);
-  const unavailable = new Set(check.unavailable_report_metrics ?? []);
-  const columns = TEST_COLUMNS.filter(c => checked.has(c.key) || unavailable.has(c.key));
-  const verified = columns.filter(c => checked.has(c.key) && !unavailable.has(c.key));
-  const absolute = check.tolerance;
-  const relative = check.relative_tolerance ?? 0;
-  let largestValue = 0;
-  const cellsMatch = verified.length > 0 && check.rows.every(row => {
-    const model = models.get(row.model);
-    if (!model) return false;
-    return verified.every(c => {
-      if (!Object.prototype.hasOwnProperty.call(row, c.key)) return false;
-      const actual = row[c.key];
-      const expected = value(model, c.key);
-      if (actual === null || expected === null) return actual === expected;
-      if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
-      const scale = Math.max(Math.abs(actual), Math.abs(expected));
-      largestValue = Math.max(largestValue, scale);
-      return counts.has(c.key)
-        ? actual === expected
-        : Math.abs(actual - expected) <= Math.max(absolute, relative * scale);
-    });
-  });
-  const toleranceValid = Number.isFinite(absolute) && absolute >= 0 && Number.isFinite(relative) && relative >= 0;
-  const matches = complete && cellsMatch && toleranceValid && Number.isFinite(check.max_difference)
-    && check.max_difference >= 0 && check.max_difference <= Math.max(absolute, relative * largestValue);
-  const difference = Number.isFinite(check.max_difference) ? check.max_difference.toExponential(1).replace('.', ',') : '—';
-  const display = check.rows.slice().sort((a,b) => {
-    const x = typeof a.cost_per_1000 === 'number' ? a.cost_per_1000 : Infinity;
-    const y = typeof b.cost_per_1000 === 'number' ? b.cost_per_1000 : Infinity;
-    return x === y ? 0 : x - y;
-  });
-  return <details className="spark-check">
-    <summary>Сверка Spark SQL
-      <span className={matches ? 'text-leaf' : 'text-beet'}>
-        {!complete ? 'Разный набор моделей' : !matches ? 'Есть расхождения' : unavailable.size ? 'Частичная сверка' : 'Метрики совпадают'}
-      </span>
-      <span className="spark-diff">Макс. Δ {difference}</span>
-    </summary>
-    <div className="spark-verify-info">
-      Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
-      {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
-      {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
-      {check.forecast && <> · Отдельный прогноз за месяц · проверено {check.forecast.checked_metrics.length} из {TEST_COLUMNS.length} метрик · макс. Δ {check.forecast.max_difference.toExponential(1).replace('.', ',')}</>}
-    </div>
-    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
-      style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>
-      <thead><tr><th scope="col">Модель</th>{columns.map(c =>
-        <th scope="col" key={c.key} className="whitespace-nowrap" title={c.hint + (unavailable.has(c.key) ? ' · эталон отсутствует' : '')}>{c.label}</th>)}</tr></thead>
-      <tbody>{display.map(r => <tr key={r.model}>
-        <th scope="row">{models.get(r.model)?.name ?? r.model}</th>
-        {columns.map(c => {
-          const raw = r[c.key];
-          const v = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-          return <td key={c.key} title={v === null ? '—' : String(v)}>{show(c.key, v)}</td>;
-        })}
-      </tr>)}</tbody>
-    </table></div>
-    <div className="mt-2"><Disclosure label="Показать SQL">
-      <pre className="overflow-x-auto rounded-lg bg-sunken p-4 text-xs leading-relaxed"><code>{check.sql}</code></pre>
-    </Disclosure></div>
-  </details>;
 }
 
 export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
@@ -4917,7 +5121,6 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
         {download_seconds != null && <span>Загрузка датасета <b>{clock(download_seconds)}</b></span>}
         {!local && <span>Драйвер <b>{c.driver_memory ?? '—'}</b></span>}
       </div>
-      <Check check={eda.check} report={report} />
       <div className="spark-footer">
         <p>Master <code>{c.master}</code> · App ID <code>{c.app_id}</code></p>
         {services.length > 0 && <div className="spark-links">{services.map(([name, url]) =>
@@ -8929,7 +9132,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\monitoring.css
-### SIZE: 13708 B   MODIFIED: 2026-12-29 11:35:21
+### SIZE: 19658 B   MODIFIED: 2026-12-29 12:22:55
 ════════════════════════════════════════════════════════════════════════
 
 /* Обе панели наследуют палитру и шрифты основного интерфейса. */
@@ -9120,8 +9323,8 @@ button[aria-pressed='true'] .winner {
 
 .spark-panel { scroll-margin-top: 8px; }
 .spark-mode { border-radius: 999px; background: var(--leaf-soft); color: var(--leaf); padding: 3px 10px; font-size: 11.5px; font-weight: 600; }
-.spark-version, .spark-clock, .spark-diff, .spark-stats dd, .spark-sql td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.spark-context, .spark-version, .spark-verify-info, .spark-meta, .spark-footer { color: var(--muted); font-size: 12px; }
+.spark-version, .spark-clock, .spark-stats dd { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.spark-context, .spark-version, .spark-meta, .spark-footer { color: var(--muted); font-size: 12px; }
 .spark-heading { gap: 12px; }
 .spark-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 17px; }
 .spark-stats div { padding: 10px 14px; border-radius: 10px; background: var(--sunken); }
@@ -9129,32 +9332,89 @@ button[aria-pressed='true'] .winner {
 .spark-stats dd { font-size: 15px; font-weight: 650; line-height: 1.4; margin-top: 3px; overflow-wrap: anywhere; }
 .spark-stats div:last-child { background: var(--active); }
 .spark-stats div:last-child dd { color: var(--leaf); }
-.spark-stages { margin-top: 20px; }
-.spark-list-head { margin-bottom: 9px; }
+/* Compact stage telemetry: container queries use available panel width, not viewport width. */
+.spark-stages {
+  margin-top: 20px;
+  min-width: 0;
+  container: spark-stages / inline-size;
+}
+.spark-list-head { margin-bottom: 10px; }
+.spark-list-title, .spark-list-head h3, .spark-stage-controls, .spark-kind-pills {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+  min-width: 0; max-width: 100%;
+}
 .spark-list-head h3 { font: 600 14px/1.4 'Golos Text Variable', sans-serif; }
-.spark-list-head h3 span { color: var(--muted); margin-left: 4px; font-weight: 400; }
+.spark-count, .spark-total-badge {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  font: 600 11px/1.4 var(--mono); color: var(--muted); background: var(--sunken); border: 1px solid var(--line);
+}
+.spark-total-badge { color: var(--leaf); background: var(--leaf-soft); border-color: color-mix(in srgb, var(--leaf) 28%, var(--line)); }
+.spark-stage-controls { gap: 6px; }
 .spark-list-head [role=group] { border-radius: 9px; }
 .spark-list-head [role=group] button { padding: 4px 11px; font-size: 12px; }
-.spark-panel summary { cursor: pointer; list-style: none; }
-.spark-panel summary::-webkit-details-marker { display: none; }
+.spark-stage-search {
+  display: flex; align-items: center; gap: 6px; height: 34px; min-width: 0;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--sunken); color: var(--muted);
+}
+.spark-stage-search:focus-within { border-color: var(--leaf); }
+.spark-stage-search input { width: 124px; min-width: 0; max-width: 100%; color: var(--ink); background: transparent; font-size: 12px; }
+.spark-stage-search input::-webkit-search-cancel-button { display: none; }
+.spark-stage-search button { display: grid; place-items: center; padding: 2px; color: var(--muted); }
+.spark-stage-search button:hover { color: var(--ink); }
+.spark-kind-strip { display: grid; gap: 8px; margin-bottom: 10px; }
+.spark-kind-pill {
+  display: inline-flex; gap: 6px; align-items: center; min-height: 27px; padding: 3px 10px;
+  font-size: 11.5px; font-weight: 500; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--sunken); color: var(--muted);
+}
+.spark-kind-pill[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--leaf) 55%, var(--line));
+  background: color-mix(in srgb, var(--leaf-soft) 55%, var(--surface)); color: var(--ink);
+}
+.spark-kind-pill:hover { border-color: var(--leaf); color: var(--ink); }
+.spark-kind-pill b { font: 600 11px/1.3 var(--mono); color: var(--ink); }
+.spark-kind-pill small { font: 500 10.5px/1.3 var(--mono); }
+.spark-kind-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--leaf); }
+.spark-kind-dot[data-kind=spark], .spark-breakdown span[data-kind=spark] { background: var(--s3); }
+.spark-kind-dot[data-kind=ml], .spark-breakdown span[data-kind=ml] { background: var(--s1); }
+.spark-kind-dot[data-kind=storage], .spark-breakdown span[data-kind=storage] { background: var(--s2); }
+.spark-breakdown {
+  display: flex; gap: 2px; height: 5px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+}
+.spark-breakdown span { flex-basis: 0; min-width: 0; border-radius: 999px; }
+.spark-breakdown span[data-dim=true] { opacity: .25; }
+.spark-table-shell {
+  min-width: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--sunken);
+  --spark-main-columns: minmax(0, 1fr) minmax(42px, .34fr) 98px;
+  --spark-metric-columns: 90px 116px repeat(4, 84px);
+  /* 90 + 116 + 4 × 84 + 5 × 8px gaps = 582px. */
+  --spark-metric-width: 582px;
+}
+[data-theme=dark] .spark-table-shell { background: color-mix(in srgb, var(--bg) 52%, var(--sunken)); }
+.spark-table-scroll { overflow: visible; }
+.spark-list-cols {
+  display: none;
+  background: var(--surface); color: var(--muted); border-bottom: 1px solid var(--line);
+  font-size: 10px; font-weight: 600; line-height: 1.25; letter-spacing: .035em; text-transform: uppercase;
+}
+.spark-list-cols span { min-width: 0; overflow-wrap: anywhere; }
+.spark-resource-row {
+  display: grid; min-width: 0; gap: 7px; padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.spark-resource-row:nth-child(even) { background: color-mix(in srgb, var(--surface) 36%, transparent); }
+.spark-resource-row:last-child { border-bottom: 0; }
+.spark-resource-row:hover { background: color-mix(in srgb, var(--leaf) 6%, var(--sunken)); }
 .spark-summary {
-  display: grid;
-  grid-template-columns: minmax(200px, 23%) minmax(0, 1fr) 87px;
-  min-height: 27px;
-  padding: 4px 6px;
-  gap: 11px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  line-height: 1.35;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px;
+  min-width: 0; font-size: 12.5px; line-height: 1.35;
 }
-.spark-check > summary::before {
-  content: ''; width: 6px; height: 6px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
-  transform: rotate(45deg); transition: transform .18s;
-}
-.spark-panel details[open] > summary::before { transform: rotate(135deg); }
-.spark-stage-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.spark-stage-id { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.spark-stage-idx { flex: none; min-width: 19px; font: 500 10.5px/1.3 var(--mono); color: var(--muted); }
+.spark-stage-name { min-width: 0; overflow-wrap: anywhere; color: var(--ink); font-weight: 500; }
 .spark-track {
-  height: 8px; border-radius: 999px; overflow: hidden;
+  grid-column: 1 / -1; grid-row: 2; min-width: 0; height: 6px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--line) 50%, transparent);
 }
 .spark-track span {
@@ -9162,18 +9422,65 @@ button[aria-pressed='true'] .winner {
   background: linear-gradient(90deg, var(--leaf), #21b7a3);
 }
 [data-theme=dark] .spark-track span { background: linear-gradient(90deg, var(--s1), #57d8ca); }
-.spark-clock { color: var(--ink); text-align: right; white-space: nowrap; font-size: 12px; }
+.spark-track span[data-kind=spark] { background: linear-gradient(90deg, var(--s3), #7ea6f5); }
+.spark-track span[data-kind=storage] { background: linear-gradient(90deg, var(--s2), #ebad4a); }
+.spark-clock {
+  grid-row: 1; grid-column: 2; display: flex; flex-direction: column; align-items: flex-end; justify-content: center;
+  gap: 3px; min-width: 0; color: var(--ink); text-align: right; font: 600 11.5px/1.25 var(--mono);
+  overflow-wrap: anywhere;
+}
+.spark-clock > span { max-width: 100%; }
+.spark-share { font: 500 10.5px/1.2 var(--mono); color: var(--muted); max-width: 100%; }
+.spark-metrics {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px;
+  min-width: 0; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+.spark-metric { min-width: 0; }
+.spark-metric-label { margin-bottom: 2px; font-size: 10.5px; line-height: 1.25; color: var(--muted); overflow-wrap: anywhere; }
+.spark-metric-val {
+  margin: 0; min-width: 0; font: 500 11.5px/1.35 var(--mono); color: var(--ink); overflow-wrap: anywhere;
+}
+.spark-metric[data-tone=warn] .spark-metric-val { color: var(--s2); font-weight: 600; }
+.spark-metric[data-tone=hot] .spark-metric-val { color: var(--s4); font-weight: 650; }
+.spark-metric[data-tone=accent] .spark-metric-val { color: var(--s3); font-weight: 600; }
+.spark-empty { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 15px 12px; color: var(--muted); font-size: 12px; }
+.spark-empty button { color: var(--leaf); font-weight: 600; }
+.spark-empty button:hover { text-decoration: underline; }
+.spark-stages-foot { margin-top: 8px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+@container spark-stages (min-width: 450px) {
+  .spark-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container spark-stages (min-width: 700px) {
+  .spark-metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@container spark-stages (min-width: 960px) {
+  /* Identical grid tracks for header and data. Dedicated time column; percentage is on a second line. */
+  .spark-list-cols, .spark-resource-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) var(--spark-metric-width);
+    align-items: center; gap: 12px; padding: 7px 12px;
+  }
+  .spark-cols-main, .spark-summary { display: grid; grid-template-columns: var(--spark-main-columns); align-items: center; gap: 8px; min-width: 0; }
+  .spark-cols-main > :last-child { text-align: right; }
+  .spark-cols-metrics, .spark-metrics {
+    display: grid; grid-template-columns: var(--spark-metric-columns);
+    align-items: center; gap: 8px; min-width: 0; text-align: right;
+  }
+  .spark-track, .spark-clock { grid-row: auto; grid-column: auto; }
+  .spark-metrics { padding-top: 0; border-top: 0; }
+  .spark-metric-label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
+  .spark-resource-row { min-height: 40px; }
+}
+@container spark-stages (max-width: 449px) {
+  .spark-stage-controls { width: 100%; }
+  .spark-stage-search { flex: 1 1 100%; }
+  .spark-stage-search input { flex: 1; width: 0; }
+  .spark-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 106px); }
+}
 .spark-meta { margin: 15px 0; display: flex; flex-wrap: wrap; gap: 5px 22px; }
 .spark-meta b { font-weight: 550; color: var(--ink); font-variant-numeric: tabular-nums; }
-.spark-check { border-block: 1px solid var(--line); padding: 12px 0; }
-.spark-check > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 3px 8px; font-size: 13px; font-weight: 600; }
-.spark-check > summary span { font-size: 12px; font-weight: 500; }
-.spark-diff { margin-left: auto; color: var(--muted); }
-.spark-verify-info { margin: 9px 0 8px; }
-.spark-sql :is(td, th) { padding: 8px; text-align: right; font-size: 12px; border-bottom: 1px solid var(--glass-line); }
-.spark-sql th { font-weight: 500; }
-.spark-sql th:first-child { text-align: left; }
-.spark-sql thead { background: var(--sunken); color: var(--muted); }
 .spark-footer { margin-top: 13px; font-size: 11.5px; overflow-wrap: anywhere; }
 .spark-links { gap: 6px 14px; color: var(--leaf); font-weight: 500; }
 .spark-links a:hover { text-decoration: underline; }
@@ -9184,11 +9491,7 @@ button[aria-pressed='true'] .winner {
   .spark-heading { gap: 8px; }
   .spark-heading h2 { width: 100%; }
   .spark-panel .report-head { gap: 6px; }
-  .spark-summary { grid-template-columns: minmax(0, 1fr) 80px; gap: 4px 8px; padding: 6px 3px; }
-  .spark-track { grid-column: 1 / -1; grid-row: 2; height: 6px; }
-  .spark-clock { grid-row: 1; grid-column: 2; }
   .spark-meta { display: grid; gap: 4px; }
-  .spark-diff { flex-basis: 100%; margin-left: 18px; }
   .spark-list-head [role=group] button { padding-inline: 8px; }
   .spark-list-head .report-tool { padding-inline: 8px; }
 }
@@ -11311,7 +11614,7 @@ it('для полного периода 05.06.2023–20.07.2025 отсечен�
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\monitoring.test.tsx
-### SIZE: 14748 B   MODIFIED: 2026-12-29 11:35:21
+### SIZE: 13370 B   MODIFIED: 2026-12-29 12:22:55
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -11468,7 +11771,7 @@ describe('Сравнение моделей', () => {
 });
 
 describe('Spark', () => {
-  it('показывает параметры локального процесса, сортирует без подстрок и сохраняет сверку', async () => {
+  it('показывает параметры локального процесса, сортирует без подстрок и не показывает сверку', async () => {
     const user = userEvent.setup();
     const { container } = render(<SparkPanel eda={eda} report={report} />);
     expect(screen.getByText('Потоки Spark')).toBeVisible();
@@ -11480,47 +11783,29 @@ describe('Spark', () => {
     expect(first()).toHaveTextContent(report.stages[0].stage);
     expect(container.querySelector('.spark-list details')).toBeNull();
     expect(container.querySelector('.spark-detail')).toBeNull();
-    await user.click(container.querySelector('.spark-check > summary')!);
-    expect(screen.getByText('Метрики совпадают')).toBeVisible();
-    expect(container.querySelectorAll('.spark-sql tbody tr')).toHaveLength(report.models.length);
+    expect(container.querySelector('.spark-check')).toBeNull();
+    expect(screen.queryByText('Сверка Spark SQL')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Показать SQL'})).not.toBeInTheDocument();
   });
 
-  it('для кластера выводит параметры executor и не подтверждает чужую сверку', () => {
+  it('для кластера выводит параметры executor без блока сверки', () => {
     const cluster = { ...eda.spark.cluster, master: 'spark://master:7077', executor_cores: '6', executor_memory: '8g' };
     render(<SparkPanel eda={{ ...eda, spark: { ...eda.spark, cluster }, check: { ...eda.check!, run_id: 'other' } }}
       report={{ ...report, stages: [] }} />);
     expect(screen.getByText('Память executor')).toBeVisible();
     expect(screen.getByText('8g')).toBeVisible();
     expect(screen.getByText(/нет данных о времени/)).toBeVisible();
-    expect(screen.getByText(/Нет результата/)).toBeVisible();
+    expect(screen.queryByText(/Нет результата для этого расчёта/)).not.toBeInTheDocument();
   });
 
-  it('отмечает ошибку, если допуск превышен', () => {
-    render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
-    expect(screen.getByText('Есть расхождения')).toBeVisible();
+  it('не выводит блок сверки даже при наличии расхождений в отчёте', () => {
+    const {container} = render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
+    expect(container.querySelector('.spark-check')).toBeNull();
+    expect(screen.getByText('Время по этапам', {exact: false})).toBeVisible();
   });
 });
 
-describe('расширенная сверка и согласованность таблиц', () => {
-  const check = { ...eda.check!, checked_metrics: TEST_COLUMNS.map(c => c.key),
-    relative_tolerance: 1e-10,
-    rows: report.models.map(m => ({ model: m.key, ...Object.fromEntries(TEST_COLUMNS.map(c => [c.key, value(m, c.key)])) })),
-    max_difference: 0 };
-  it('показывает все 35 проверенных Test-метрик, без Validation и ресурсов', async () => {
-    const {container} = render(<SparkPanel eda={{ ...eda, check }} report={report} />);
-    expect(screen.getByText('Метрики совпадают')).toBeVisible();
-    await userEvent.setup().click(container.querySelector('.spark-check > summary')!);
-    expect(screen.getByText(/Проверено 35 из 35/)).toBeVisible();
-    expect(container.querySelectorAll('.spark-sql thead th')).toHaveLength(36);
-    expect(container.querySelectorAll('.spark-sql tbody tr:first-child td')).toHaveLength(35);
-    expect(container.querySelector('.spark-sql')).toHaveTextContent('Balanced Accuracy');
-    expect(container.querySelector('.spark-sql')).not.toHaveTextContent('Время обучения');
-  });
-  it('не подтверждает совпадение, если значение отсутствует или изменено', () => {
-    const rows = check.rows.map((r, i) => i === 0 ? { ...r, fp: 123456 } : r);
-    render(<SparkPanel eda={{ ...eda, check: { ...check, rows } }} report={report}/>);
-    expect(screen.getByText('Есть расхождения')).toBeVisible();
-  });
+describe('Согласованность таблиц', () => {
   it('пересчитывает дельту по фактической цене baseline, не по устаревшему cost_delta', () => {
     const row = {...report.models[0], cost_delta: 0.99};
     const base = report.models.find(m => m.key === 'never')!;
@@ -11685,8 +11970,110 @@ it('различает закрытый спрос и неиспользован
 
 
 ════════════════════════════════════════════════════════════════════════
+### FILE: tests\reportExcel.test.tsx
+### SIZE: 5583 B   MODIFIED: 2026-12-29 12:22:54
+════════════════════════════════════════════════════════════════════════
+
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { expect, it, vi } from 'vitest';
+import * as workbook from '../src/features/monitoring/reportExcel';
+import { ModelTable } from '../src/features/monitoring/ModelTable';
+import { SparkPanel } from '../src/features/monitoring/SparkPanel';
+import { COLUMNS, comparisonRows } from '../src/features/monitoring/modelMetrics';
+import type { Eda, Report } from '../src/api/types';
+import raw from '../src/mocks/fixtures/report.json';
+import analysis from '../src/mocks/fixtures/eda.json';
+
+vi.mock('../src/api/client', () => ({ useLinks: () => ({ data: {} }) }));
+
+function parts(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder(), files: Record<string,string> = {};
+  let offset = 0;
+  while (view.getUint32(offset, true) === 0x04034b50) {
+    const size = view.getUint32(offset+18,true);
+    const nameLength = view.getUint16(offset+26,true), extraLength = view.getUint16(offset+28,true);
+    const start = offset + 30 + nameLength + extraLength;
+    const name = dec.decode(bytes.subarray(offset+30,offset+30+nameLength));
+    files[name] = dec.decode(bytes.subarray(start,start+size));
+    offset = start + size;
+  }
+  expect(view.getUint32(offset,true)).toBe(0x02014b50);
+  return files;
+}
+
+it('создаёт настоящий XLSX с широкими колонками, TNR, границами, автофильтрами и закреплением', () => {
+  const rows = [
+    ['Название', 'Длинное описание стадии', ...Array.from({length: 60}, (_, i) => 'Метрика ' + i)],
+    ['=1+1', 'A & B: ' + 'Длинная формула для проверки переноса слов '.repeat(5), 1.234567890123, -0.5, 0, null,
+      ...Array.from({length: 56}, (_, i) => i + 0.1)],
+    ['Другая строка', 'Текст', ...Array.from({length: 60}, () => 1e-10)],
+  ];
+  const files = parts(workbook.makeReportWorkbook(rows, {sheetName: 'Метрики моделей', freezeColumns: 1}));
+  const sheet = files['xl/worksheets/sheet1.xml'];
+  const styles = files['xl/styles.xml'];
+  expect(Object.keys(files)).toHaveLength(6);
+  expect(sheet).toContain('<autoFilter ref="A1:BJ3"/>');
+  expect(sheet).toContain('xSplit="1" ySplit="1" topLeftCell="B2"');
+  expect(sheet).toContain('<col min="2" max="2" width="72" customWidth="1"/>');
+  expect(sheet).toMatch(/<row r="2" ht="([4-9][0-9]|[1-4][0-9]{2})" customHeight="1">/);
+  expect(sheet).toContain('A &amp; B:');
+  expect(sheet).toContain('>=1+1</t>');
+  expect(sheet).not.toContain('<f>');
+  expect(sheet).toContain('<v>1.234567890123</v>');
+  expect(sheet).toContain('<v>-0.5</v>');
+  expect(sheet).toContain('<v>0</v>');
+  expect(sheet).toContain('<v>1e-10</v>');
+  expect(sheet).toContain('<c r="F2" s="2"/>');
+  expect(sheet).toContain('r="AA2"');
+  expect(styles.match(/name val="Times New Roman"/g)).toHaveLength(2);
+  expect(styles.match(/style="thin"/g)).toHaveLength(4);
+  expect(styles).toContain('FF17634C');
+  expect(styles).toContain('FFF0F6F3');
+  expect(files['xl/workbook.xml']).toContain('name="Метрики моделей"');
+});
+
+it('выгружает все метрики независимо от компактности таблицы и сохраняет фильтр этапов', async () => {
+  const user = userEvent.setup();
+  const report = raw as unknown as Report;
+  const spy = vi.spyOn(workbook, 'downloadReportExcel').mockImplementation(() => {});
+  try {
+    const {unmount} = render(<ModelTable report={report} selected={report.champion} onSelect={vi.fn()} />);
+    await user.click(screen.getByRole('button', {name: 'Скачать все метрики в Excel'}));
+    const [modelName, modelRows, modelOptions] = spy.mock.calls[0];
+    expect(modelName).toBe('models-' + report.run_id);
+    expect(modelRows[0]).toHaveLength(COLUMNS.length + 4);
+    expect(modelRows).toHaveLength(comparisonRows(report).length + 1);
+    expect(modelRows[1].slice(4).some(v => typeof v === 'number')).toBe(true);
+    expect(modelOptions).toMatchObject({sheetName: 'Метрики моделей', freezeColumns: 1});
+    unmount();
+    const [base] = report.stages;
+    render(<SparkPanel eda={analysis as unknown as Eda} report={{...report, stages:[
+      {...base, stage:'Обучение XGBoost', kind:'ml', seconds:105.567},
+      {...base, stage:'Spark ETL', kind:'spark', seconds:20},
+    ]}} />);
+    await user.click(within(screen.getByRole('group',{name:'Фильтр по типу этапа'})).getByRole('button',{name:/^ML/}));
+    await user.click(screen.getByRole('button', {name: 'Скачать этапы расчёта в Excel'}));
+    const [stageName, stageRows, stageOptions] = spy.mock.calls[1];
+    expect(stageName).toBe('stages-' + report.run_id);
+    expect(stageRows).toHaveLength(2);
+    expect(stageRows[1]).toContain('Обучение XGBoost');
+    expect(stageRows[1]).toContain(105.567);
+    expect(stageRows[0]).toContain('RAM пик, байт');
+    expect(stageOptions).toMatchObject({sheetName: 'Этапы расчёта', freezeColumns: 2});
+  } finally { spy.mockRestore(); }
+});
+
+it('сохраняет заголовки и корректный диапазон при пустом фильтре', () => {
+  const sheet = parts(workbook.makeReportWorkbook([['Этап','Время']],{sheetName:'Этапы'}))['xl/worksheets/sheet1.xml'];
+  expect(sheet).toContain('<autoFilter ref="A1:B1"/>');
+});
+
+
+════════════════════════════════════════════════════════════════════════
 ### FILE: tests\resourceStages.test.tsx
-### SIZE: 2935 B   MODIFIED: 2026-12-29 11:35:21
+### SIZE: 5376 B   MODIFIED: 2026-12-29 12:22:55
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -11736,6 +12123,39 @@ describe('Ресурсы этапов', () => {
     expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent('Старый этап');
     expect(screen.getByText('RAM после выхода Spark')).toBeVisible();
     expect(screen.getByText('In-memory · процессы')).toBeVisible();
+  });
+  it('фильтрует реальный список по виду и названию, сохраняет общий масштаб и всегда показывает все строки', async () => {
+    const report = raw as unknown as Report;
+    const runtime: Report = { ...report, stages: Array.from({length: 12}, (_, i) => ({
+      ...report.stages[0],
+      stage: 'Этап ' + (i + 1), kind: i % 2 ? 'ml' : 'spark', seconds: i + 1,
+    })) };
+    const user = userEvent.setup();
+    const {container} = render(<SparkPanel eda={analysis as unknown as Eda} report={runtime}/>);
+    const list = screen.getByRole('list', {name: 'Ресурсы и время по этапам'});
+    const filter = within(screen.getByRole('group', {name: 'Фильтр по типу этапа'}));
+    const search = screen.getByRole('searchbox', {name: 'Фильтр этапов по названию'});
+    const shell = container.querySelector('.spark-table-shell')!;
+    expect(within(list).getAllByRole('listitem')).toHaveLength(12);
+    expect(shell).not.toHaveAttribute('data-expanded');
+    expect(screen.queryByTitle('Показать все этапы без прокрутки')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Свернуть список этапов')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Компактно'})).not.toBeInTheDocument();
+    await user.click(filter.getByRole('button', {name: /^Spark/}));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(6);
+    await user.type(search, 'этап 3');
+    const [stage] = within(list).getAllByRole('listitem');
+    expect(stage).toHaveTextContent('Этап 3');
+    expect(stage.querySelector('.bar-grow')).toHaveStyle({width: '25%'});
+    expect(stage.querySelector('.spark-share')).toHaveTextContent('3,8%');
+    await user.clear(search);
+    await user.type(search, 'не существует');
+    expect(screen.getByRole('status')).toHaveTextContent('Нет этапов');
+    await user.click(screen.getByRole('button', {name: 'Сбросить'}));
+    expect(search).toHaveValue('');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(12);
+    expect(screen.queryByRole('button', {name: /Старый отчёт|Светлая/})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Скачать этапы расчёта в Excel'})).toBeVisible();
   });
 });
 

@@ -10,8 +10,6 @@ C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\spark
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\spark-state
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\tests
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\airflow\scripts
-C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\processed
-C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\raw
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\data\reference
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\db\init
 C:\Users\Anastasia\Desktop\GitHub\fresh-stockout-radar\frontend\docs
