@@ -1,11 +1,10 @@
 import { useId, useState } from 'react';
-import { Maximize2, Minimize2, Search, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { useLinks } from '../../api/client';
 import type { Eda, Report, Stage } from '../../api/types';
-import { Disclosure, Segmented } from '../../components/ui';
+import { Segmented } from '../../components/ui';
 import { compact, duration, number, percent, plural } from '../../lib/format';
-import { CsvButton, PanelIcon } from './ReportTools';
-import { TEST_COLUMNS, show, value } from './modelMetrics';
+import { ExcelButton, PanelIcon } from './ReportTools';
 
 type ResourceSample = {
   ram_start_bytes?: number | null; ram_peak_bytes?: number | null; ram_end_bytes?: number | null;
@@ -65,7 +64,6 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
   const [kind, setKind] = useState<'all' | Stage['kind']>('all');
   const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState(false);
   const indexed = stages.map((s, index) => ({ ...s, index }));
   const q = query.trim().toLocaleLowerCase('ru');
   const rows = indexed.filter(s => (kind === 'all' || kind === s.kind) && (!q || s.stage.toLocaleLowerCase('ru').includes(q)));
@@ -81,7 +79,7 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
     return { kind: k, count: items.length, seconds, share: total > 0 ? seconds / total : 0 };
   });
   const reset = () => { setKind('all'); setQuery(''); };
-  const csv = () => [
+  const exportRows = () => [
     ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход',
       'CPU среднее, % лимита', 'CPU пик выборочный, % лимита', 'RAM начало, байт', 'RAM пик, байт',
       'RAM конец, байт', 'RAM лимит, байт', 'Диск свободно начало, байт',
@@ -107,12 +105,8 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
         </label>
         <Segmented label="Порядок стадий" value={order} onChange={setOrder}
           options={[{ value: 'time', label: 'По времени' }, { value: 'flow', label: 'По порядку' }]} />
-        {rows.length > 10 && <button type="button" className="report-tool" aria-pressed={expanded}
-          title={expanded ? 'Свернуть список этапов' : 'Показать все этапы без прокрутки'} onClick={() => setExpanded(v => !v)}>
-          {expanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
-          {expanded ? 'Компактно' : 'Все ' + rows.length}
-        </button>}
-        <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
+        <ExcelButton label="Скачать этапы расчёта в Excel" name={'stages-' + runId} rows={exportRows}
+          options={{ sheetName: 'Этапы расчёта', freezeColumns: 2 }} />
       </div>
     </div>
     <div className="spark-kind-strip">
@@ -131,7 +125,7 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
           style={{ flexGrow: k.seconds }} title={KIND[k.kind] + ' · ' + clock(k.seconds) + ' · ' + percent(k.share, 1)} />)}
       </div>}
     </div>
-    <div className="spark-table-shell" data-expanded={expanded || rows.length <= 10}>
+    <div className="spark-table-shell">
       <div className="spark-table-scroll" tabIndex={0} role="region" aria-label="Таблица этапов расчёта">
         <div className="spark-list-cols" aria-hidden="true">
           <div className="spark-cols-main"><span>Этап</span><span>Доля</span><span>Время</span></div>
@@ -187,89 +181,6 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
         : ' Замеры CPU, RAM и диска появятся после нового расчёта.'}
     </p>
   </div>;
-}
-
-// The previous verifier checked eight metrics. Current runs explicitly publish
-// checked_metrics (35 Test metrics); Validation and resource costs are not SQL checks.
-const legacyChecked = [
-  'cost_per_1000', 'sensitivity', 'precision', 'specificity', 'f1', 'brier_score',
-  'roc_auc', 'average_precision',
-];
-const counts = new Set(['n', 'tp', 'tn', 'fp', 'fn']);
-
-function Check({ check, report }: { check: Eda['check']; report: Report }) {
-  if (!check || (check.run_id && check.run_id !== report.run_id)) {
-    return <details className="spark-check">
-      <summary>Сверка Spark SQL <span>Нет результата для этого расчёта</span></summary>
-      <p className="mt-2 text-sm text-muted">Команда для запуска в контейнере notebook</p>
-      <code className="text-xs">python -m scripts.engine verify</code>
-    </details>;
-  }
-  const models = new Map(report.models.map(m => [m.key, m]));
-  const keys = new Set(check.rows.map(row => row.model));
-  const complete = models.size === keys.size && keys.size === check.rows.length && [...models.keys()].every(k => keys.has(k));
-  const checked = new Set(check.checked_metrics ?? legacyChecked);
-  const unavailable = new Set(check.unavailable_report_metrics ?? []);
-  const columns = TEST_COLUMNS.filter(c => checked.has(c.key) || unavailable.has(c.key));
-  const verified = columns.filter(c => checked.has(c.key) && !unavailable.has(c.key));
-  const absolute = check.tolerance;
-  const relative = check.relative_tolerance ?? 0;
-  let largestValue = 0;
-  const cellsMatch = verified.length > 0 && check.rows.every(row => {
-    const model = models.get(row.model);
-    if (!model) return false;
-    return verified.every(c => {
-      if (!Object.prototype.hasOwnProperty.call(row, c.key)) return false;
-      const actual = row[c.key];
-      const expected = value(model, c.key);
-      if (actual === null || expected === null) return actual === expected;
-      if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
-      const scale = Math.max(Math.abs(actual), Math.abs(expected));
-      largestValue = Math.max(largestValue, scale);
-      return counts.has(c.key)
-        ? actual === expected
-        : Math.abs(actual - expected) <= Math.max(absolute, relative * scale);
-    });
-  });
-  const toleranceValid = Number.isFinite(absolute) && absolute >= 0 && Number.isFinite(relative) && relative >= 0;
-  const matches = complete && cellsMatch && toleranceValid && Number.isFinite(check.max_difference)
-    && check.max_difference >= 0 && check.max_difference <= Math.max(absolute, relative * largestValue);
-  const difference = Number.isFinite(check.max_difference) ? check.max_difference.toExponential(1).replace('.', ',') : '—';
-  const display = check.rows.slice().sort((a,b) => {
-    const x = typeof a.cost_per_1000 === 'number' ? a.cost_per_1000 : Infinity;
-    const y = typeof b.cost_per_1000 === 'number' ? b.cost_per_1000 : Infinity;
-    return x === y ? 0 : x - y;
-  });
-  return <details className="spark-check">
-    <summary>Сверка Spark SQL
-      <span className={matches ? 'text-leaf' : 'text-beet'}>
-        {!complete ? 'Разный набор моделей' : !matches ? 'Есть расхождения' : unavailable.size ? 'Частичная сверка' : 'Метрики совпадают'}
-      </span>
-      <span className="spark-diff">Макс. Δ {difference}</span>
-    </summary>
-    <div className="spark-verify-info">
-      Проверено {verified.length} из {TEST_COLUMNS.length} Test-метрик · {check.rows.length} строк · Допуск {absolute.toExponential(0)}
-      {relative > 0 && <> / отн. {relative.toExponential(0)}</>} · Время сверки {clock(check.seconds)}
-      {unavailable.size > 0 && <> · Без эталона {unavailable.size}</>}
-      {check.forecast && <> · Отдельный прогноз за месяц · проверено {check.forecast.checked_metrics.length} из {TEST_COLUMNS.length} метрик · макс. Δ {check.forecast.max_difference.toExponential(1).replace('.', ',')}</>}
-    </div>
-    <div className="overflow-x-auto"><table className="spark-sql w-full min-w-[790px]" aria-label="Сверка метрик Spark SQL"
-      style={{ minWidth: Math.max(790, 180 + columns.length * 100) }}>
-      <thead><tr><th scope="col">Модель</th>{columns.map(c =>
-        <th scope="col" key={c.key} className="whitespace-nowrap" title={c.hint + (unavailable.has(c.key) ? ' · эталон отсутствует' : '')}>{c.label}</th>)}</tr></thead>
-      <tbody>{display.map(r => <tr key={r.model}>
-        <th scope="row">{models.get(r.model)?.name ?? r.model}</th>
-        {columns.map(c => {
-          const raw = r[c.key];
-          const v = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-          return <td key={c.key} title={v === null ? '—' : String(v)}>{show(c.key, v)}</td>;
-        })}
-      </tr>)}</tbody>
-    </table></div>
-    <div className="mt-2"><Disclosure label="Показать SQL">
-      <pre className="overflow-x-auto rounded-lg bg-sunken p-4 text-xs leading-relaxed"><code>{check.sql}</code></pre>
-    </Disclosure></div>
-  </details>;
 }
 
 export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
@@ -329,7 +240,6 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
         {download_seconds != null && <span>Загрузка датасета <b>{clock(download_seconds)}</b></span>}
         {!local && <span>Драйвер <b>{c.driver_memory ?? '—'}</b></span>}
       </div>
-      <Check check={eda.check} report={report} />
       <div className="spark-footer">
         <p>Master <code>{c.master}</code> · App ID <code>{c.app_id}</code></p>
         {services.length > 0 && <div className="spark-links">{services.map(([name, url]) =>

@@ -152,7 +152,7 @@ describe('Сравнение моделей', () => {
 });
 
 describe('Spark', () => {
-  it('показывает параметры локального процесса, сортирует без подстрок и сохраняет сверку', async () => {
+  it('показывает параметры локального процесса, сортирует без подстрок и не показывает сверку', async () => {
     const user = userEvent.setup();
     const { container } = render(<SparkPanel eda={eda} report={report} />);
     expect(screen.getByText('Потоки Spark')).toBeVisible();
@@ -164,47 +164,29 @@ describe('Spark', () => {
     expect(first()).toHaveTextContent(report.stages[0].stage);
     expect(container.querySelector('.spark-list details')).toBeNull();
     expect(container.querySelector('.spark-detail')).toBeNull();
-    await user.click(container.querySelector('.spark-check > summary')!);
-    expect(screen.getByText('Метрики совпадают')).toBeVisible();
-    expect(container.querySelectorAll('.spark-sql tbody tr')).toHaveLength(report.models.length);
+    expect(container.querySelector('.spark-check')).toBeNull();
+    expect(screen.queryByText('Сверка Spark SQL')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Показать SQL'})).not.toBeInTheDocument();
   });
 
-  it('для кластера выводит параметры executor и не подтверждает чужую сверку', () => {
+  it('для кластера выводит параметры executor без блока сверки', () => {
     const cluster = { ...eda.spark.cluster, master: 'spark://master:7077', executor_cores: '6', executor_memory: '8g' };
     render(<SparkPanel eda={{ ...eda, spark: { ...eda.spark, cluster }, check: { ...eda.check!, run_id: 'other' } }}
       report={{ ...report, stages: [] }} />);
     expect(screen.getByText('Память executor')).toBeVisible();
     expect(screen.getByText('8g')).toBeVisible();
     expect(screen.getByText(/нет данных о времени/)).toBeVisible();
-    expect(screen.getByText(/Нет результата/)).toBeVisible();
+    expect(screen.queryByText(/Нет результата для этого расчёта/)).not.toBeInTheDocument();
   });
 
-  it('отмечает ошибку, если допуск превышен', () => {
-    render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
-    expect(screen.getByText('Есть расхождения')).toBeVisible();
+  it('не выводит блок сверки даже при наличии расхождений в отчёте', () => {
+    const {container} = render(<SparkPanel eda={{ ...eda, check: { ...eda.check!, max_difference: 0.1 } }} report={report} />);
+    expect(container.querySelector('.spark-check')).toBeNull();
+    expect(screen.getByText('Время по этапам', {exact: false})).toBeVisible();
   });
 });
 
-describe('расширенная сверка и согласованность таблиц', () => {
-  const check = { ...eda.check!, checked_metrics: TEST_COLUMNS.map(c => c.key),
-    relative_tolerance: 1e-10,
-    rows: report.models.map(m => ({ model: m.key, ...Object.fromEntries(TEST_COLUMNS.map(c => [c.key, value(m, c.key)])) })),
-    max_difference: 0 };
-  it('показывает все 35 проверенных Test-метрик, без Validation и ресурсов', async () => {
-    const {container} = render(<SparkPanel eda={{ ...eda, check }} report={report} />);
-    expect(screen.getByText('Метрики совпадают')).toBeVisible();
-    await userEvent.setup().click(container.querySelector('.spark-check > summary')!);
-    expect(screen.getByText(/Проверено 35 из 35/)).toBeVisible();
-    expect(container.querySelectorAll('.spark-sql thead th')).toHaveLength(36);
-    expect(container.querySelectorAll('.spark-sql tbody tr:first-child td')).toHaveLength(35);
-    expect(container.querySelector('.spark-sql')).toHaveTextContent('Balanced Accuracy');
-    expect(container.querySelector('.spark-sql')).not.toHaveTextContent('Время обучения');
-  });
-  it('не подтверждает совпадение, если значение отсутствует или изменено', () => {
-    const rows = check.rows.map((r, i) => i === 0 ? { ...r, fp: 123456 } : r);
-    render(<SparkPanel eda={{ ...eda, check: { ...check, rows } }} report={report}/>);
-    expect(screen.getByText('Есть расхождения')).toBeVisible();
-  });
+describe('Согласованность таблиц', () => {
   it('пересчитывает дельту по фактической цене baseline, не по устаревшему cost_delta', () => {
     const row = {...report.models[0], cost_delta: 0.99};
     const base = report.models.find(m => m.key === 'never')!;

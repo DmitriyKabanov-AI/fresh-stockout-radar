@@ -4,7 +4,7 @@ import { ripple } from '../../components/ui';
 import { number, percent } from '../../lib/format';
 import { modelColor, chartColors, useTheme } from '../../lib/theme';
 import { leaders } from './selection';
-import { CsvButton, PanelIcon } from './ReportTools';
+import { ExcelButton, PanelIcon } from './ReportTools';
 import { COLUMNS, comparisonRows, missingMetric, show, sortModels, value, relativeCost, visibleColumns, type MetricKey } from './modelMetrics';
 
 export { COLUMNS, sortModels } from './modelMetrics';
@@ -123,7 +123,7 @@ export function ModelTable({ report, selected, onSelect }: Props) {
     setReverse(key === sort && !reverse);
     setSort(key);
   };
-  const csv = () => [
+  const exportRows = () => [
     [
       'Модель',
       'Тип',
@@ -199,7 +199,8 @@ export function ModelTable({ report, selected, onSelect }: Props) {
           >
             {all ? 'Свернуть' : 'Все метрики'}
           </button>
-          <CsvButton label="Скачать все метрики в CSV" name={'models-' + report.run_id} rows={csv} />
+          <ExcelButton label="Скачать все метрики в Excel" name={'models-' + report.run_id} rows={exportRows}
+            options={{ sheetName: 'Метрики моделей', freezeColumns: 1 }} />
         </div>
       </div>
       <div ref={wrap} className="mc-table-wrap" tabIndex={0}

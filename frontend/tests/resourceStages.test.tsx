@@ -46,7 +46,7 @@ describe('Ресурсы этапов', () => {
     expect(screen.getByText('RAM после выхода Spark')).toBeVisible();
     expect(screen.getByText('In-memory · процессы')).toBeVisible();
   });
-  it('фильтрует реальный список по виду и названию, сохраняет общий масштаб и меняет высоту', async () => {
+  it('фильтрует реальный список по виду и названию, сохраняет общий масштаб и всегда показывает все строки', async () => {
     const report = raw as unknown as Report;
     const runtime: Report = { ...report, stages: Array.from({length: 12}, (_, i) => ({
       ...report.stages[0],
@@ -59,11 +59,10 @@ describe('Ресурсы этапов', () => {
     const search = screen.getByRole('searchbox', {name: 'Фильтр этапов по названию'});
     const shell = container.querySelector('.spark-table-shell')!;
     expect(within(list).getAllByRole('listitem')).toHaveLength(12);
-    expect(shell).toHaveAttribute('data-expanded', 'false');
-    await user.click(screen.getByTitle('Показать все этапы без прокрутки'));
-    expect(shell).toHaveAttribute('data-expanded', 'true');
-    await user.click(screen.getByTitle('Свернуть список этапов'));
-    expect(shell).toHaveAttribute('data-expanded', 'false');
+    expect(shell).not.toHaveAttribute('data-expanded');
+    expect(screen.queryByTitle('Показать все этапы без прокрутки')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Свернуть список этапов')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Компактно'})).not.toBeInTheDocument();
     await user.click(filter.getByRole('button', {name: /^Spark/}));
     expect(within(list).getAllByRole('listitem')).toHaveLength(6);
     await user.type(search, 'этап 3');
@@ -78,6 +77,6 @@ describe('Ресурсы этапов', () => {
     expect(search).toHaveValue('');
     expect(within(list).getAllByRole('listitem')).toHaveLength(12);
     expect(screen.queryByRole('button', {name: /Старый отчёт|Светлая/})).not.toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'Скачать этапы расчёта в CSV'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Скачать этапы расчёта в Excel'})).toBeVisible();
   });
 });

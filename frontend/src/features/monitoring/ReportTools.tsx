@@ -1,3 +1,5 @@
+import { downloadReportExcel, type ReportWorkbookOptions } from './reportExcel';
+
 type Cell = string | number | null | undefined;
 
 // UTF-8 с BOM, десятичная запятая и точка с запятой для русской локали Excel.
@@ -41,6 +43,21 @@ export function CsvButton({ name, label, rows }: { name: string; label: string; 
         <path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" />
       </svg>
       CSV
+    </button>
+  );
+}
+
+export function ExcelButton({ name, label, rows, options }: {
+  name: string; label: string; rows: () => Cell[][]; options: ReportWorkbookOptions;
+}) {
+  return (
+    <button type="button" className="report-tool" aria-label={label} title={label}
+      onClick={() => downloadReportExcel(name, rows(), options)}>
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" />
+      </svg>
+      Excel
     </button>
   );
 }

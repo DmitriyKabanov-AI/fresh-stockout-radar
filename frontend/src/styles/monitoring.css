@@ -186,8 +186,8 @@
 
 .spark-panel { scroll-margin-top: 8px; }
 .spark-mode { border-radius: 999px; background: var(--leaf-soft); color: var(--leaf); padding: 3px 10px; font-size: 11.5px; font-weight: 600; }
-.spark-version, .spark-clock, .spark-diff, .spark-stats dd, .spark-sql td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.spark-context, .spark-version, .spark-verify-info, .spark-meta, .spark-footer { color: var(--muted); font-size: 12px; }
+.spark-version, .spark-clock, .spark-stats dd { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.spark-context, .spark-version, .spark-meta, .spark-footer { color: var(--muted); font-size: 12px; }
 .spark-heading { gap: 12px; }
 .spark-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 17px; }
 .spark-stats div { padding: 10px 14px; border-radius: 10px; background: var(--sunken); }
@@ -255,10 +255,9 @@
   --spark-metric-width: 582px;
 }
 [data-theme=dark] .spark-table-shell { background: color-mix(in srgb, var(--bg) 52%, var(--sunken)); }
-.spark-table-scroll { max-height: 444px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.spark-table-shell[data-expanded=true] .spark-table-scroll { max-height: none; }
+.spark-table-scroll { overflow: visible; }
 .spark-list-cols {
-  display: none; position: sticky; top: 0; z-index: 2;
+  display: none;
   background: var(--surface); color: var(--muted); border-bottom: 1px solid var(--line);
   font-size: 10px; font-weight: 600; line-height: 1.25; letter-spacing: .035em; text-transform: uppercase;
 }
@@ -343,24 +342,8 @@
   .spark-stage-search input { flex: 1; width: 0; }
   .spark-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 106px); }
 }
-.spark-panel summary { cursor: pointer; list-style: none; }
-.spark-panel summary::-webkit-details-marker { display: none; }
-.spark-check > summary::before {
-  content: ''; width: 6px; height: 6px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
-  transform: rotate(45deg); transition: transform .18s;
-}
-.spark-panel details[open] > summary::before { transform: rotate(135deg); }
 .spark-meta { margin: 15px 0; display: flex; flex-wrap: wrap; gap: 5px 22px; }
 .spark-meta b { font-weight: 550; color: var(--ink); font-variant-numeric: tabular-nums; }
-.spark-check { border-block: 1px solid var(--line); padding: 12px 0; }
-.spark-check > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 3px 8px; font-size: 13px; font-weight: 600; }
-.spark-check > summary span { font-size: 12px; font-weight: 500; }
-.spark-diff { margin-left: auto; color: var(--muted); }
-.spark-verify-info { margin: 9px 0 8px; }
-.spark-sql :is(td, th) { padding: 8px; text-align: right; font-size: 12px; border-bottom: 1px solid var(--glass-line); }
-.spark-sql th { font-weight: 500; }
-.spark-sql th:first-child { text-align: left; }
-.spark-sql thead { background: var(--sunken); color: var(--muted); }
 .spark-footer { margin-top: 13px; font-size: 11.5px; overflow-wrap: anywhere; }
 .spark-links { gap: 6px 14px; color: var(--leaf); font-weight: 500; }
 .spark-links a:hover { text-decoration: underline; }
@@ -372,7 +355,6 @@
   .spark-heading h2 { width: 100%; }
   .spark-panel .report-head { gap: 6px; }
   .spark-meta { display: grid; gap: 4px; }
-  .spark-diff { flex-basis: 100%; margin-left: 18px; }
   .spark-list-head [role=group] button { padding-inline: 8px; }
   .spark-list-head .report-tool { padding-inline: 8px; }
 }
