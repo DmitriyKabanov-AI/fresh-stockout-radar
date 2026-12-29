@@ -38,9 +38,9 @@ describe('Ресурсы этапов', () => {
     expect(legacy).toHaveTextContent('Старый этап');
     expect(legacy).toHaveTextContent('—');
     const user = userEvent.setup();
-    await user.click(row.querySelector('summary')!);
-    expect(row.querySelector('details')).toHaveAttribute('open');
-    expect(within(row).getByText('Формула')).toBeVisible();
+    expect(list.querySelector('details')).toBeNull();
+    expect(list.querySelector('.spark-detail')).toBeNull();
+    expect(within(list).queryByText('Формула')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'По порядку' }));
     expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent('Старый этап');
     expect(screen.getByText('RAM после выхода Spark')).toBeVisible();

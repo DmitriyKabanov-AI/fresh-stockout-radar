@@ -205,7 +205,7 @@
 .spark-panel summary::-webkit-details-marker { display: none; }
 .spark-summary {
   display: grid;
-  grid-template-columns: 10px minmax(200px, 23%) 1fr 87px;
+  grid-template-columns: minmax(200px, 23%) minmax(0, 1fr) 87px;
   min-height: 27px;
   padding: 4px 6px;
   gap: 11px;
@@ -213,14 +213,12 @@
   font-size: 12.5px;
   line-height: 1.35;
 }
-.spark-summary::before, .spark-check > summary::before {
+.spark-check > summary::before {
   content: ''; width: 6px; height: 6px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
   transform: rotate(45deg); transition: transform .18s;
 }
 .spark-panel details[open] > summary::before { transform: rotate(135deg); }
-.spark-stage[open] .spark-summary, .spark-summary:hover { background: var(--sunken); }
 .spark-stage-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
-.spark-stage[open] .spark-stage-name, .spark-summary:hover .spark-stage-name { color: var(--ink); }
 .spark-track {
   height: 8px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--line) 50%, transparent);
@@ -231,9 +229,6 @@
 }
 [data-theme=dark] .spark-track span { background: linear-gradient(90deg, var(--s1), #57d8ca); }
 .spark-clock { color: var(--ink); text-align: right; white-space: nowrap; font-size: 12px; }
-.spark-detail { background: var(--sunken); margin: 3px 0 7px; padding: 13px 20px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; }
-.spark-detail dl { margin-top: 8px; display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; }
-.spark-detail dt { font-weight: 550; color: var(--muted); margin-bottom: 2px; }
 .spark-meta { margin: 15px 0; display: flex; flex-wrap: wrap; gap: 5px 22px; }
 .spark-meta b { font-weight: 550; color: var(--ink); font-variant-numeric: tabular-nums; }
 .spark-check { border-block: 1px solid var(--line); padding: 12px 0; }
@@ -255,10 +250,9 @@
   .spark-heading { gap: 8px; }
   .spark-heading h2 { width: 100%; }
   .spark-panel .report-head { gap: 6px; }
-  .spark-summary { grid-template-columns: 7px minmax(0, 1fr) 80px; gap: 4px 8px; padding: 6px 3px; }
-  .spark-track { grid-column: 2 / -1; height: 6px; }
-  .spark-clock { grid-row: 1; grid-column: 3; }
-  .spark-detail dl { grid-template-columns: 1fr; gap: 7px; }
+  .spark-summary { grid-template-columns: minmax(0, 1fr) 80px; gap: 4px 8px; padding: 6px 3px; }
+  .spark-track { grid-column: 1 / -1; grid-row: 2; height: 6px; }
+  .spark-clock { grid-row: 1; grid-column: 2; }
   .spark-meta { display: grid; gap: 4px; }
   .spark-diff { flex-basis: 100%; margin-left: 18px; }
   .spark-list-head [role=group] button { padding-inline: 8px; }

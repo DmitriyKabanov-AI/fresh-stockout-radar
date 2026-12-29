@@ -44,7 +44,7 @@ function clock(value: number) {
   return duration(value);
 }
 
-function Stages({ stages, total, runId }: { stages: ResourceStage[]; total: number; runId: string }) {
+function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
   const rows = stages.map((s, index) => ({ ...s, index }));
   if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
@@ -79,24 +79,13 @@ function Stages({ stages, total, runId }: { stages: ResourceStage[]; total: numb
         const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
         return (
           <div key={s.index} role="listitem" className={measured ? 'spark-resource-row border-b border-line/60 py-1.5' : 'spark-resource-row'}>
-            <details className="spark-stage">
-              <summary className="spark-summary" title={s.stage}>
-                <span className="spark-stage-name">{s.stage}</span>
-                <span className="spark-track" aria-hidden="true">
-                  <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
-                </span>
-                <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
-              </summary>
-              <div className="spark-detail">
-                <p><b>{s.stage}</b> · {KIND[s.kind]}{s.rows != null && <> · {number(s.rows)} строк</>}
-                  {total > 0 && timed(s.seconds) && <> · {percent(s.seconds / total, 2)} времени</>}</p>
-                <dl>
-                  <div><dt>Вход</dt><dd>{s.inputs}</dd></div>
-                  <div><dt>Формула</dt><dd><code>{s.expression}</code></dd></div>
-                  <div><dt>Выход</dt><dd>{s.output}</dd></div>
-                </dl>
-              </div>
-            </details>
+            <div className="spark-summary" title={s.stage}>
+              <span className="spark-stage-name">{s.stage}</span>
+              <span className="spark-track" aria-hidden="true">
+                <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+              </span>
+              <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
+            </div>
             {measured && (
               <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-2 px-3 pt-1 pb-1.5 text-xs">
                 {[
@@ -255,7 +244,7 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
         <div><dt>Диск после расчёта</dt><dd>{gib(runtime.after_pipeline?.disk_free_bytes)}</dd></div>
         <div><dt>CPU · доступно</dt><dd>{peak(stages, 'cpu_cores') ?? '—'}</dd></div>
       </dl>}
-      <Stages key={report.run_id} stages={stages} total={total} runId={report.run_id} />
+      <Stages key={report.run_id} stages={stages} runId={report.run_id} />
       <div className="spark-meta">
         <span title={number(hourly_rows)}>Почасовых строк <b>{compact(hourly_rows)}</b></span>
         <span>Магазинов <b>{number(stores)}</b></span><span>Товаров <b>{number(products)}</b></span>

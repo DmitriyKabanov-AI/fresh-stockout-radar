@@ -152,7 +152,7 @@ describe('Сравнение моделей', () => {
 });
 
 describe('Spark', () => {
-  it('показывает параметры локального процесса, сортирует и раскрывает пояснения', async () => {
+  it('показывает параметры локального процесса, сортирует без подстрок и сохраняет сверку', async () => {
     const user = userEvent.setup();
     const { container } = render(<SparkPanel eda={eda} report={report} />);
     expect(screen.getByText('Потоки Spark')).toBeVisible();
@@ -162,8 +162,8 @@ describe('Spark', () => {
     expect(first()).toHaveTextContent([...report.stages].sort((a, b) => b.seconds - a.seconds)[0].stage);
     await user.click(screen.getByRole('button', { name: 'По порядку' }));
     expect(first()).toHaveTextContent(report.stages[0].stage);
-    await user.click(first());
-    expect(screen.getByText(report.stages[0].expression)).toBeVisible();
+    expect(container.querySelector('.spark-list details')).toBeNull();
+    expect(container.querySelector('.spark-detail')).toBeNull();
     await user.click(container.querySelector('.spark-check > summary')!);
     expect(screen.getByText('Метрики совпадают')).toBeVisible();
     expect(container.querySelectorAll('.spark-sql tbody tr')).toHaveLength(report.models.length);
