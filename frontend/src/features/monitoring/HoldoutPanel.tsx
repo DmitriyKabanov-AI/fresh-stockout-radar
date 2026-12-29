@@ -1,12 +1,21 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { Panel, Facts } from '../../components/ui';
 import { Chart, axis } from '../../components/middle/Chart';
 import type { Holdout, ModelRow } from '../../api/types';
 import type { ChartColors } from '../../lib/theme';
 import { formatFull, formatShort, number, percent } from '../../lib/format';
-import { CsvButton } from './ReportTools';
 
-export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: ModelRow }) {
+export function HoldoutPanel({ holdout, models, championKey }: {
+  holdout: Holdout;
+  models: ModelRow[];
+  championKey: string;
+}) {
+  // The monthly forecast has its own selection. ML Test controls must not change it.
+  const [selectedKey, setSelectedKey] = useState(championKey);
+  const withForecast = models.filter(m => holdout.daily_by_model[m.key]?.length || m.forecast_metrics);
+  const choices = withForecast.length ? withForecast : models;
+  const active = choices.find(m => m.key === selectedKey)
+    ?? choices.find(m => m.key === championKey) ?? choices[0];
   const rows = holdout.daily_by_model[active.key] ?? [];
   const monthly = active.forecast_metrics;
   const version = !holdout.refit ? '' : active.kind === 'baseline' ? ' · базовое правило'
@@ -23,10 +32,13 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
     ],
   }),[rows]);
   return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+version+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
-    action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
-      ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
-      ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),
-    ]}/>}>
+    action={<label className="flex items-center gap-2 min-w-0 max-w-full text-sm text-muted">
+      <span>Модель</span>
+      <select className="field w-60 flex-1" aria-label="Модель закрытого месяца"
+        value={active.key} onChange={event => setSelectedKey(event.target.value)}>
+        {choices.map(model => <option key={model.key} value={model.key}>{model.name}</option>)}
+      </select>
+    </label>}>
     <Facts className="grid-cols-2 lg:grid-cols-4" items={[
       ['Дата отсечения',formatFull(holdout.origin)],
       [holdout.refit ? 'Прогноз' : 'Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],

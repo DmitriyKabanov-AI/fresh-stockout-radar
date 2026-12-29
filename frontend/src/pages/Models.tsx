@@ -49,7 +49,7 @@ export default function Models() {
           validRows={eda?.spark.quality.rows_valid}
         />
         <ModelTable report={report} selected={selected} onSelect={select} />
-        {report.holdout && <HoldoutPanel holdout={report.holdout} active={active}/>}
+        {report.holdout && <HoldoutPanel key={report.run_id} holdout={report.holdout} models={report.models} championKey={report.holdout.refit?.champion ?? report.champion}/>}
         <div className="grid gap-6 xl:grid-cols-2">
           <Panel
             title={active.curves ? 'Ранжирование и калибровка' : 'Матрица ошибок'}

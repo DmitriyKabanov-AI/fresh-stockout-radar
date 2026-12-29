@@ -1,11 +1,20 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { Report } from '../src/api/types';
+import userEvent from '@testing-library/user-event';
+import type { Eda, Report } from '../src/api/types';
+import Models from '../src/pages/Models';
+import { ReportContext } from '../src/app/ReportContext';
 import { ModelPicker } from '../src/features/monitoring/ModelPicker';
 import { HoldoutPanel } from '../src/features/monitoring/HoldoutPanel';
 import { activeModel, splitParts } from '../src/features/monitoring/selection';
 import { reportDates } from '../src/lib/reportDates';
 import raw from '../src/mocks/fixtures/report.json';
+import analysis from '../src/mocks/fixtures/eda.json';
+
+vi.mock('../src/api/client', () => ({
+  useEda: () => ({ data: analysis as unknown as Eda }),
+  useLinks: () => ({ data: {} }),
+}));
 
 const old = raw as unknown as Report;
 const [first, second] = old.models.filter(m => m.kind === 'model');
@@ -31,15 +40,47 @@ it('отделяет 80/10/10 от последнего месяца и выби
   const {container} = render(<ModelPicker active={activeModel(run)} report={run} onSelect={vi.fn()} />);
   expect(screen.getByRole('img', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
   expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelectorAll('.model-picker .timeline > div')).toHaveLength(3);
   expect(screen.queryByText(/Test — последние 30 дней/)).not.toBeInTheDocument();
 });
 
-it('показывает месячную точность выбранной модели и отличает повторное обучение', () => {
-  const {rerender} = render(<HoldoutPanel holdout={holdout} active={working} />);
+it('показывает месячную точность выбранной модели и отличает повторное обучение', async () => {
+  const user = userEvent.setup();
+  render(<HoldoutPanel holdout={holdout} models={run.models} championKey={working.key} />);
+  const selector = screen.getByRole('combobox', { name: 'Модель закрытого месяца' });
+  expect(selector).toHaveValue(working.key);
   expect(screen.getByText(/после повторного обучения/)).toBeInTheDocument();
   expect(screen.getByText('Accuracy · 92,3%')).toBeInTheDocument();
   expect(screen.getByText('21.06 – 20.07')).toBeInTheDocument();
-  rerender(<HoldoutPanel holdout={holdout} active={leader} />);
+  expect(screen.queryByRole('button', {name: 'CSV закрытого месяца'})).not.toBeInTheDocument();
+  await user.selectOptions(selector, leader.key);
   expect(screen.getByText(/исходная модель/)).toBeInTheDocument();
   expect(screen.getByText('Accuracy · 85,1%')).toBeInTheDocument();
+});
+
+it('на странице моделей выбор закрытого месяца не связан с ML Test; шкала выборок не дублируется', async () => {
+  const user = userEvent.setup();
+  const day = { ...old.holdout!.daily_by_model[first.key][0], date: holdout.first };
+  const fullRun: Report = { ...run, holdout: { ...holdout, daily_by_model: {
+    [working.key]: [{ ...day, matched_expected: 42.5 }],
+    [leader.key]: [{ ...day, matched_expected: 99.5 }],
+  }}};
+  const {container} = render(<ReportContext.Provider value={fullRun}><Models /></ReportContext.Provider>);
+  const panel = within(screen.getByRole('region', {name: 'Закрытый месяц · прогноз и факт'}));
+  const selectModel = panel.getByRole('combobox', {name: 'Модель закрытого месяца'});
+  const modelTable = within(screen.getByRole('table', {name: 'Сравнение всех моделей'}));
+  expect(selectModel).toHaveValue(working.key);
+  expect(modelTable.getByRole('button', {name: leader.name})).toHaveAttribute('aria-pressed', 'true');
+  expect(panel.getByText('42,5')).toBeInTheDocument();
+  await user.click(modelTable.getByRole('button', {name: working.name}));
+  expect(selectModel).toHaveValue(working.key);
+  expect(panel.getByText('42,5')).toBeInTheDocument();
+  await user.selectOptions(selectModel, leader.key);
+  expect(panel.getByText('99,5')).toBeInTheDocument();
+  expect(panel.getByText('Accuracy · 85,1%')).toBeInTheDocument();
+  expect(modelTable.getByRole('button', {name: working.name})).toHaveAttribute('aria-pressed', 'true');
+  expect(container.querySelectorAll('.split-legend')).toHaveLength(1);
+  expect(container.querySelectorAll('.split-bar')).toHaveLength(1);
+  expect(container.querySelectorAll('.model-picker .timeline')).toHaveLength(1);
+  expect(screen.queryByRole('heading', {name: 'Выборки по времени'})).not.toBeInTheDocument();
 });

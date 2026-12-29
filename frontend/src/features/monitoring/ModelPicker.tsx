@@ -3,6 +3,7 @@ import type { ModelRow, Report } from '../../api/types';
 import { duration, number, percent } from '../../lib/format';
 import { distribution, families, familyOf, leaders, minimumCostModel } from './selection';
 import { SplitStrip } from './SplitStrip';
+import { SplitTimeline } from './DatasetCharts';
 import { value } from './modelMetrics';
 
 function Star() {
@@ -36,7 +37,10 @@ export function ModelPicker({
   const rules = family === 'Baseline';
   return (
     <section className="report-glass model-picker" aria-label="Выбор модели и данные теста">
-      <SplitStrip report={report} validRows={validRows} />
+      <div className="min-w-0">
+        <SplitStrip report={report} validRows={validRows} />
+        <SplitTimeline report={report} />
+      </div>
       <div className="choices">
         <div>
           <h2 className="caption">Семейство моделей</h2>
