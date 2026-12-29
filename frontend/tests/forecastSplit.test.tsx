@@ -1,3 +1,4 @@
+
 import { render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -86,6 +87,12 @@ it('на странице моделей выбор закрытого меся�
   const datasetStats = screen.getByText('Дневных строк').closest('dl.stats');
   expect(closedMonth.nextElementSibling).toBe(datasetStats);
   expect(container.querySelectorAll('dl.stats')).toHaveLength(1);
+  const ranking = screen.getByRole('region', {name: 'Ранжирование и калибровка'});
+  const diagnostics = screen.getByRole('region', {name: 'Диагностика модели'});
+  const forecastQuality = screen.getByRole('region', {name: 'Качество прогнозирования'});
+  expect(ranking.nextElementSibling).toBe(diagnostics);
+  expect(diagnostics.nextElementSibling).toBe(forecastQuality);
+  expect(forecastQuality.nextElementSibling).toBe(screen.getByRole('region', {name: 'Цена ошибки и порог'}));
   const importance = screen.getByRole('region', {name: 'Что влияет на прогноз'});
   const histogram = screen.getByRole('region', {name: 'Длина рядов в днях'});
   expect(importance.nextElementSibling).toBe(histogram);
@@ -110,3 +117,4 @@ it('на странице моделей выбор закрытого меся�
   expect(screen.queryByRole('link', {name: 'Этапы Spark'})).not.toBeInTheDocument();
   expect(screen.getByRole('heading', {name: 'Spark · Как это считалось'})).toBeInTheDocument();
 });
+

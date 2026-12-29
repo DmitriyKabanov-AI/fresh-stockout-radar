@@ -1,3 +1,4 @@
+
 import Data from './Data';
 import { HoldoutPanel } from '../features/monitoring/HoldoutPanel';
 import { useState } from 'react';
@@ -9,6 +10,7 @@ import { useReportData } from '../app/ReportContext';
 import { Facts, PageTitle, Panel, Stats } from '../components/ui';
 import { CostTuner } from '../features/monitoring/CostTuner';
 import { Curves } from '../features/monitoring/Curves';
+import { ForecastQuality, ModelDiagnostics } from '../features/monitoring/DiagnosticCharts';
 import { ModelTable } from '../features/monitoring/ModelTable';
 import { ImportanceChart, TrendChart } from '../features/monitoring/Monitoring';
 import { SeriesHistogram } from '../features/monitoring/DatasetCharts';
@@ -96,6 +98,8 @@ export default function Models() {
               </>
             )}
           </Panel>
+          <ModelDiagnostics report={report} model={active} />
+          <ForecastQuality report={report} model={active} />
           <Panel title="Цена ошибки и порог" note={'Рабочая модель · ' + champion.name}>
             <CostTuner report={report} />
           </Panel>
@@ -178,3 +182,4 @@ export default function Models() {
     </>
   );
 }
+
