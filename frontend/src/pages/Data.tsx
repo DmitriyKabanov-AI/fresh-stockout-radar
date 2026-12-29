@@ -1,14 +1,11 @@
 import { reportDates } from '../lib/reportDates';
-import { Boxes, CheckCheck, Clock3, Database, Store, Zap } from 'lucide-react';
+import { Zap } from 'lucide-react';
 import { useEffect } from 'react';
 import { useEda } from '../api/client';
 import { useReportData } from '../app/ReportContext';
-import { Facts, Message, PageSkeleton, PageTitle, Panel, Stats, buttonClass } from '../components/ui';
-import {
-  SeriesHistogram,
-} from '../features/monitoring/DatasetCharts';
+import { Facts, Message, PageSkeleton, PageTitle, Panel, buttonClass } from '../components/ui';
 import { SparkPanel } from '../features/monitoring/SparkPanel';
-import { compact, formatFull, number, percent } from '../lib/format';
+import { formatFull, percent } from '../lib/format';
 
 export default function Data() {
   const report = useReportData();
@@ -20,9 +17,6 @@ export default function Data() {
   if (!eda) return <PageSkeleton />;
   const dates = reportDates(report);
   const s = eda.spark;
-  const q = s.quality;
-  const audit = q.split_audit;
-  const { train, eval: ev } = q.splits;
   const cycle = report.target_window === 'cycle';
   return (
     <>
@@ -53,75 +47,6 @@ export default function Data() {
         · Обучение и калибровка: {formatFull(dates.trainingStart)} — {formatFull(dates.cutoff)}
       </PageTitle>
       <div className="space-y-5">
-        <Stats
-          items={[
-            [
-              'Дневных строк',
-              compact(q.rows_valid),
-              q.rows_raw ? percent(q.rows_valid / q.rows_raw, 2) + ' прошли проверку' : 'Нет исходных строк',
-              Database,
-              'mint',
-            ],
-            ['Почасовых строк', compact(s.hourly_rows), 'После разворота по часам', Clock3, 'sky'],
-            ['Магазинов', number(s.stores), 'Городов · ' + number(s.cities), Store, 'purple'],
-            [
-              'Товаров',
-              number(s.products),
-              'Пар «магазин и товар» · ' + number(q.series.pairs),
-              Boxes,
-              'amber',
-            ],
-          ]}
-        />
-        <div className="grid gap-5 lg:grid-cols-2">
-          <Panel
-            title="Длина рядов в днях"
-            note={'От ' + number(q.series.min) + ' до ' + number(q.series.max) + ' дней'}
-          >
-            <SeriesHistogram eda={eda} />
-            <Facts
-              className="grid-cols-3"
-              items={[
-                ['Медиана', number(q.series.median)],
-                ['Среднее', number(q.series.mean, 1)],
-                ['С пропусками', number(q.series.with_gaps)],
-              ]}
-            />
-          </Panel>
-          <Panel
-            title="Проверка исходных данных"
-            note="Исходные train и eval проверяются отдельно. Выборки для моделей формируются по датам."
-            action={<CheckCheck size={20} className="text-leaf" aria-hidden />}
-          >
-            <Facts
-              className="grid-cols-2"
-              items={[
-                ['Бракованных строк', number(q.rows_invalid), 'исключены'],
-                ['Повторов ключа', number(q.rows_duplicate), 'оставлена одна запись'],
-                [
-                  'train датасета',
-                  train ? compact(train.rows) : '—',
-                  train && formatFull(train.date_min) + ' – ' + formatFull(train.date_max),
-                ],
-                [
-                  'eval датасета',
-                  ev ? compact(ev.rows) : '—',
-                  ev && formatFull(ev.date_min) + ' – ' + formatFull(ev.date_max),
-                ],
-                [
-                  'Рядов, где eval не позже train',
-                  number(audit.pairs_eval_not_after_train),
-                  'из ' + number(audit.eval_pairs) + ' рядов в eval',
-                ],
-                [
-                  'Даты train и eval',
-                  audit.calendar_overlap ? 'Пересекаются' : 'Не пересекаются',
-                  'по календарю целиком',
-                ],
-              ]}
-            />
-          </Panel>
-        </div>
         <Panel
           title="Как определяется дефицит"
           action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Контрольный интервал'}</span>}

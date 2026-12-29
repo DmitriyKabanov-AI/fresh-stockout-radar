@@ -36,7 +36,8 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
             : <>Train : Calibration = 8 : 1 по календарю до отсечения · Test — последние 30 дней. Доли ниже рассчитаны по строкам.</>}
         </p>
       )}
-      <div className="split-legend">
+      <div className="split-legend" role="group"
+        aria-label={parts.map((p) => p.name + ' ' + percent(p.share, 1)).join(', ')}>
         {parts.map((p) => (
           <span
             key={p.key}
@@ -53,15 +54,6 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
             <i style={{ background: p.color }} />
             {p.name} <b>{number(p.rows)}</b> · {percent(p.share, 1)}
           </span>
-        ))}
-      </div>
-      <div
-        className="split-bar"
-        role="img"
-        aria-label={parts.map((p) => p.name + ' ' + percent(p.share, 1)).join(', ')}
-      >
-        {parts.map((p) => (
-          <span key={p.key} style={{ width: p.share * 100 + '%', background: p.color }} />
         ))}
       </div>
     </div>

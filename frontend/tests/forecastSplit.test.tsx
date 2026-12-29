@@ -38,7 +38,7 @@ it('отделяет 80/10/10 от последнего месяца и выби
     forecastEnd: '2025-07-20', maxDays: 30});
   expect(activeModel(run).key).toBe(leader.key);
   const {container} = render(<ModelPicker active={activeModel(run)} report={run} onSelect={vi.fn()} />);
-  expect(screen.getByRole('img', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
+  expect(screen.getByRole('group', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
   expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
   expect(container.querySelectorAll('.model-picker .timeline > div')).toHaveLength(3);
   expect(screen.queryByText(/Test — последние 30 дней/)).not.toBeInTheDocument();
@@ -80,7 +80,22 @@ it('на странице моделей выбор закрытого меся�
   expect(panel.getByText('Accuracy · 85,1%')).toBeInTheDocument();
   expect(modelTable.getByRole('button', {name: working.name})).toHaveAttribute('aria-pressed', 'true');
   expect(container.querySelectorAll('.split-legend')).toHaveLength(1);
-  expect(container.querySelectorAll('.split-bar')).toHaveLength(1);
+  expect(container.querySelectorAll('.split-bar')).toHaveLength(0);
   expect(container.querySelectorAll('.model-picker .timeline')).toHaveLength(1);
-  expect(screen.queryByRole('heading', {name: 'Выборки по времени'})).not.toBeInTheDocument();
+  const closedMonth = screen.getByRole('region', {name: 'Закрытый месяц · прогноз и факт'});
+  const datasetStats = screen.getByText('Дневных строк').closest('dl.stats');
+  expect(closedMonth.nextElementSibling).toBe(datasetStats);
+  expect(container.querySelectorAll('dl.stats')).toHaveLength(1);
+  const importance = screen.getByRole('region', {name: 'Что влияет на прогноз'});
+  const histogram = screen.getByRole('region', {name: 'Длина рядов в днях'});
+  expect(importance.nextElementSibling).toBe(histogram);
+  expect(screen.getAllByRole('region', {name: 'Длина рядов в днях'})).toHaveLength(1);
+  for (const title of [
+    'Выборки по времени', 'Скользящая проверка', 'Сдвиг данных', 'Качество по городам',
+    'Расчёт горизонтов 1–30 дней', 'Проверка исходных данных',
+  ]) {
+    expect(screen.queryByRole('heading', {name: title})).not.toBeInTheDocument();
+  }
+  expect(screen.getByRole('heading', {name: 'Как определяется дефицит'})).toBeInTheDocument();
+  expect(screen.getByRole('heading', {name: 'Spark · Как это считалось'})).toBeInTheDocument();
 });

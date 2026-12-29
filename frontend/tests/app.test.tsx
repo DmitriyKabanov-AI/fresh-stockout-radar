@@ -385,7 +385,7 @@ it('переключатели, сравнение и распределение
   const families = within(await screen.findByRole('group', { name: 'Семейство моделей' }));
   const members = within(screen.getByRole('group', { name: 'Модель и время обучения' }));
   const table = within(screen.getByRole('table', { name: 'Сравнение всех моделей' }));
-  expect(screen.getByRole('img', { name: /Train .*Calibration .*Test/ })).toBeVisible();
+  expect(screen.getByRole('group', { name: /Train .*Calibration .*Test/ })).toBeVisible();
   await user.click(families.getByRole('button', { name: 'Деревья' }));
   expect(members.getByRole('button', { name: /Random Forest/ })).toHaveAttribute('aria-pressed', 'true');
   await user.click(families.getByRole('button', { name: /Бустинг/ }));
