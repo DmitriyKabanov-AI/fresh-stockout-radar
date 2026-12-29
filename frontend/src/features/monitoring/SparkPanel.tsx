@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { Maximize2, Minimize2, Search, X } from 'lucide-react';
 import { useLinks } from '../../api/client';
 import type { Eda, Report, Stage } from '../../api/types';
 import { Disclosure, Segmented } from '../../components/ui';
@@ -44,12 +45,42 @@ function clock(value: number) {
   return duration(value);
 }
 
+const KIND_ORDER = ['spark', 'ml', 'storage'] as const;
+const STAGE_METRICS = ['Строк', 'CPU сред. / пик', 'RAM пик', 'RAM конец', 'Диск + пик', 'Свободно в конце'] as const;
+
+function cpuTone(r?: ResourceSample) {
+  const peak = r?.cpu_peak_pct;
+  return typeof peak === 'number' && Number.isFinite(peak)
+    ? peak >= 95 ? 'hot' : peak >= 80 ? 'warn' : 'neutral'
+    : 'neutral';
+}
+
+function ramTone(r?: ResourceSample) {
+  const peak = r?.ram_peak_bytes, limit = r?.ram_limit_bytes;
+  if (typeof peak !== 'number' || typeof limit !== 'number' || !Number.isFinite(peak) || !Number.isFinite(limit) || limit <= 0) return 'neutral';
+  return peak / limit >= 0.9 ? 'hot' : peak / limit >= 0.75 ? 'warn' : 'neutral';
+}
+
 function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
-  const rows = stages.map((s, index) => ({ ...s, index }));
+  const [kind, setKind] = useState<'all' | Stage['kind']>('all');
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const indexed = stages.map((s, index) => ({ ...s, index }));
+  const q = query.trim().toLocaleLowerCase('ru');
+  const rows = indexed.filter(s => (kind === 'all' || kind === s.kind) && (!q || s.stage.toLocaleLowerCase('ru').includes(q)));
   if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
-  const max = Math.max(...rows.map(s => timed(s.seconds) ? s.seconds : 0));
-  const measured = rows.some(s => s.resources);
+  const max = Math.max(0, ...stages.map(s => timed(s.seconds) ? s.seconds : 0));
+  const total = stages.reduce((sum, s) => sum + (timed(s.seconds) ? s.seconds : 0), 0);
+  const hasTime = stages.some(s => timed(s.seconds));
+  const measured = stages.some(s => s.resources);
+  const filtered = kind !== 'all' || !!q;
+  const kindStats = KIND_ORDER.map(k => {
+    const items = stages.filter(s => s.kind === k);
+    const seconds = items.reduce((sum, s) => sum + (timed(s.seconds) ? s.seconds : 0), 0);
+    return { kind: k, count: items.length, seconds, share: total > 0 ? seconds / total : 0 };
+  });
+  const reset = () => { setKind('all'); setQuery(''); };
   const csv = () => [
     ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход',
       'CPU среднее, % лимита', 'CPU пик выборочный, % лимита', 'RAM начало, байт', 'RAM пик, байт',
@@ -60,54 +91,101 @@ function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
       s.resources?.ram_peak_bytes ?? null, s.resources?.ram_end_bytes ?? null, s.resources?.ram_limit_bytes ?? null,
       s.resources?.disk_start_free_bytes ?? null, s.resources?.disk_min_free_bytes ?? null, s.resources?.disk_end_free_bytes ?? null]),
   ];
-  if (!rows.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
+  if (!stages.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
   return <div className="spark-stages">
     <div className="spark-list-head">
-      <h3>Время по этапам <span className="num">{rows.length}</span></h3>
-      <div className="flex items-center gap-2">
+      <div className="spark-list-title">
+        <h3>Время по этапам <span className="spark-count num" aria-live="polite">{filtered ? rows.length + ' / ' + stages.length : stages.length}</span></h3>
+        <span className="spark-total-badge num" title="Сумма длительностей зафиксированных этапов">Σ {hasTime ? clock(total) : '—'}</span>
+      </div>
+      <div className="spark-stage-controls">
+        <label className="spark-stage-search">
+          <Search size={14} aria-hidden />
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+            aria-label="Фильтр этапов по названию" placeholder="Фильтр этапов" />
+          {query && <button type="button" onClick={() => setQuery('')} aria-label="Очистить фильтр этапов"><X size={14} aria-hidden /></button>}
+        </label>
         <Segmented label="Порядок стадий" value={order} onChange={setOrder}
           options={[{ value: 'time', label: 'По времени' }, { value: 'flow', label: 'По порядку' }]} />
+        {rows.length > 10 && <button type="button" className="report-tool" aria-pressed={expanded}
+          title={expanded ? 'Свернуть список этапов' : 'Показать все этапы без прокрутки'} onClick={() => setExpanded(v => !v)}>
+          {expanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+          {expanded ? 'Компактно' : 'Все ' + rows.length}
+        </button>}
         <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
       </div>
     </div>
-    {measured && (
-      <p className="mt-2 mb-3 text-xs text-muted">Длина полосы — относительно самого долгого этапа. CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
-        диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.</p>
-    )}
-    <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
-      {rows.map(s => {
-        const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
-        return (
-          <div key={s.index} role="listitem" className={measured ? 'spark-resource-row border-b border-line/60 py-1.5' : 'spark-resource-row'}>
-            <div className="spark-summary" title={s.stage}>
-              <span className="spark-stage-name">{s.stage}</span>
-              <span className="spark-track" aria-hidden="true">
-                <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
-              </span>
-              <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
-            </div>
-            {measured && (
-              <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-2 px-3 pt-1 pb-1.5 text-xs">
-                {[
-                  ['Строк', s.rows == null ? '—' : number(s.rows)],
-                  ['CPU сред. / пик', cpu(s.resources?.cpu_avg_pct) + ' / ' + cpu(s.resources?.cpu_peak_pct)],
-                  ['RAM пик', gib(s.resources?.ram_peak_bytes)],
-                  ['RAM конец', gib(s.resources?.ram_end_bytes)],
-                  ['Диск + пик', diskDelta(s.resources)],
-                  ['Свободно в конце', gib(s.resources?.disk_end_free_bytes)],
-                ].map(([label, amount]) => (
-                  <div key={label} className="min-w-0" title={label === 'Диск + пик' ? 'Максимальное уменьшение свободного места относительно начала этапа' : undefined}>
-                    <dt className="text-muted">{label}</dt>
-                    <dd className="num mt-0.5 font-medium text-ink break-words">{amount}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-          </div>
-        );
-      })}
+    <div className="spark-kind-strip">
+      <div className="spark-kind-pills" role="group" aria-label="Фильтр по типу этапа">
+        <button type="button" className="spark-kind-pill" aria-pressed={kind === 'all'} onClick={() => setKind('all')}>
+          Все <b className="num">{stages.length}</b>
+        </button>
+        {kindStats.map(k => <button key={k.kind} type="button" className="spark-kind-pill" aria-pressed={kind === k.kind}
+          onClick={() => setKind(k.kind)} title={KIND[k.kind] + ' · ' + clock(k.seconds) + (total > 0 ? ' (' + percent(k.share, 1) + ')' : '')}>
+          <i className="spark-kind-dot" data-kind={k.kind} aria-hidden="true" />
+          {KIND[k.kind]} <b className="num">{k.count}</b>{total > 0 && <small className="num">{percent(k.share)}</small>}
+        </button>)}
+      </div>
+      {total > 0 && <div className="spark-breakdown" aria-label="Распределение суммарного времени по типам этапов" role="img">
+        {kindStats.filter(k => k.share > 0).map(k => <span key={k.kind} data-kind={k.kind} data-dim={kind !== 'all' && kind !== k.kind}
+          style={{ flexGrow: k.seconds }} title={KIND[k.kind] + ' · ' + clock(k.seconds) + ' · ' + percent(k.share, 1)} />)}
+      </div>}
     </div>
-    {!measured && <p className="mt-3 text-xs text-muted">Замеры CPU, RAM и диска появятся после нового расчёта.</p>}
+    <div className="spark-table-shell" data-expanded={expanded || rows.length <= 10}>
+      <div className="spark-table-scroll" tabIndex={0} role="region" aria-label="Таблица этапов расчёта">
+        <div className="spark-list-cols" aria-hidden="true">
+          <div className="spark-cols-main"><span>Этап</span><span>Доля</span><span>Время</span></div>
+          <div className="spark-cols-metrics">{STAGE_METRICS.map(label => <span key={label}>{label}</span>)}</div>
+        </div>
+        <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
+          {rows.map(s => {
+            const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
+            const share = total > 0 && timed(s.seconds) ? s.seconds / total : null;
+            const r = s.resources;
+            const diskAdded = r?.disk_start_free_bytes != null && r.disk_min_free_bytes != null
+              ? Math.max(0, r.disk_start_free_bytes - r.disk_min_free_bytes) : null;
+            const metrics = [
+              { label: STAGE_METRICS[0], amount: s.rows == null ? '—' : number(s.rows) },
+              { label: STAGE_METRICS[1], amount: cpu(r?.cpu_avg_pct) + ' / ' + cpu(r?.cpu_peak_pct), tone: cpuTone(r), hint: 'CPU среднее / пик (% доступных контейнеру ядер)' },
+              { label: STAGE_METRICS[2], amount: gib(r?.ram_peak_bytes), tone: ramTone(r), hint: 'Лимит RAM: ' + gib(r?.ram_limit_bytes) },
+              { label: STAGE_METRICS[3], amount: gib(r?.ram_end_bytes) },
+              { label: STAGE_METRICS[4], amount: diskDelta(r), tone: diskAdded != null && diskAdded >= 0.5 * 2**30 ? 'accent' : 'neutral', hint: 'Максимальное уменьшение свободного места относительно начала этапа' },
+              { label: STAGE_METRICS[5], amount: gib(r?.disk_end_free_bytes) },
+            ];
+            return (
+              <div key={s.index} role="listitem" className="spark-resource-row" data-kind={s.kind}>
+                <div className="spark-summary" title={s.stage + ' · ' + KIND[s.kind]}>
+                  <span className="spark-stage-id">
+                    <span className="spark-stage-idx num">{String(s.index + 1).padStart(2, '0')}</span>
+                    <i className="spark-kind-dot" data-kind={s.kind} title={KIND[s.kind]} aria-hidden="true" />
+                    <span className="spark-stage-name">{s.stage}</span>
+                  </span>
+                  <span className="spark-track" aria-hidden="true">
+                    <span className="bar-grow" data-kind={s.kind} style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+                  </span>
+                  <span className="spark-clock num" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>
+                    <span>{clock(s.seconds)}</span>
+                    {share != null && <small className="spark-share" title="Доля суммарного времени этапов">{share > 0 && share < 0.001 ? '<0,1%' : percent(share, 1)}</small>}
+                  </span>
+                </div>
+                <dl className="spark-metrics">
+                  {metrics.map(({label, amount, tone, hint}) => <div key={label} className="spark-metric" data-tone={tone ?? 'neutral'} title={hint ?? label + ': ' + amount}>
+                    <dt className="spark-metric-label">{label}</dt>
+                    <dd className="spark-metric-val num">{amount}</dd>
+                  </div>)}
+                </dl>
+              </div>
+            );
+          })}
+        </div>
+        {!rows.length && <div className="spark-empty"><span role="status">Нет этапов по текущему фильтру.</span><button type="button" onClick={reset}>Сбросить</button></div>}
+      </div>
+    </div>
+    <p className="spark-stages-foot">
+      Полоса — относительно самого долгого этапа; процент у времени — доля суммы этапов.
+      {measured ? ' CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache); диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.'
+        : ' Замеры CPU, RAM и диска появятся после нового расчёта.'}
+    </p>
   </div>;
 }
 

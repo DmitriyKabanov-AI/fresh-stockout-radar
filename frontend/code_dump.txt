@@ -3561,18 +3561,27 @@ export function SplitTimeline({ report }: { report: Report }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\HoldoutPanel.tsx
-### SIZE: 5878 B   MODIFIED: 2026-12-27 22:32:44
+### SIZE: 6340 B   MODIFIED: 2026-12-29 10:59:41
 ════════════════════════════════════════════════════════════════════════
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { Panel, Facts } from '../../components/ui';
 import { Chart, axis } from '../../components/middle/Chart';
 import type { Holdout, ModelRow } from '../../api/types';
 import type { ChartColors } from '../../lib/theme';
 import { formatFull, formatShort, number, percent } from '../../lib/format';
-import { CsvButton } from './ReportTools';
 
-export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: ModelRow }) {
+export function HoldoutPanel({ holdout, models, championKey }: {
+  holdout: Holdout;
+  models: ModelRow[];
+  championKey: string;
+}) {
+  // The monthly forecast has its own selection. ML Test controls must not change it.
+  const [selectedKey, setSelectedKey] = useState(championKey);
+  const withForecast = models.filter(m => holdout.daily_by_model[m.key]?.length || m.forecast_metrics);
+  const choices = withForecast.length ? withForecast : models;
+  const active = choices.find(m => m.key === selectedKey)
+    ?? choices.find(m => m.key === championKey) ?? choices[0];
   const rows = holdout.daily_by_model[active.key] ?? [];
   const monthly = active.forecast_metrics;
   const version = !holdout.refit ? '' : active.kind === 'baseline' ? ' · базовое правило'
@@ -3589,10 +3598,13 @@ export function HoldoutPanel({ holdout, active }: { holdout: Holdout; active: Mo
     ],
   }),[rows]);
   return <Panel title="Закрытый месяц · прогноз и факт" note={active.name+version+' · прогнозы на все 30 дней сделаны по снимку на '+formatFull(holdout.origin)+(holdout.evaluation_through?' · Факт проверен до '+formatFull(holdout.evaluation_through):'')}
-    action={<CsvButton name={'holdout-'+active.key} label="CSV закрытого месяца" rows={()=>[
-      ['Дата','Горизонт','Прогнозов','С фактом','Ожидание (с фактом)','Факт','Accuracy','TP','FP','FN','TN','Cost / 1000'],
-      ...rows.map(r=>[r.date,r.horizon,r.forecasts,r.n,r.matched_expected,r.actual,r.accuracy,r.tp,r.fp,r.fn,r.tn,r.cost_per_1000]),
-    ]}/>}>
+    action={<label className="flex items-center gap-2 min-w-0 max-w-full text-sm text-muted">
+      <span>Модель</span>
+      <select className="field w-60 flex-1" aria-label="Модель закрытого месяца"
+        value={active.key} onChange={event => setSelectedKey(event.target.value)}>
+        {choices.map(model => <option key={model.key} value={model.key}>{model.name}</option>)}
+      </select>
+    </label>}>
     <Facts className="grid-cols-2 lg:grid-cols-4" items={[
       ['Дата отсечения',formatFull(holdout.origin)],
       [holdout.refit ? 'Прогноз' : 'Test',formatShort(holdout.first)+' – '+formatShort(holdout.last)],
@@ -3902,7 +3914,7 @@ export function visibleColumns(width: number, all: boolean, sort: MetricKey) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\ModelPicker.tsx
-### SIZE: 4804 B   MODIFIED: 2026-12-27 16:35:49
+### SIZE: 4942 B   MODIFIED: 2026-12-29 10:59:41
 ════════════════════════════════════════════════════════════════════════
 
 import { Timer } from 'lucide-react';
@@ -3910,6 +3922,7 @@ import type { ModelRow, Report } from '../../api/types';
 import { duration, number, percent } from '../../lib/format';
 import { distribution, families, familyOf, leaders, minimumCostModel } from './selection';
 import { SplitStrip } from './SplitStrip';
+import { SplitTimeline } from './DatasetCharts';
 import { value } from './modelMetrics';
 
 function Star() {
@@ -3943,7 +3956,10 @@ export function ModelPicker({
   const rules = family === 'Baseline';
   return (
     <section className="report-glass model-picker" aria-label="Выбор модели и данные теста">
-      <SplitStrip report={report} validRows={validRows} />
+      <div className="min-w-0">
+        <SplitStrip report={report} validRows={validRows} />
+        <SplitTimeline report={report} />
+      </div>
       <div className="choices">
         <div>
           <h2 className="caption">Семейство моделей</h2>
@@ -4645,7 +4661,7 @@ export function splitParts(splits: Report['splits']) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SparkPanel.tsx
-### SIZE: 12616 B   MODIFIED: 2026-12-27 22:32:44
+### SIZE: 17326 B   MODIFIED: 2026-12-29 11:35:21
 ════════════════════════════════════════════════════════════════════════
 
 import { useId, useState } from 'react';
@@ -4655,6 +4671,32 @@ import { Disclosure, Segmented } from '../../components/ui';
 import { compact, duration, number, percent, plural } from '../../lib/format';
 import { CsvButton, PanelIcon } from './ReportTools';
 import { TEST_COLUMNS, show, value } from './modelMetrics';
+
+type ResourceSample = {
+  ram_start_bytes?: number | null; ram_peak_bytes?: number | null; ram_end_bytes?: number | null;
+  ram_limit_bytes?: number | null; cpu_avg_pct?: number | null; cpu_peak_pct?: number | null;
+  disk_start_free_bytes?: number | null; disk_min_free_bytes?: number | null; disk_end_free_bytes?: number | null;
+  cpu_cores?: number; sample_count?: number;
+};
+type ResourceStage = Stage & { resources?: ResourceSample };
+type ResourceReport = Report & {
+  after_pipeline?: { ram_bytes?: number | null; ram_limit_bytes?: number | null; disk_free_bytes?: number | null; cpu_cores?: number };
+  training?: Report['training'] & { fast_in_memory?: boolean };
+};
+function gib(n?: number | null) {
+  return typeof n === 'number' && Number.isFinite(n) ? number(n / 2**30, 2) + ' ГиБ' : '—';
+}
+function cpu(n?: number | null) {
+  return typeof n === 'number' && Number.isFinite(n) ? number(n, 1) + '%' : '—';
+}
+function diskDelta(r?: ResourceSample) {
+  return r?.disk_start_free_bytes != null && r.disk_min_free_bytes != null
+    ? gib(Math.max(0, r.disk_start_free_bytes - r.disk_min_free_bytes)) : '—';
+}
+function peak(stages: ResourceStage[], key: keyof ResourceSample, min = false) {
+  const values = stages.map(s => s.resources?.[key]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  return values.length ? (min ? Math.min(...values) : Math.max(...values)) : null;
+}
 
 const KIND = { spark: 'Spark', ml: 'ML', storage: 'Хранилище' };
 
@@ -4668,14 +4710,21 @@ function clock(value: number) {
   return duration(value);
 }
 
-function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runId: string }) {
+function Stages({ stages, runId }: { stages: ResourceStage[]; runId: string }) {
   const [order, setOrder] = useState<'time' | 'flow'>('time');
   const rows = stages.map((s, index) => ({ ...s, index }));
   if (order === 'time') rows.sort((a, b) => (timed(b.seconds) ? b.seconds : -1) - (timed(a.seconds) ? a.seconds : -1));
   const max = Math.max(...rows.map(s => timed(s.seconds) ? s.seconds : 0));
+  const measured = rows.some(s => s.resources);
   const csv = () => [
-    ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход'],
-    ...rows.map(s => [s.index + 1, s.stage, KIND[s.kind], s.seconds, s.rows, s.expression, s.inputs, s.output]),
+    ['Порядок', 'Стадия', 'Тип', 'Время, с', 'Строк', 'Формула', 'Вход', 'Выход',
+      'CPU среднее, % лимита', 'CPU пик выборочный, % лимита', 'RAM начало, байт', 'RAM пик, байт',
+      'RAM конец, байт', 'RAM лимит, байт', 'Диск свободно начало, байт',
+      'Диск свободно минимум, байт', 'Диск свободно конец, байт'],
+    ...rows.map(s => [s.index + 1, s.stage, KIND[s.kind], s.seconds, s.rows, s.expression, s.inputs, s.output,
+      s.resources?.cpu_avg_pct ?? null, s.resources?.cpu_peak_pct ?? null, s.resources?.ram_start_bytes ?? null,
+      s.resources?.ram_peak_bytes ?? null, s.resources?.ram_end_bytes ?? null, s.resources?.ram_limit_bytes ?? null,
+      s.resources?.disk_start_free_bytes ?? null, s.resources?.disk_min_free_bytes ?? null, s.resources?.disk_end_free_bytes ?? null]),
   ];
   if (!rows.length) return <p className="mt-5 text-sm text-muted">В отчёте нет данных о времени этапов.</p>;
   return <div className="spark-stages">
@@ -4687,29 +4736,44 @@ function Stages({ stages, total, runId }: { stages: Stage[]; total: number; runI
         <CsvButton label="Скачать этапы расчёта в CSV" name={'stages-' + runId} rows={csv} />
       </div>
     </div>
-    <div className="spark-list">
+    {measured && (
+      <p className="mt-2 mb-3 text-xs text-muted">Длина полосы — относительно самого долгого этапа. CPU — доля доступных контейнеру ядер; RAM — cgroup engine (включая page cache);
+        диск — свободное место файловой системы проекта, не только текущего процесса. Пики по замерам раз в секунду.</p>
+    )}
+    <div className="spark-list" role="list" aria-label="Ресурсы и время по этапам">
       {rows.map(s => {
         const width = max > 0 && timed(s.seconds) ? (s.seconds / max) * 100 : 0;
-        return <details key={s.index} className="spark-stage">
-          <summary className="spark-summary" title={s.stage}>
-            <span className="spark-stage-name">{s.stage}</span>
-            <span className="spark-track" aria-hidden="true">
-              <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
-            </span>
-            <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
-          </summary>
-          <div className="spark-detail">
-            <p><b>{s.stage}</b> · {KIND[s.kind]}{s.rows != null && <> · {number(s.rows)} строк</>}
-              {total > 0 && timed(s.seconds) && <> · {percent(s.seconds / total, 2)} времени</>}</p>
-            <dl>
-              <div><dt>Вход</dt><dd>{s.inputs}</dd></div>
-              <div><dt>Формула</dt><dd><code>{s.expression}</code></dd></div>
-              <div><dt>Выход</dt><dd>{s.output}</dd></div>
-            </dl>
+        return (
+          <div key={s.index} role="listitem" className={measured ? 'spark-resource-row border-b border-line/60 py-1.5' : 'spark-resource-row'}>
+            <div className="spark-summary" title={s.stage}>
+              <span className="spark-stage-name">{s.stage}</span>
+              <span className="spark-track" aria-hidden="true">
+                <span className="bar-grow" style={{ width: width + '%', minWidth: width > 0 ? 2 : 0 }} />
+              </span>
+              <span className="spark-clock" title={timed(s.seconds) ? number(s.seconds, 3) + ' с' : undefined}>{clock(s.seconds)}</span>
+            </div>
+            {measured && (
+              <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-2 px-3 pt-1 pb-1.5 text-xs">
+                {[
+                  ['Строк', s.rows == null ? '—' : number(s.rows)],
+                  ['CPU сред. / пик', cpu(s.resources?.cpu_avg_pct) + ' / ' + cpu(s.resources?.cpu_peak_pct)],
+                  ['RAM пик', gib(s.resources?.ram_peak_bytes)],
+                  ['RAM конец', gib(s.resources?.ram_end_bytes)],
+                  ['Диск + пик', diskDelta(s.resources)],
+                  ['Свободно в конце', gib(s.resources?.disk_end_free_bytes)],
+                ].map(([label, amount]) => (
+                  <div key={label} className="min-w-0" title={label === 'Диск + пик' ? 'Максимальное уменьшение свободного места относительно начала этапа' : undefined}>
+                    <dt className="text-muted">{label}</dt>
+                    <dd className="num mt-0.5 font-medium text-ink break-words">{amount}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
-        </details>;
+        );
       })}
     </div>
+    {!measured && <p className="mt-3 text-xs text-muted">Замеры CPU, RAM и диска появятся после нового расчёта.</p>}
   </div>;
 }
 
@@ -4802,14 +4866,16 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
   const { cluster: c, quality: q, hourly_rows, stores, products, download_seconds } = eda.spark;
   const local = /^local(?:\[|$)/.test(c.master);
   const localThreads = /^local\[(\d+)/.exec(c.master)?.[1] ?? (c.master === 'local' ? '1' : null);
-  const stages = report.stages ?? [];
+  const stages: ResourceStage[] = report.stages ?? [];
+  const runtime = report as ResourceReport;
+  const measured = stages.some(s => s.resources);
   const total = stages.reduce((a, s) => a + (timed(s.seconds) ? s.seconds : 0), 0);
   const nModels = report.models.filter(m => m.kind === 'model').length;
   const analyticsTimed = stages.some(s => s.stage === 'Операционная аналитика' && timed(s.seconds));
   const legacyPartial = !!report.holdout && !analyticsTimed;
   const timingHint = legacyPartial
     ? 'Только записанные этапы: в этом отчёте время операционной аналитики не зафиксировано. Не полное время запуска.'
-    : 'Сумма зафиксированных этапов, включая операционную аналитику; без скачивания, ожидания между стадиями и сверки SQL';
+    : 'Сумма зафиксированных этапов, включая сверку и очистку, если они записаны; без скачивания и ожидания между задачами';
   const stats = [
     ['Строк Parquet', compact(q.rows_raw), number(q.rows_raw)],
     ['После проверки', compact(q.rows_valid), number(q.rows_valid)],
@@ -4834,7 +4900,17 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
       </div>
       <dl className="spark-stats">{stats.map(([label, value, title]) =>
         <div key={label} title={title}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      <Stages key={report.run_id} stages={stages} total={total} runId={report.run_id} />
+      {measured && <dl className="spark-stats mt-4">
+        <div><dt>Режим ML</dt><dd>{runtime.training?.fast_in_memory ? 'In-memory · процессы' : 'Поэтапный'}</dd></div>
+        <div><dt>CPU · пик</dt><dd>{cpu(peak(stages, 'cpu_peak_pct'))}</dd></div>
+        <div><dt>RAM · пик</dt><dd>{gib(peak(stages, 'ram_peak_bytes'))}</dd></div>
+        <div><dt>RAM · лимит</dt><dd>{gib(peak(stages, 'ram_limit_bytes'))}</dd></div>
+        <div><dt>Диск · минимум свободно</dt><dd>{gib(peak(stages, 'disk_min_free_bytes', true))}</dd></div>
+        <div><dt>RAM после выхода Spark</dt><dd>{gib(runtime.after_pipeline?.ram_bytes)}</dd></div>
+        <div><dt>Диск после расчёта</dt><dd>{gib(runtime.after_pipeline?.disk_free_bytes)}</dd></div>
+        <div><dt>CPU · доступно</dt><dd>{peak(stages, 'cpu_cores') ?? '—'}</dd></div>
+      </dl>}
+      <Stages key={report.run_id} stages={stages} runId={report.run_id} />
       <div className="spark-meta">
         <span title={number(hourly_rows)}>Почасовых строк <b>{compact(hourly_rows)}</b></span>
         <span>Магазинов <b>{number(stores)}</b></span><span>Товаров <b>{number(products)}</b></span>
@@ -4854,7 +4930,7 @@ export function SparkPanel({ eda, report }: { eda: Eda; report: Report }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\features\monitoring\SplitStrip.tsx
-### SIZE: 2873 B   MODIFIED: 2026-12-27 22:32:44
+### SIZE: 2841 B   MODIFIED: 2026-12-29 11:23:04
 ════════════════════════════════════════════════════════════════════════
 
 import { Database, Layers3 } from 'lucide-react';
@@ -4866,14 +4942,18 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
   const parts = splitParts(report.splits);
   const total = parts.reduce((sum, p) => sum + p.rows, 0);
   const features = report.training.features;
-  const dataset = report.source === 'demo' ? 'FreshRetailNet-LT · синтетика' : report.dataset;
   return (
     <div className="split-strip num">
       <div className="pill-row">
-        <span className="pill">
-          <Database size={14} aria-hidden />
-          {dataset}
-        </span>
+        {report.source === 'demo' ? (
+          <span className="pill">
+            <Database size={14} aria-hidden />
+            FreshRetailNet-LT · синтетика
+          </span>
+        ) : (
+          <a className="text-leaf underline" href={'https://huggingface.co/datasets/' + report.dataset}
+            target="_blank" rel="noreferrer">FreshRetailNet-LT</a>
+        )}
         {validRows != null && (
           <span className="pill" title={number(validRows) + ' строк после проверки'}>
             {compact(validRows)} строк после проверки
@@ -4895,7 +4975,8 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
             : <>Train : Calibration = 8 : 1 по календарю до отсечения · Test — последние 30 дней. Доли ниже рассчитаны по строкам.</>}
         </p>
       )}
-      <div className="split-legend">
+      <div className="split-legend" role="group"
+        aria-label={parts.map((p) => p.name + ' ' + percent(p.share, 1)).join(', ')}>
         {parts.map((p) => (
           <span
             key={p.key}
@@ -4912,15 +4993,6 @@ export function SplitStrip({ report, validRows }: { report: Report; validRows?: 
             <i style={{ background: p.color }} />
             {p.name} <b>{number(p.rows)}</b> · {percent(p.share, 1)}
           </span>
-        ))}
-      </div>
-      <div
-        className="split-bar"
-        role="img"
-        aria-label={parts.map((p) => p.name + ' ' + percent(p.share, 1)).join(', ')}
-      >
-        {parts.map((p) => (
-          <span key={p.key} style={{ width: p.share * 100 + '%', background: p.color }} />
         ))}
       </div>
     </div>
@@ -6750,22 +6822,14 @@ function AnalyticsContent({ data }: { data: AnalyticsSnapshot }) {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Data.tsx
-### SIZE: 7673 B   MODIFIED: 2026-12-27 22:32:44
+### SIZE: 891 B   MODIFIED: 2026-12-29 11:23:04
 ════════════════════════════════════════════════════════════════════════
 
-import { reportDates } from '../lib/reportDates';
-import { Boxes, CheckCheck, Clock3, Database, Store, Zap } from 'lucide-react';
 import { useEffect } from 'react';
 import { useEda } from '../api/client';
 import { useReportData } from '../app/ReportContext';
-import { Facts, Message, PageSkeleton, PageTitle, Panel, Stats, buttonClass } from '../components/ui';
-import {
-  SeriesHistogram,
-  SplitTimeline,
-} from '../features/monitoring/DatasetCharts';
+import { Message, PageSkeleton, PageTitle } from '../components/ui';
 import { SparkPanel } from '../features/monitoring/SparkPanel';
-import { SplitStrip } from '../features/monitoring/SplitStrip';
-import { compact, formatFull, number, percent } from '../lib/format';
 
 export default function Data() {
   const report = useReportData();
@@ -6775,141 +6839,10 @@ export default function Data() {
   }, [eda]);
   if (error) return <Message title="Данные расчёта не загрузились">{error.message}</Message>;
   if (!eda) return <PageSkeleton />;
-  const dates = reportDates(report);
-  const s = eda.spark;
-  const q = s.quality;
-  const audit = q.split_audit;
-  const { train, eval: ev } = q.splits;
-  const cycle = report.target_window === 'cycle';
   return (
     <>
-      <PageTitle level={2}
-        title="Данные обучения и расчёт"
-        action={
-          <a href="#spark" className={buttonClass('primary')}>
-            <Zap size={16} aria-hidden />
-            Этапы Spark
-          </a>
-        }
-      >
-        {report.source === 'real' ? (
-          <>
-            <a
-              className="text-leaf underline"
-              href={'https://huggingface.co/datasets/' + s.dataset}
-              target="_blank"
-              rel="noreferrer"
-            >
-              FreshRetailNet-LT
-            </a>{' '}
-            · {s.revision && s.revision.slice(0, 8) + ' · '}CC BY 4.0
-          </>
-        ) : (
-          'Синтетические данные'
-        )}{' '}
-        · Обучение и калибровка: {formatFull(dates.trainingStart)} — {formatFull(dates.cutoff)}
-      </PageTitle>
+      <PageTitle level={2} title="Данные обучения и расчёт" />
       <div className="space-y-5">
-        <Stats
-          items={[
-            [
-              'Дневных строк',
-              compact(q.rows_valid),
-              q.rows_raw ? percent(q.rows_valid / q.rows_raw, 2) + ' прошли проверку' : 'Нет исходных строк',
-              Database,
-              'mint',
-            ],
-            ['Почасовых строк', compact(s.hourly_rows), 'После разворота по часам', Clock3, 'sky'],
-            ['Магазинов', number(s.stores), 'Городов · ' + number(s.cities), Store, 'purple'],
-            [
-              'Товаров',
-              number(s.products),
-              'Пар «магазин и товар» · ' + number(q.series.pairs),
-              Boxes,
-              'amber',
-            ],
-          ]}
-        />
-        <Panel
-          title="Выборки по времени"
-          note={report.holdout?.refit
-            ? `ML Test с ${formatFull(report.splits.test.start)} по ${formatFull(report.splits.test.end)}. Модель выбрана до начала теста.`
-            : report.holdout ? "До даты отсечения: Train и Calibration в отношении 8:1 по календарю. Test — 30 полностью наблюдаемых дней. Калибровка включает независимый выбор модели." : "Доли рассчитаны по использованным строкам. На границах периодов исключены дни с ещё неизвестным результатом."}
-        >
-          <p className="text-xs text-muted mb-3">Весь исходный набор с {formatFull(s.date_min)} по {formatFull(s.date_max)}. Прогноз с {formatFull(dates.forecastStart)} по {formatFull(dates.forecastEnd)}.</p>
-          <SplitStrip report={report} />
-          <SplitTimeline report={report} />
-        </Panel>
-        <div className="grid gap-5 lg:grid-cols-2">
-          <Panel
-            title="Длина рядов в днях"
-            note={'От ' + number(q.series.min) + ' до ' + number(q.series.max) + ' дней'}
-          >
-            <SeriesHistogram eda={eda} />
-            <Facts
-              className="grid-cols-3"
-              items={[
-                ['Медиана', number(q.series.median)],
-                ['Среднее', number(q.series.mean, 1)],
-                ['С пропусками', number(q.series.with_gaps)],
-              ]}
-            />
-          </Panel>
-          <Panel
-            title="Проверка исходных данных"
-            note="Исходные train и eval проверяются отдельно. Выборки для моделей формируются по датам."
-            action={<CheckCheck size={20} className="text-leaf" aria-hidden />}
-          >
-            <Facts
-              className="grid-cols-2"
-              items={[
-                ['Бракованных строк', number(q.rows_invalid), 'исключены'],
-                ['Повторов ключа', number(q.rows_duplicate), 'оставлена одна запись'],
-                [
-                  'train датасета',
-                  train ? compact(train.rows) : '—',
-                  train && formatFull(train.date_min) + ' – ' + formatFull(train.date_max),
-                ],
-                [
-                  'eval датасета',
-                  ev ? compact(ev.rows) : '—',
-                  ev && formatFull(ev.date_min) + ' – ' + formatFull(ev.date_max),
-                ],
-                [
-                  'Рядов, где eval не позже train',
-                  number(audit.pairs_eval_not_after_train),
-                  'из ' + number(audit.eval_pairs) + ' рядов в eval',
-                ],
-                [
-                  'Даты train и eval',
-                  audit.calendar_overlap ? 'Пересекаются' : 'Не пересекаются',
-                  'по календарю целиком',
-                ],
-              ]}
-            />
-          </Panel>
-        </div>
-        <Panel
-          title="Как определяется дефицит"
-          action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Контрольный интервал'}</span>}
-        >
-          <div className="grid gap-5 md:grid-cols-2">
-            <p className="text-sm text-muted">
-              На дату отсечения модель оценивает риск того, что товар будет отсутствовать хотя бы час
-              {cycle
-                ? ' с 00:00 до 23:59 прогнозируемого календарного дня (24 часа).'
-                : ' с 06:00 до 22:00 прогнозируемого дня.'}{' '}
-              Если в ряду нет нужного дня, строка пропускается при обучении.
-            </p>
-            <Facts
-              className="grid-cols-2"
-              items={[
-                ['Дни с дефицитом за цикл', percent(s.prevalence.cycle, 1)],
-                ['Интервал 06:00–22:00', percent(s.prevalence.open, 1)],
-              ]}
-            />
-          </div>
-        </Panel>
         <SparkPanel eda={eda} report={report} />
       </div>
     </>
@@ -7036,32 +6969,31 @@ export default function Forecast() {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\pages\Models.tsx
-### SIZE: 9078 B   MODIFIED: 2026-12-27 22:32:45
+### SIZE: 8867 B   MODIFIED: 2026-12-29 11:23:04
 ════════════════════════════════════════════════════════════════════════
 
 import Data from './Data';
 import { HoldoutPanel } from '../features/monitoring/HoldoutPanel';
 import { useState } from 'react';
+import { Boxes, Clock3, Database, Store } from 'lucide-react';
 import { useEda } from '../api/client';
 import { activeModel, type ModelChoice } from '../features/monitoring/selection';
 import { ModelPicker } from '../features/monitoring/ModelPicker';
 import { useReportData } from '../app/ReportContext';
-import { Facts, PageTitle, Panel } from '../components/ui';
+import { Facts, PageTitle, Panel, Stats } from '../components/ui';
 import { CostTuner } from '../features/monitoring/CostTuner';
 import { Curves } from '../features/monitoring/Curves';
 import { ModelTable } from '../features/monitoring/ModelTable';
-import {
-  BacktestTable,
-  DriftTable,
-  ImportanceChart,
-  SegmentTable,
-  TrendChart,
-} from '../features/monitoring/Monitoring';
-import { formatFull, number, percent } from '../lib/format';
+import { ImportanceChart, TrendChart } from '../features/monitoring/Monitoring';
+import { SeriesHistogram } from '../features/monitoring/DatasetCharts';
+import { compact, formatFull, number, percent } from '../lib/format';
 
 export default function Models() {
   const report = useReportData();
   const { data: eda } = useEda(report.run_id);
+  const s = eda?.spark;
+  const q = s?.quality;
+  const cycle = report.target_window === 'cycle';
   const [choice, setChoice] = useState<ModelChoice>();
   const champion = report.models.find((m) => m.key === report.champion) ?? report.models[0];
   const active = activeModel(report, choice);
@@ -7090,7 +7022,29 @@ export default function Models() {
           validRows={eda?.spark.quality.rows_valid}
         />
         <ModelTable report={report} selected={selected} onSelect={select} />
-        {report.holdout && <HoldoutPanel holdout={report.holdout} active={active}/>}
+        {report.holdout && <HoldoutPanel key={report.run_id} holdout={report.holdout} models={report.models} championKey={report.holdout.refit?.champion ?? report.champion}/>}
+        {s && q && (
+          <Stats
+            items={[
+              [
+                'Дневных строк',
+                compact(q.rows_valid),
+                q.rows_raw ? percent(q.rows_valid / q.rows_raw, 2) + ' прошли проверку' : 'Нет исходных строк',
+                Database,
+                'mint',
+              ],
+              ['Почасовых строк', compact(s.hourly_rows), 'После разворота по часам', Clock3, 'sky'],
+              ['Магазинов', number(s.stores), 'Городов · ' + number(s.cities), Store, 'purple'],
+              [
+                'Товаров',
+                number(s.products),
+                'Пар «магазин и товар» · ' + number(q.series.pairs),
+                Boxes,
+                'amber',
+              ],
+            ]}
+          />
+        )}
         <div className="grid gap-6 xl:grid-cols-2">
           <Panel
             title={active.curves ? 'Ранжирование и калибровка' : 'Матрица ошибок'}
@@ -7122,14 +7076,33 @@ export default function Models() {
           {!report.holdout && <Panel title="Прогноз и факт по дням" note={champion.name + ' · доля позиций с дефицитом на тесте'}>
             <TrendChart report={report} />
           </Panel>}
+        </div>
+        <div className="grid gap-6 xl:grid-cols-2">
           <Panel
             title="Что влияет на прогноз"
             note={champion.name + ' · средний вклад признака в логит риска'}
           >
             <ImportanceChart report={report} />
           </Panel>
+          {eda && q && (
+            <Panel
+              title="Длина рядов в днях"
+              note={'От ' + number(q.series.min) + ' до ' + number(q.series.max) + ' дней'}
+            >
+              <SeriesHistogram eda={eda} />
+              <Facts
+                className="grid-cols-3"
+                items={[
+                  ['Медиана', number(q.series.median)],
+                  ['Среднее', number(q.series.mean, 1)],
+                  ['С пропусками', number(q.series.with_gaps)],
+                ]}
+              />
+            </Panel>
+          )}
         </div>
-        <Panel title="Час начала и длительность дефицита" note="Насколько модель точнее простого правила.">
+        <Panel title="Час начала и длительность дефицита" note="Насколько модель точнее простого правила."
+          action={<span className="pill mint">{cycle ? 'Полный цикл' : 'Контрольный интервал'}</span>}>
           <Facts
             className="grid-cols-2 lg:grid-cols-5"
             items={[
@@ -7152,40 +7125,28 @@ export default function Models() {
               ['Ошибка спроса, WAPE', percent(demand.wape), 'по часам, когда товар был в наличии'],
             ]}
           />
+          {s && (
+            <div className="mt-4 border-t border-line pt-4">
+              <h3 className="mb-3 text-sm font-semibold text-ink">Как определяется дефицит</h3>
+              <div className="grid gap-5 md:grid-cols-2">
+                <p className="text-sm text-muted">
+                  На дату отсечения модель оценивает риск того, что товар будет отсутствовать хотя бы час
+                  {cycle
+                    ? ' с 00:00 до 23:59 прогнозируемого календарного дня (24 часа).'
+                    : ' с 06:00 до 22:00 прогнозируемого дня.'}{' '}
+                  Если в ряду нет нужного дня, строка пропускается при обучении.
+                </p>
+                <Facts
+                  className="grid-cols-2"
+                  items={[
+                    ['Дни с дефицитом за цикл', percent(s.prevalence.cycle, 1)],
+                    ['Интервал 06:00–22:00', percent(s.prevalence.open, 1)],
+                  ]}
+                />
+              </div>
+            </div>
+          )}
         </Panel>
-        <div className="grid gap-6 xl:grid-cols-2">
-          <Panel
-            title="Скользящая проверка"
-            note="Рабочая модель заново обучена перед каждым окном. Без калибровки."
-          >
-            <BacktestTable report={report} />
-          </Panel>
-          <Panel
-            title="Сдвиг данных"
-            note="PSI относительно обучения: до 0,1 стабильно, от 0,25 пора переобучать."
-          >
-            <DriftTable report={report} />
-          </Panel>
-        </div>
-        <Panel title="Качество по городам" note="Сначала города с самой высокой ценой ошибок.">
-          <SegmentTable report={report} />
-        </Panel>
-        {report.holdout ? <Panel title="Расчёт горизонтов 1–30 дней" note="Единая ML-модель с признаком горизонта">
-          <p className="text-sm text-muted">
-            {report.holdout.refit && <>Для ML Test снимок обновляется каждые 30 дней. После оценки {champion.name} заново обучена
-              на истории по {formatFull(report.holdout.refit.train.end)} и откалибрована по {formatFull(report.holdout.origin)}. </>}
-            Все 30 дней прогноза рассчитаны по одному снимку на {formatFull(report.holdout.origin)}.
-            Учитываются только пары «магазин и товар» из этого снимка.
-            Факт показывает часы отсутствия товара. Данных об остатках в штуках в наборе нет.
-          </p>
-        </Panel> : <Panel title="Расчёт горизонтов 1–30 дней" note="Метрики классификации выше относятся только к исходной модели следующего цикла.">
-          <div className="grid gap-4 md:grid-cols-2 text-sm text-muted">
-            <div><b className="text-ink">Первый день</b><p>p₁ — сохранённая калиброванная вероятность рабочей модели.</p></div>
-            <div><b className="text-ink">Следующие дни</b><p>Частота по дням недели за 56 завершённых дней. Сглаживание к средней частоте пары с весом 4 наблюдения. Требуется минимум 7 наблюдений.</p></div>
-            <div><b className="text-ink">Формула</b><p className="num">q = (k + 4 · μ) / (n + 4)</p><p className="num">p(h) = p₁ / h + (1 − 1/h) · q</p><p>n — наблюдения этого дня недели, k — случаи дефицита, μ — средняя частота пары, h — номер дня.</p></div>
-            <div><b className="text-ink">Проверка качества</b><p>Сценарий использует только метки, известные на дату отчёта. Отдельные метрики качества на горизонтах 7 и 30 дней отсутствуют. Прогнозы не учитывают новые акции или поставки.</p></div>
-          </div>
-        </Panel>}
         <section id="training-data" className="pt-2"><Data /></section>
       </div>
     </>
@@ -8968,7 +8929,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: src\styles\monitoring.css
-### SIZE: 14291 B   MODIFIED: 2026-12-27 15:11:53
+### SIZE: 13708 B   MODIFIED: 2026-12-29 11:35:21
 ════════════════════════════════════════════════════════════════════════
 
 /* Обе панели наследуют палитру и шрифты основного интерфейса. */
@@ -9178,7 +9139,7 @@ button[aria-pressed='true'] .winner {
 .spark-panel summary::-webkit-details-marker { display: none; }
 .spark-summary {
   display: grid;
-  grid-template-columns: 10px minmax(200px, 23%) 1fr 87px;
+  grid-template-columns: minmax(200px, 23%) minmax(0, 1fr) 87px;
   min-height: 27px;
   padding: 4px 6px;
   gap: 11px;
@@ -9186,14 +9147,12 @@ button[aria-pressed='true'] .winner {
   font-size: 12.5px;
   line-height: 1.35;
 }
-.spark-summary::before, .spark-check > summary::before {
+.spark-check > summary::before {
   content: ''; width: 6px; height: 6px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
   transform: rotate(45deg); transition: transform .18s;
 }
 .spark-panel details[open] > summary::before { transform: rotate(135deg); }
-.spark-stage[open] .spark-summary, .spark-summary:hover { background: var(--sunken); }
 .spark-stage-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
-.spark-stage[open] .spark-stage-name, .spark-summary:hover .spark-stage-name { color: var(--ink); }
 .spark-track {
   height: 8px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--line) 50%, transparent);
@@ -9204,9 +9163,6 @@ button[aria-pressed='true'] .winner {
 }
 [data-theme=dark] .spark-track span { background: linear-gradient(90deg, var(--s1), #57d8ca); }
 .spark-clock { color: var(--ink); text-align: right; white-space: nowrap; font-size: 12px; }
-.spark-detail { background: var(--sunken); margin: 3px 0 7px; padding: 13px 20px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; }
-.spark-detail dl { margin-top: 8px; display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; }
-.spark-detail dt { font-weight: 550; color: var(--muted); margin-bottom: 2px; }
 .spark-meta { margin: 15px 0; display: flex; flex-wrap: wrap; gap: 5px 22px; }
 .spark-meta b { font-weight: 550; color: var(--ink); font-variant-numeric: tabular-nums; }
 .spark-check { border-block: 1px solid var(--line); padding: 12px 0; }
@@ -9228,10 +9184,9 @@ button[aria-pressed='true'] .winner {
   .spark-heading { gap: 8px; }
   .spark-heading h2 { width: 100%; }
   .spark-panel .report-head { gap: 6px; }
-  .spark-summary { grid-template-columns: 7px minmax(0, 1fr) 80px; gap: 4px 8px; padding: 6px 3px; }
-  .spark-track { grid-column: 2 / -1; height: 6px; }
-  .spark-clock { grid-row: 1; grid-column: 3; }
-  .spark-detail dl { grid-template-columns: 1fr; gap: 7px; }
+  .spark-summary { grid-template-columns: minmax(0, 1fr) 80px; gap: 4px 8px; padding: 6px 3px; }
+  .spark-track { grid-column: 1 / -1; grid-row: 2; height: 6px; }
+  .spark-clock { grid-row: 1; grid-column: 2; }
   .spark-meta { display: grid; gap: 4px; }
   .spark-diff { flex-basis: 100%; margin-left: 18px; }
   .spark-list-head [role=group] button { padding-inline: 8px; }
@@ -9960,7 +9915,7 @@ button[aria-pressed='true'] .winner {
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\app.test.tsx
-### SIZE: 82932 B   MODIFIED: 2026-12-23 04:30:27
+### SIZE: 82934 B   MODIFIED: 2026-12-29 11:12:24
 ════════════════════════════════════════════════════════════════════════
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -10350,7 +10305,7 @@ it('переключатели, сравнение и распределение
   const families = within(await screen.findByRole('group', { name: 'Семейство моделей' }));
   const members = within(screen.getByRole('group', { name: 'Модель и время обучения' }));
   const table = within(screen.getByRole('table', { name: 'Сравнение всех моделей' }));
-  expect(screen.getByRole('img', { name: /Train .*Calibration .*Test/ })).toBeVisible();
+  expect(screen.getByRole('group', { name: /Train .*Calibration .*Test/ })).toBeVisible();
   await user.click(families.getByRole('button', { name: 'Деревья' }));
   expect(members.getByRole('button', { name: /Random Forest/ })).toHaveAttribute('aria-pressed', 'true');
   await user.click(families.getByRole('button', { name: /Бустинг/ }));
@@ -11158,17 +11113,26 @@ it('совместный сценарий закупки и почасовых �
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\forecastSplit.test.tsx
-### SIZE: 3091 B   MODIFIED: 2026-12-27 22:32:43
+### SIZE: 8027 B   MODIFIED: 2026-12-29 11:23:04
 ════════════════════════════════════════════════════════════════════════
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { Report } from '../src/api/types';
+import userEvent from '@testing-library/user-event';
+import type { Eda, Report } from '../src/api/types';
+import Models from '../src/pages/Models';
+import { ReportContext } from '../src/app/ReportContext';
 import { ModelPicker } from '../src/features/monitoring/ModelPicker';
 import { HoldoutPanel } from '../src/features/monitoring/HoldoutPanel';
 import { activeModel, splitParts } from '../src/features/monitoring/selection';
 import { reportDates } from '../src/lib/reportDates';
 import raw from '../src/mocks/fixtures/report.json';
+import analysis from '../src/mocks/fixtures/eda.json';
+
+vi.mock('../src/api/client', () => ({
+  useEda: () => ({ data: analysis as unknown as Eda }),
+  useLinks: () => ({ data: {} }),
+}));
 
 const old = raw as unknown as Report;
 const [first, second] = old.models.filter(m => m.kind === 'model');
@@ -11192,19 +11156,77 @@ it('отделяет 80/10/10 от последнего месяца и выби
     forecastEnd: '2025-07-20', maxDays: 30});
   expect(activeModel(run).key).toBe(leader.key);
   const {container} = render(<ModelPicker active={activeModel(run)} report={run} onSelect={vi.fn()} />);
-  expect(screen.getByRole('img', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
+  expect(screen.getByRole('group', {name: /Train 80,0%.*Calibration 10,0%.*Test 10,0%/})).toBeInTheDocument();
   expect(container.querySelector('.learner button[aria-pressed=true] .winner')).not.toBeNull();
+  expect(container.querySelectorAll('.model-picker .timeline > div')).toHaveLength(3);
   expect(screen.queryByText(/Test — последние 30 дней/)).not.toBeInTheDocument();
 });
 
-it('показывает месячную точность выбранной модели и отличает повторное обучение', () => {
-  const {rerender} = render(<HoldoutPanel holdout={holdout} active={working} />);
+it('показывает месячную точность выбранной модели и отличает повторное обучение', async () => {
+  const user = userEvent.setup();
+  render(<HoldoutPanel holdout={holdout} models={run.models} championKey={working.key} />);
+  const selector = screen.getByRole('combobox', { name: 'Модель закрытого месяца' });
+  expect(selector).toHaveValue(working.key);
   expect(screen.getByText(/после повторного обучения/)).toBeInTheDocument();
   expect(screen.getByText('Accuracy · 92,3%')).toBeInTheDocument();
   expect(screen.getByText('21.06 – 20.07')).toBeInTheDocument();
-  rerender(<HoldoutPanel holdout={holdout} active={leader} />);
+  expect(screen.queryByRole('button', {name: 'CSV закрытого месяца'})).not.toBeInTheDocument();
+  await user.selectOptions(selector, leader.key);
   expect(screen.getByText(/исходная модель/)).toBeInTheDocument();
   expect(screen.getByText('Accuracy · 85,1%')).toBeInTheDocument();
+});
+
+it('на странице моделей выбор закрытого месяца не связан с ML Test; шкала выборок не дублируется', async () => {
+  const user = userEvent.setup();
+  const day = { ...old.holdout!.daily_by_model[first.key][0], date: holdout.first };
+  const fullRun: Report = { ...run, source: 'real', dataset: 'Dingdong-Inc/FreshRetailNet-LT', holdout: { ...holdout, daily_by_model: {
+    [working.key]: [{ ...day, matched_expected: 42.5 }],
+    [leader.key]: [{ ...day, matched_expected: 99.5 }],
+  }}};
+  const {container} = render(<ReportContext.Provider value={fullRun}><Models /></ReportContext.Provider>);
+  const panel = within(screen.getByRole('region', {name: 'Закрытый месяц · прогноз и факт'}));
+  const selectModel = panel.getByRole('combobox', {name: 'Модель закрытого месяца'});
+  const modelTable = within(screen.getByRole('table', {name: 'Сравнение всех моделей'}));
+  expect(selectModel).toHaveValue(working.key);
+  expect(modelTable.getByRole('button', {name: leader.name})).toHaveAttribute('aria-pressed', 'true');
+  expect(panel.getByText('42,5')).toBeInTheDocument();
+  await user.click(modelTable.getByRole('button', {name: working.name}));
+  expect(selectModel).toHaveValue(working.key);
+  expect(panel.getByText('42,5')).toBeInTheDocument();
+  await user.selectOptions(selectModel, leader.key);
+  expect(panel.getByText('99,5')).toBeInTheDocument();
+  expect(panel.getByText('Accuracy · 85,1%')).toBeInTheDocument();
+  expect(modelTable.getByRole('button', {name: working.name})).toHaveAttribute('aria-pressed', 'true');
+  expect(container.querySelectorAll('.split-legend')).toHaveLength(1);
+  expect(container.querySelectorAll('.split-bar')).toHaveLength(0);
+  expect(container.querySelectorAll('.model-picker .timeline')).toHaveLength(1);
+  const closedMonth = screen.getByRole('region', {name: 'Закрытый месяц · прогноз и факт'});
+  const datasetStats = screen.getByText('Дневных строк').closest('dl.stats');
+  expect(closedMonth.nextElementSibling).toBe(datasetStats);
+  expect(container.querySelectorAll('dl.stats')).toHaveLength(1);
+  const importance = screen.getByRole('region', {name: 'Что влияет на прогноз'});
+  const histogram = screen.getByRole('region', {name: 'Длина рядов в днях'});
+  expect(importance.nextElementSibling).toBe(histogram);
+  expect(screen.getAllByRole('region', {name: 'Длина рядов в днях'})).toHaveLength(1);
+  for (const title of [
+    'Выборки по времени', 'Скользящая проверка', 'Сдвиг данных', 'Качество по городам',
+    'Расчёт горизонтов 1–30 дней', 'Проверка исходных данных',
+  ]) {
+    expect(screen.queryByRole('heading', {name: title})).not.toBeInTheDocument();
+  }
+  const deficit = within(screen.getByRole('region', {name: 'Час начала и длительность дефицита'}));
+  expect(deficit.getByRole('heading', {name: 'Как определяется дефицит'})).toBeInTheDocument();
+  expect(deficit.getByText('Дни с дефицитом за цикл')).toBeInTheDocument();
+  expect(deficit.getByText('Ошибка спроса, WAPE')).toBeInTheDocument();
+  expect(screen.queryByRole('region', {name: 'Как определяется дефицит'})).not.toBeInTheDocument();
+  const datasetLink = screen.getAllByRole('link', {name: 'FreshRetailNet-LT'});
+  expect(datasetLink).toHaveLength(1);
+  expect(datasetLink[0]).toHaveAttribute('href', 'https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-LT');
+  expect(datasetLink[0].closest('.pill-row')).not.toBeNull();
+  const dataHeader = screen.getByRole('heading', {name: 'Данные обучения и расчёт'}).closest('header')!;
+  expect(dataHeader.querySelector('.page-subtitle')).toBeNull();
+  expect(screen.queryByRole('link', {name: 'Этапы Spark'})).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', {name: 'Spark · Как это считалось'})).toBeInTheDocument();
 });
 
 
@@ -11289,7 +11311,7 @@ it('для полного периода 05.06.2023–20.07.2025 отсечен�
 
 ════════════════════════════════════════════════════════════════════════
 ### FILE: tests\monitoring.test.tsx
-### SIZE: 14700 B   MODIFIED: 2026-12-27 23:26:50
+### SIZE: 14748 B   MODIFIED: 2026-12-29 11:35:21
 ════════════════════════════════════════════════════════════════════════
 
 import { render, screen, within } from '@testing-library/react';
@@ -11446,7 +11468,7 @@ describe('Сравнение моделей', () => {
 });
 
 describe('Spark', () => {
-  it('показывает параметры локального процесса, сортирует и раскрывает пояснения', async () => {
+  it('показывает параметры локального процесса, сортирует без подстрок и сохраняет сверку', async () => {
     const user = userEvent.setup();
     const { container } = render(<SparkPanel eda={eda} report={report} />);
     expect(screen.getByText('Потоки Spark')).toBeVisible();
@@ -11456,8 +11478,8 @@ describe('Spark', () => {
     expect(first()).toHaveTextContent([...report.stages].sort((a, b) => b.seconds - a.seconds)[0].stage);
     await user.click(screen.getByRole('button', { name: 'По порядку' }));
     expect(first()).toHaveTextContent(report.stages[0].stage);
-    await user.click(first());
-    expect(screen.getByText(report.stages[0].expression)).toBeVisible();
+    expect(container.querySelector('.spark-list details')).toBeNull();
+    expect(container.querySelector('.spark-detail')).toBeNull();
     await user.click(container.querySelector('.spark-check > summary')!);
     expect(screen.getByText('Метрики совпадают')).toBeVisible();
     expect(container.querySelectorAll('.spark-sql tbody tr')).toHaveLength(report.models.length);
@@ -11659,6 +11681,62 @@ it('различает закрытый спрос и неиспользован
   expect(purchaseBalance(110,10,100)).toEqual({budget:100,covered:10,reserve:90,coverage:1});
   expect(purchaseBalance(110,10,0)).toEqual({budget:0,covered:0,reserve:0,coverage:0});
   expect(purchaseBalance(NaN,10,100)).toEqual({budget:0,covered:0,reserve:0,coverage:0});
+});
+
+
+════════════════════════════════════════════════════════════════════════
+### FILE: tests\resourceStages.test.tsx
+### SIZE: 2935 B   MODIFIED: 2026-12-29 11:35:21
+════════════════════════════════════════════════════════════════════════
+
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { Eda, Report } from '../src/api/types';
+import { SparkPanel } from '../src/features/monitoring/SparkPanel';
+import raw from '../src/mocks/fixtures/report.json';
+import analysis from '../src/mocks/fixtures/eda.json';
+
+vi.mock('../src/api/client', () => ({ useLinks: () => ({ data: { spark: '/master' } }) }));
+
+describe('Ресурсы этапов', () => {
+  it('показывает фактические ресурсы и пропуск измерения старой стадии', async () => {
+    const report = raw as unknown as Report;
+    const runtime = {
+      ...report, training: { ...report.training, fast_in_memory: true },
+      stages: [
+        { ...report.stages[0], stage: 'Старый этап', seconds: 60 },
+        { ...report.stages[0], stage: 'Изолированная модель', seconds: 120, resources: {
+          cpu_avg_pct: 75, cpu_peak_pct: 99, ram_peak_bytes: 10*2**30, ram_end_bytes: 2*2**30,
+          ram_limit_bytes: 28*2**30, disk_start_free_bytes: 40*2**30, disk_min_free_bytes: 35*2**30,
+          disk_end_free_bytes: 38*2**30, cpu_cores: 8,
+        }},
+      ],
+      after_pipeline: { ram_bytes: 2**30, disk_free_bytes: 55*2**30 },
+    };
+    render(<SparkPanel eda={analysis as unknown as Eda} report={runtime}/>);
+    const list = screen.getByRole('list', { name: 'Ресурсы и время по этапам' });
+    const [row, legacy] = within(list).getAllByRole('listitem');
+    expect(row).toHaveTextContent('Изолированная модель');
+    expect(row).toHaveTextContent('2 мин');
+    expect(row.querySelector('.spark-track .bar-grow')).toHaveStyle({ width: '100%' });
+    expect(legacy.querySelector('.spark-track .bar-grow')).toHaveStyle({ width: '50%' });
+    expect(row).toHaveTextContent('75,0% / 99,0%');
+    expect(row).toHaveTextContent('RAM пик10,00 ГиБ');
+    expect(row).toHaveTextContent('RAM конец2,00 ГиБ');
+    expect(row).toHaveTextContent('Диск + пик5,00 ГиБ');
+    expect(row).toHaveTextContent('Свободно в конце38,00 ГиБ');
+    expect(legacy).toHaveTextContent('Старый этап');
+    expect(legacy).toHaveTextContent('—');
+    const user = userEvent.setup();
+    expect(list.querySelector('details')).toBeNull();
+    expect(list.querySelector('.spark-detail')).toBeNull();
+    expect(within(list).queryByText('Формула')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'По порядку' }));
+    expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent('Старый этап');
+    expect(screen.getByText('RAM после выхода Spark')).toBeVisible();
+    expect(screen.getByText('In-memory · процессы')).toBeVisible();
+  });
 });
 
 

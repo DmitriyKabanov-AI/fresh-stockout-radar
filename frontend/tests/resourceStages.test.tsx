@@ -46,4 +46,38 @@ describe('Ресурсы этапов', () => {
     expect(screen.getByText('RAM после выхода Spark')).toBeVisible();
     expect(screen.getByText('In-memory · процессы')).toBeVisible();
   });
+  it('фильтрует реальный список по виду и названию, сохраняет общий масштаб и меняет высоту', async () => {
+    const report = raw as unknown as Report;
+    const runtime: Report = { ...report, stages: Array.from({length: 12}, (_, i) => ({
+      ...report.stages[0],
+      stage: 'Этап ' + (i + 1), kind: i % 2 ? 'ml' : 'spark', seconds: i + 1,
+    })) };
+    const user = userEvent.setup();
+    const {container} = render(<SparkPanel eda={analysis as unknown as Eda} report={runtime}/>);
+    const list = screen.getByRole('list', {name: 'Ресурсы и время по этапам'});
+    const filter = within(screen.getByRole('group', {name: 'Фильтр по типу этапа'}));
+    const search = screen.getByRole('searchbox', {name: 'Фильтр этапов по названию'});
+    const shell = container.querySelector('.spark-table-shell')!;
+    expect(within(list).getAllByRole('listitem')).toHaveLength(12);
+    expect(shell).toHaveAttribute('data-expanded', 'false');
+    await user.click(screen.getByTitle('Показать все этапы без прокрутки'));
+    expect(shell).toHaveAttribute('data-expanded', 'true');
+    await user.click(screen.getByTitle('Свернуть список этапов'));
+    expect(shell).toHaveAttribute('data-expanded', 'false');
+    await user.click(filter.getByRole('button', {name: /^Spark/}));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(6);
+    await user.type(search, 'этап 3');
+    const [stage] = within(list).getAllByRole('listitem');
+    expect(stage).toHaveTextContent('Этап 3');
+    expect(stage.querySelector('.bar-grow')).toHaveStyle({width: '25%'});
+    expect(stage.querySelector('.spark-share')).toHaveTextContent('3,8%');
+    await user.clear(search);
+    await user.type(search, 'не существует');
+    expect(screen.getByRole('status')).toHaveTextContent('Нет этапов');
+    await user.click(screen.getByRole('button', {name: 'Сбросить'}));
+    expect(search).toHaveValue('');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(12);
+    expect(screen.queryByRole('button', {name: /Старый отчёт|Светлая/})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Скачать этапы расчёта в CSV'})).toBeVisible();
+  });
 });
