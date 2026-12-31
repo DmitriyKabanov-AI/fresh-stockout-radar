@@ -1,17 +1,19 @@
-"""Повторное обучение и прогноз по уже подготовленным признакам.
+"""Повторное обучение на готовых признаках Spark.
 
-Загрузку и Spark запускает ноутбук 01 или команда scripts.engine all.
-Датасет статичен, поэтому расписания нет: запуск вручную, дата — параметр asof.
+Загрузку и подготовку выполняют отдельно через scripts.engine. Параметр asof
+задаёт последний день прогноза. Без него engine использует последнюю дату данных.
 """
 from __future__ import annotations
 
 import json
-import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from urllib.request import Request, urlopen
 
-from airflow.decorators import dag, task
+from airflow import DAG
+from airflow.decorators import task
 from airflow.exceptions import AirflowFailException
 from airflow.models.param import Param
+from airflow.operators.python import get_current_context
 from airflow.sensors.base import PokeReturnValue
 
 ENGINE = "http://engine:8001"
@@ -19,29 +21,50 @@ ENGINE = "http://engine:8001"
 
 def call(path: str, body: dict | None = None) -> dict:
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(ENGINE + path, data=data,
-                                     headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    request = Request(ENGINE + path, data=data, headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
-@dag(dag_id="fresh_stockout_radar", schedule=None, start_date=datetime(2026, 1, 1),
-     catchup=False, max_active_runs=1, tags=["radar"], doc_md=__doc__,
-     params={"asof": Param(None, type=["null", "string"], format="date",
-                           description="Дата расчёта. Пусто — последняя в данных.")})
-def fresh_stockout_radar():
-    @task(retries=2, retry_delay=timedelta(minutes=1))
-    def start(params: dict | None = None) -> str:
-        return call("/jobs", {"asof": (params or {}).get("asof")})["job_id"]
-
-    @task.sensor(poke_interval=30, timeout=6 * 3600, mode="reschedule")
-    def wait(job_id: str) -> PokeReturnValue:
-        result = call(f"/jobs/{job_id}")
-        if result["state"] == "failed":
-            raise AirflowFailException("\n".join(result["log_tail"]))
-        return PokeReturnValue(is_done=result["state"] == "success")
-
-    wait(start())
+@task
+def start() -> str:
+    params = get_current_context()["params"]
+    return call("/jobs", {"asof": params.get("asof")})["job_id"]
 
 
-fresh_stockout_radar()
+@task.sensor(mode="reschedule")
+def wait(job_id: str) -> PokeReturnValue:
+    """Повторный опрос не запускает обучение и освобождает SequentialExecutor."""
+    result = call(f"/jobs/{job_id}")
+    if result["state"] == "failed":
+        detail = "\n".join(result.get("log_tail") or []) or result.get("reason", "")
+        raise AirflowFailException(f"Ошибка ML. См. models/artifacts/jobs/{job_id}.log\n{detail}")
+    if result["state"] not in {"running", "success"}:
+        raise AirflowFailException(f"Неизвестный статус задания {job_id}: {result['state']}")
+    return PokeReturnValue(is_done=result["state"] == "success", xcom_value=job_id)
+
+
+def training_dag(dag_id, year, *, schedule=None, interval=30, hours=6, retries=0, wait_id="wait"):
+    with DAG(
+        dag_id=dag_id,
+        start_date=datetime(year, 1, 1, tzinfo=timezone.utc),
+        schedule=schedule,
+        is_paused_upon_creation=True if schedule else None,
+        catchup=False,
+        max_active_runs=1,
+        tags=["retail", "spark", "ml"] if schedule else ["radar"],
+        doc_md=__doc__,
+        params={"asof": Param(None, type=["null", "string"], format="date",
+                              description="Последний день прогноза. Пусто — последняя дата в данных.")},
+    ) as dag:
+        job = start.override(retries=retries, retry_delay=timedelta(minutes=1))()
+        wait.override(task_id=wait_id, poke_interval=interval, timeout=hours * 3600)(job)
+    return dag
+
+
+fresh_stockout_radar = training_dag("fresh_stockout_radar", 2026, retries=2)
+stockout_retrain = training_dag("stockout_retrain", 2025, interval=10, wait_id="train")
+fresh_stockout_daily = training_dag(
+    "fresh_stockout_daily", 2024, schedule="0 3 * * *", interval=20, hours=23,
+    wait_id="train_score_monitor_from_notebook_features",
+)

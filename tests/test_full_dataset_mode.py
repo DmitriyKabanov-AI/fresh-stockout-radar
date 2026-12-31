@@ -63,7 +63,7 @@ class FullModeTests(unittest.TestCase):
     def test_stream_regression_matches_reference(self):
         y = np.array([0., .3, 5., 1., 0.])
         pred = np.array([2., .1, 3., 1., 0.])
-        acc = lm.RegressionAccumulator()
+        acc = m.mt.RegressionAccumulator()
         acc.add(y[:2], pred[:2])
         acc.add(y[2:], pred[2:])
         ref = m.mt.regression(y, pred)

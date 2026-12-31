@@ -1,3 +1,5 @@
+-- Spark SQL 3.5. Вход — временное представление scored(model, y, p, threshold).
+-- Выполняется в spark/pipeline.py, отдельно от инициализации ClickHouse.
 -- Независимый расчёт 35 метрик для каждого периода (ML Test и Forecast).
 -- Параметры cost_fp, cost_fn, prior, threshold берутся из отчёта, а не из .env.
 -- Группировка одинаковых p обеспечивает точный учёт ties в ROC-AUC и AP.
@@ -8,7 +10,8 @@ WITH confusion AS (
            SUM(IF(p <  threshold AND y = 1, 1, 0)) AS fn,
            SUM(IF(p <  threshold AND y = 0, 1, 0)) AS tn,
            SUM(IF(y IS NULL OR y NOT IN (0,1) OR p IS NULL OR isnan(p) OR p < 0 OR p > 1
-                  OR threshold IS NULL OR isnan(threshold) OR ABS(threshold - {threshold}) > 1e-12, 1, 0)) AS invalid,
+                  OR threshold IS NULL OR isnan(threshold) OR threshold NOT BETWEEN 0 AND 1
+                  OR ABS(threshold - {threshold}) > 1e-12, 1, 0)) AS invalid,
            AVG(POWER(p - y, 2)) AS brier_score,
            AVG(POWER({prior} - y, 2)) AS brier_reference,
            AVG(-y * LN(GREATEST(1e-9, LEAST(1D-1e-9, p)))

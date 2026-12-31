@@ -161,7 +161,7 @@ class ArtifactsTests(unittest.TestCase):
 class CandidateTests(unittest.TestCase):
     def test_new_registry_fit_calibrate_and_restore(self):
         from scripts import model, storage
-        from scripts.model_candidates import EXTRA_MODELS, LinearCandidate, _logit
+        from scripts.stream_models import EXTRA_MODELS, LinearCandidate, _logit
         self.assertEqual(len(model.MODELS), 10)
         self.assertEqual(len(model.BASELINES), 3)
         self.assertEqual(set(EXTRA_MODELS), {"decision_tree","sklearn_rf","extra_trees","sgd","gaussian_nb"})

@@ -17,12 +17,11 @@ from . import storage as cfg
 from .storage import atomic_json, publish_predictions, publish_model_metrics, write_parquet_tables
 from . import metrics as mt
 from . import low_memory as lm
-from .resources import StageProbe
+from .stream_models import (EXTRA_FILES, EXTRA_MODELS, FEATURES, NUMERIC,
+                            BatchPreprocessor, NativeXGB, fit_xgboost)
 # Public aliases preserve callers and tests of the previous model API.
 from .metrics import (confusion_extras, write_full_csv, ratio, cost_threshold, confusion,
                       reliability, classification, curves, regression, sweep, psi)
-
-
 
 
 log = logging.getLogger("radar.model")
@@ -30,10 +29,6 @@ warnings.filterwarnings("ignore", message=".*does not have valid feature names.*
 
 
 # ── Хронологические выборки ─────────────────────────────────────────────────
-# Горизонт добавляется только при ML-расчёте. Spark по-прежнему хранит
-# базовые признаки на дату наблюдения, не размножая таблицу в 30 раз.
-FEATURES = [*cfg.FEATURES, "horizon"]
-NUMERIC = [*cfg.NUMERIC, "horizon"]
 FEATURE_NAMES = {**cfg.FEATURE_NAMES, "horizon": "Дней от даты отсечения"}
 MONTH_DAYS = cfg.HOLDOUT_DAYS
 LABELS = ["target_any", "target_onset", "target_hours", "target_status", "target_hour_sales"]
@@ -464,7 +459,6 @@ class XGBoostModel:
 
     def fit(self, x, y):
         if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
-            from .stream_models import fit_xgboost
             self.m = fit_xgboost(x, y, forest=False)
             return self
         from xgboost import XGBClassifier
@@ -494,7 +488,6 @@ class RandomForestModel(XGBoostModel):
 
     def fit(self, x, y):
         if cfg.FULL_DATASET and not cfg.FAST_IN_MEMORY:
-            from .stream_models import fit_xgboost
             self.m = fit_xgboost(x, y, forest=True)
             return self
         from xgboost import XGBRFClassifier
@@ -523,7 +516,6 @@ class LogRegModel:
         self.numeric = [c for c in NUMERIC if c not in self.onehot]
         if cfg.FULL_DATASET:
             from scipy.sparse import vstack
-            from .stream_models import BatchPreprocessor
             self.prep = BatchPreprocessor(self.numeric, self.onehot, cfg.TRAIN_BATCH).fit(x)
             z = vstack([self.prep.transform(x.iloc[start:start+cfg.TRAIN_BATCH])
                         for start in range(0, len(x), cfg.TRAIN_BATCH)], format="csr", dtype=np.float32)
@@ -577,7 +569,6 @@ FILES = {"catboost": "catboost.cbm", "lightgbm": "lightgbm.txt",
          "xgboost": "xgboost.ubj", "logreg": "logreg.joblib", "random_forest": "random_forest.ubj"}
 
 
-from .model_candidates import EXTRA_MODELS, EXTRA_FILES
 MODELS.update(EXTRA_MODELS)
 FILES.update(EXTRA_FILES)
 
@@ -746,7 +737,6 @@ def restore_explainer(folder: Path, key: str):
         instance.prep, instance.m, instance.center = saved["prep"], saved["model"], saved["center"]
     else:
         from xgboost import Booster
-        from .stream_models import NativeXGB
         booster = Booster(params={"nthread": cfg.THREADS})
         booster.load_model(str(folder / FILES[key]))
         instance.m = NativeXGB(booster)
@@ -863,7 +853,7 @@ class Timer:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self._t = time.perf_counter()
-        self.probe = StageProbe(cfg.ROOT)
+        self.probe = lm.StageProbe(cfg.ROOT)
 
     def add(self, stage, expression, inputs, output, rows=None, kind="ml") -> float:
         now = time.perf_counter()
@@ -1026,7 +1016,7 @@ def _score_comparison(rows, probabilities, models, conditional, profile, observe
         # For full mode accumulate exact sufficient statistics over hourly batches
         # rather than allocating a flattened vector of all observed hours.
         if cfg.FULL_DATASET:
-            stats = lm.RegressionAccumulator()
+            stats = mt.RegressionAccumulator()
             for start in range(0, len(rows), 8192):
                 i, h = np.nonzero(available[start:start+8192])
                 if not len(i):
@@ -1378,7 +1368,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     timer.add("Регрессия на ML Test", "Длительность, час начала и почасовой спрос по каждой строке",
               "Наблюдаемые факты", "10 показателей на модель", len(s.test) * len(table))
     if cfg.FULL_DATASET:
-        demand_stat = lm.RegressionAccumulator()
+        demand_stat = mt.RegressionAccumulator()
         for start in range(0, len(s.test), 8192):
             end = min(len(s.test), start+8192)
             mask = available[start:end]

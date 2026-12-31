@@ -547,7 +547,7 @@ def migrate_run(root: Path) -> Path | None:
 
 
 def migrate_project():
-    """Only migrate the explicitly known legacy run. Source cleanup is handled by PowerShell."""
+    """Переносит только известный старый расчёт в models/artifacts."""
     root = Path(__file__).resolve().parents[1]
     if not (root / "compose.yaml").is_file():
         raise SystemExit("Запустите из корня проекта.")

@@ -28,7 +28,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from . import low_memory as lm
-from .resources import StageProbe, observation
+from .low_memory import read_cgroup
 from . import storage
 from .storage import atomic_json, read_json
 
@@ -53,7 +53,7 @@ def prepare(mode: str = "real", publish: bool = True) -> dict:
                 tables.insert(0, ("hourly", meta["hourly_rows"]))
             meta["hourly_published"] = not cfg.FAST_IN_MEMORY
             for table, rows in tables:
-                probe = StageProbe(cfg.ROOT)
+                probe = lm.StageProbe(cfg.ROOT)
                 started = time.perf_counter()
                 log.info("ClickHouse: начало публикации %s (%s строк)", table, f"{rows:,}")
                 try:
@@ -219,7 +219,7 @@ def verify() -> dict:
             if marker["run_id"] == report["run_id"] == result["run_id"] and result.get("forecast"):
                 log.info("Test уже очищен. Возвращаем сохранённый результат SQL, без повторного расчёта")
                 return {**result, "cached_after_cleanup": True}
-        probe = StageProbe(cfg.ROOT)
+        probe = lm.StageProbe(cfg.ROOT)
         started = time.perf_counter()
         try:
             result = run()
@@ -492,28 +492,6 @@ STAGES = {'prepare', 'verify'}
 ACTIVE = {'queued', 'running'}
 
 
-def read_cgroup():
-    """Best-effort cgroup v2 diagnostics. An increased oom_kill confirms an OOM kill."""
-    root = Path('/sys/fs/cgroup')
-    data = {}
-    for key in ('memory.max', 'memory.current', 'memory.peak'):
-        try:
-            data[key] = (root / key).read_text().strip()
-        except OSError:
-            pass
-    try:
-        data.update({k: int(v) for k, v in (line.split() for line in (root / 'memory.events').read_text().splitlines())})
-    except (OSError, ValueError):
-        pass
-    # cgroup v1: failcnt counts allocation failures; it is not evidence of an OOM kill by itself.
-    for key in ('memory.limit_in_bytes', 'memory.usage_in_bytes', 'memory.failcnt'):
-        try:
-            data[key] = (root / 'memory' / key).read_text().strip()
-        except OSError:
-            pass
-    return data
-
-
 def job_environment():
     env = os.environ.copy()
     master = env['RADAR_ETL_SPARK_MASTER']
@@ -619,7 +597,7 @@ class Jobs:
                                 with storage.pipeline_lock():
                                     report = read_json(cfg.ART / "report.json")
                                     if report["run_id"] == job["result"]["run_id"] and not job["result"].get("cached_after_cleanup"):
-                                        report["after_pipeline"] = observation(cfg.ROOT)
+                                        report["after_pipeline"] = lm.observation(cfg.ROOT)
                                         atomic_json(cfg.ART / "report.json", report)
                             except Exception:
                                 log.exception("Не удалось записать замер после выхода Spark; результаты сохранены")

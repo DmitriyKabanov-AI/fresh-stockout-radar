@@ -27,6 +27,9 @@ def isolated_project(tmp_path_factory):
             "LOCK_FILE": art / ".pipeline.lock", "SPARK_STATE": root / "spark-state",
             "THREADS": 2, "ITERATIONS": 20, "INCLUDE_RANDOM_FOREST": False,
             "BACKTEST_FOLDS": 1, "TARGET_WINDOW": "cycle", "ONSET_SLOTS": 24,
+            # Compose включает полный режим. Здесь проверяем строгое 80/10/10
+            # и локальный Spark. Полный режим покрывает test_full_dataset_mode.
+            "FULL_DATASET": False, "FAST_IN_MEMORY": False, "CLEANUP_AFTER_SUCCESS": False,
             "TRAIN_CAP": 3200, "EVAL_CAP": 600,
         }.items():
             patch.setattr(cfg, name, value)
@@ -217,7 +220,9 @@ def test_future_features_do_not_change_plan(report):
 
 def test_champion_is_chosen_without_test(report):
     models = [m for m in report["models"] if m["kind"] == "model"]
-    assert len(models) == len(model.MODELS) - 1 and sum(m["champion"] for m in models) == 1
+    expected = set(model.MODELS) - (set() if cfg.INCLUDE_RANDOM_FOREST else {"random_forest"})
+    assert {m["key"] for m in models} == expected
+    assert len(models) == len(expected) and sum(m["champion"] for m in models) == 1
     best = next(m for m in models if m["champion"])
     assert best["validation"]["cost_per_1000"] == min(m["validation"]["cost_per_1000"] for m in models)
 
@@ -317,7 +322,8 @@ def test_training_artifacts_live_with_report(report):
     assert storage.read_json(folder / "model.json")["champion"] == report["champion"]
     assert (folder / "month_forecasts.parquet").stat().st_size > 0
     manifest = storage.read_json(folder / "model.json")
-    assert set(manifest["files"]) == set(model.MODELS) - {"random_forest"}
+    assert set(manifest["files"]) == {m["key"] for m in report["models"] if m["kind"] == "model"}
+    assert (folder / "model_metrics_full.csv").stat().st_size > 0
     assert (folder / manifest["refit"]["file"]).is_file()
     assert (folder / "forecast_metrics.csv").is_file()
     assert (folder / "forecast" / "onset.cbm").is_file()

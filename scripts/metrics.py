@@ -283,6 +283,29 @@ def curves(y, p, points: int = 120) -> dict:
             "calibration": reliability(np.asarray(y), np.asarray(p))}
 
 
+class RegressionAccumulator:
+    """Exact mergeable MAE/RMSE/WAPE/Bias in float64, bounded by one batch."""
+    def __init__(self):
+        self.n = 0
+        self.absolute = self.squared = self.bias = self.actual = 0.
+    def add(self, y, p):
+        import numpy as np
+        y, p = np.asarray(y, dtype=float), np.asarray(p, dtype=float)
+        if y.shape != p.shape:
+            raise ValueError("regression shape mismatch")
+        e = p-y
+        self.n += e.size
+        self.absolute += float(np.abs(e).sum())
+        self.squared += float(np.square(e).sum())
+        self.bias += float(e.sum())
+        self.actual += float(np.abs(y).sum())
+    def metrics(self):
+        return dict(n=self.n, mae=self.absolute/self.n if self.n else None,
+                    rmse=math.sqrt(self.squared/self.n) if self.n else None,
+                    wape=self.absolute/self.actual if self.actual else None,
+                    bias=self.bias/self.n if self.n else None)
+
+
 def regression(y, p) -> dict:
     import numpy as np
     if len(y) == 0:

@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS radar_lt.predictions (
 ) ENGINE = MergeTree
 ORDER BY (run_id, store_id, product_id);
 
--- История ML-экспериментов: 35 показателей Test и Selection, 3 ресурса.
+-- История ML-экспериментов. Test и Forecast включают по 35 показателей
+-- классификации и 10 числовых метрик, Selection — 35, ресурсы — 3.
+-- Независимую проверку классификации выполняет Spark по db/spark_metrics.sql.
 -- Добавление таблицы не меняет операционные predictions, daily и hourly.
 CREATE TABLE IF NOT EXISTS radar_lt.ml_model_metrics (
     run_id String,
