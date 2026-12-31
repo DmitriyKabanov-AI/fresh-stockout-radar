@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import time
 import uuid
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -275,11 +277,91 @@ def spark_stage(stage: str) -> dict:
     return {"prepare": prepare, "verify": verify}[stage]()
 
 
+def _spark_class() -> str:
+    """Найти spark-class без загрузки PySpark в управляющий процесс."""
+    home = os.getenv("SPARK_HOME")
+    if not home:
+        spec = find_spec("pyspark")
+        if not spec or not spec.origin:
+            raise RuntimeError("Установите pyspark или задайте SPARK_HOME")
+        home = os.environ["SPARK_HOME"] = str(Path(spec.origin).parent)
+    return str(Path(home) / "bin" / "spark-class")
+
+
+def start_spark_master() -> None:
+    """Заменить текущий процесс мастером, чтобы сигналы tini доходили до JVM."""
+    launcher = _spark_class()
+    os.execv(launcher, [
+        launcher, "org.apache.spark.deploy.master.Master",
+        "--host", os.getenv("SPARK_MASTER_HOST") or "spark-master",
+        "--port", "7077", "--webui-port", "8080",
+    ])
+
+
+def _stop_services(children: list[subprocess.Popen]) -> None:
+    """Отправить SIGTERM всем службам сразу и ограничить общее время ожидания."""
+    deadline = time.monotonic() + 8
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    for child in children:
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def serve_engine() -> int:
+    """При выходе любой службы остановить остальные для перезапуска контейнера."""
+    launcher = _spark_class()
+    Path(os.getenv("SPARK_LOCAL_DIRS") or cfg.DATA / "spark-temp").mkdir(parents=True, exist_ok=True)
+    commands = {
+        "Spark Worker": [
+            launcher, "org.apache.spark.deploy.worker.Worker",
+            "--host", os.getenv("SPARK_WORKER_HOST") or "engine",
+            "--cores", os.getenv("SPARK_WORKER_CORES") or "6",
+            "--memory", os.getenv("SPARK_WORKER_MEMORY") or "18g",
+            "--webui-port", "8081", os.getenv("SPARK_MASTER_URL") or "spark://spark-master:7077",
+        ],
+        "ML": [sys.executable, "-m", "uvicorn", "scripts.engine:create_worker",
+               "--factory", "--host", "0.0.0.0", "--port", "8001"],
+        "Spark jobs": [sys.executable, "-m", "scripts.engine", "spark-service"],
+    }
+    children = {}
+    stop_signal = None
+
+    def request_stop(signum, _frame):
+        nonlocal stop_signal
+        stop_signal = signum
+
+    handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        for name, command in commands.items():
+            if stop_signal is not None:
+                break
+            children[name] = subprocess.Popen(command)
+        while stop_signal is None:
+            for name, child in children.items():
+                code = child.poll()
+                if code is not None:
+                    log.error("%s завершился с кодом %s. Останавливаем engine.", name, code)
+                    return 1
+            time.sleep(0.25)
+        return 128 + stop_signal
+    finally:
+        try:
+            _stop_services(list(children.values()))
+        finally:
+            for sig, previous in handlers.items():
+                signal.signal(sig, previous)
+
+
 def cli_main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("py4j").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="scripts.engine", description=__doc__)
-    parser.add_argument("command", choices=["init-db", "download", "prepare", "train", "submit",
+    parser.add_argument("command", choices=["spark-master", "serve-engine", "init-db", "download", "prepare", "train", "submit",
                                             "verify", "all", "demo", "analytics", "recovery", "watch", "status", "repair-timing"])
     parser.add_argument("--job-id", help="ID ML-задачи для status/watch; по умолчанию последняя")
     parser.add_argument("--asof", help="последняя дата отдельного 30-дневного прогноза ГГГГ-ММ-ДД (по умолчанию date_max)")
@@ -290,7 +372,11 @@ def cli_main() -> None:
 
     if args.dry_run and args.command != "repair-timing":
         parser.error("--dry-run применяется только к repair-timing")
-    if args.command == "repair-timing":
+    if args.command == "spark-master":
+        start_spark_master()
+    elif args.command == "serve-engine":
+        raise SystemExit(serve_engine())
+    elif args.command == "repair-timing":
         with storage.pipeline_lock():
             repair(cfg.ART / "report.json", cfg.ART / "jobs", args.dry_run)
     elif args.command == "init-db":

@@ -105,13 +105,16 @@ npm run dev:mock
 ```bash
 docker compose config --quiet && \
 docker compose build engine && \
-docker compose up -d --no-deps --force-recreate engine notebook api
+docker compose up -d --no-deps --force-recreate spark-master engine notebook api
+docker compose ps
 docker compose exec -T airflow airflow dags list
 ```
 
+Compose запускает Spark Master командой `python -m scripts.engine spark-master`. Команда `python -m scripts.engine serve-engine` управляет тремя процессами внутри `engine` — Spark Worker, сервисом ML на порту 8001 и сервисом заданий Spark на порту 8002. При выходе любой службы Python останавливает остальные и завершает контейнер с ошибкой, чтобы Docker мог его перезапустить.
+
 Файл [stockout_radar_dag.py](airflow/scripts/stockout_radar_dag.py) подключён в Airflow через том. Доступны два ручных DAG (`fresh_stockout_radar` и `stockout_retrain`) и `fresh_stockout_daily` с расписанием 03:00 UTC, при создании на паузе. Они запускают обучение на готовых признаках. Сверку `verify` после них запускают отдельно.
 
-Обновление кода сохраняет опубликованные отчёты и веса. Контрольная сумма кода обучения изменилась, поэтому незавершённый полный расчёт прежней версии начнёт обучение заново при следующем `submit`. Изменения документации не требуют пересборки.
+Обновление запуска сервисов сохраняет опубликованные отчёты и веса. Повторное обучение для этого обновления не требуется. [Условия повторного использования весов при прерванном расчёте](docs/OPERATIONS.md#восстановление).
 
 ### Признаки Spark сохранены
 
@@ -449,8 +452,7 @@ ORDER BY evaluation_split
 
 | Путь | Назначение |
 |---|---|
-| [docker-spark.sh](docker-spark.sh) | Запуск Spark Master в режиме `master` и Spark Worker с сервисами ML и Spark в режиме `engine` |
-| [scripts/engine.py](scripts/engine.py) | Команды CLI, очередь ML, запуск Spark и журналы выполнения |
+| [scripts/engine.py](scripts/engine.py) | Команды CLI, запуск Spark Master и Worker, управление сервисами ML и Spark, журналы выполнения |
 | [scripts/storage.py](scripts/storage.py) | Конфигурация, загрузка датасета, хранение артефактов, ClickHouse и сценарии |
 | [scripts/model.py](scripts/model.py) | Выборки, калибровка, выбор кандидата, повторное обучение и прогноз |
 | [scripts/stream_models.py](scripts/stream_models.py) | Классификаторы sklearn, пакетная подготовка и адаптер XGBoost |
