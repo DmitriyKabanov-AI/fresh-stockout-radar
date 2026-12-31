@@ -20,7 +20,7 @@ COPY scripts scripts
 COPY spark spark
 COPY db db
 COPY tests tests
-RUN chmod +x scripts/*.sh \
- && mkdir -p data/raw data/processed data/reference models/artifacts models/notebooks spark-state
+COPY docker-spark.sh .
+RUN mkdir -p data/raw data/processed data/reference models/artifacts models/notebooks spark-state
 
 ENTRYPOINT ["tini", "--"]

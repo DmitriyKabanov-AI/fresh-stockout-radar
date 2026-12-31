@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
-# Worker регистрируется в Standalone. Локальные ETL-задачи запускает сервис на 8002.
+# Общий запуск Spark Master и сервисов engine из Docker Compose.
 set -euo pipefail
+
 SPARK_HOME="${SPARK_HOME:-$(python -c 'from pathlib import Path; import pyspark; print(Path(pyspark.__file__).parent)')}"
 export SPARK_HOME
+
+case "${1:-}" in
+  master)
+    exec "$SPARK_HOME/bin/spark-class" org.apache.spark.deploy.master.Master \
+      --host "${SPARK_MASTER_HOST:-spark-master}" --port 7077 --webui-port 8080
+    ;;
+  engine)
+    # Worker регистрируется в Standalone. Локальные ETL-задачи запускает сервис на 8002.
+    ;;
+  *)
+    echo "Usage: bash $0 {master|engine}" >&2
+    exit 2
+    ;;
+esac
+
 mkdir -p "${SPARK_LOCAL_DIRS:-/app/data/spark-temp}"
 
 pids=()

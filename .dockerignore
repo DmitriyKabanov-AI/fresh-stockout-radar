@@ -1,6 +1,7 @@
 # Runtime build only needs the paths copied by the supplied Dockerfile.
 *
 !Dockerfile
+!docker-spark.sh
 !requirements.txt
 !scripts/
 !scripts/**

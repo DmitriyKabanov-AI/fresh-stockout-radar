@@ -449,6 +449,7 @@ ORDER BY evaluation_split
 
 | Путь | Назначение |
 |---|---|
+| [docker-spark.sh](docker-spark.sh) | Запуск Spark Master в режиме `master` и Spark Worker с сервисами ML и Spark в режиме `engine` |
 | [scripts/engine.py](scripts/engine.py) | Команды CLI, очередь ML, запуск Spark и журналы выполнения |
 | [scripts/storage.py](scripts/storage.py) | Конфигурация, загрузка датасета, хранение артефактов, ClickHouse и сценарии |
 | [scripts/model.py](scripts/model.py) | Выборки, калибровка, выбор кандидата, повторное обучение и прогноз |
