@@ -19,3 +19,7 @@ models/*/*.ubj
 models/*/*.joblib
 models/*/model.json
 !.gitkeep
+
+# Generated directory listings and source dumps
+dirs.txt
+code_dump.txt
