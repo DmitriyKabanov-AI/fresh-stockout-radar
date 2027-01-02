@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - name: Validate Compose and Python sources
         run: |
-          CH_PASSWORD=ci-only JUPYTER_TOKEN=ci-notebook docker compose config --quiet
+          SERVER_BIND_IP=127.0.0.1 CH_PASSWORD=ci-only JUPYTER_TOKEN=ci-notebook docker compose config --quiet
           python3 -m compileall -q scripts airflow/scripts tests spark
       - name: Build the project runtime
         run: docker build --tag fresh-stockout-ci .
