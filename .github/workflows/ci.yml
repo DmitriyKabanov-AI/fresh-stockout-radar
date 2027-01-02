@@ -1,0 +1,86 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pipeline:
+    name: Python, Spark SQL and API
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate Compose and Python sources
+        run: |
+          CH_PASSWORD=ci-only JUPYTER_TOKEN=ci-notebook docker compose config --quiet
+          python3 -m compileall -q scripts airflow/scripts tests spark
+      - name: Build the project runtime
+        run: docker build --tag fresh-stockout-ci .
+      - name: Run the synthetic pipeline and Python tests
+        run: |
+          docker run --rm --shm-size=1g \
+            -e SPARK_LOCAL_IP=127.0.0.1 -e SPARK_MASTER='local[2]' \
+            -e ML_THREADS=2 -e OMP_NUM_THREADS=2 -e POLARS_MAX_THREADS=2 \
+            -e HF_HUB_OFFLINE=1 \
+            fresh-stockout-ci python -m pytest -q -ra tests
+
+  airflow:
+    name: Airflow DAGs and schedules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Load all three DAGs without running tasks
+        run: |
+          docker run --rm -i --entrypoint python \
+            -e AIRFLOW__CORE__LOAD_EXAMPLES=false \
+            -v "$PWD/airflow/scripts:/work/airflow/scripts:ro" \
+            -v "$PWD/tests:/work/tests:ro" \
+            apache/airflow:2.10.5-python3.11 - <<'PY'
+          from airflow.models import DagBag
+
+          bag = DagBag(dag_folder="/work/airflow/scripts", include_examples=False)
+          assert not bag.import_errors, bag.import_errors
+          schedules = {"fresh_stockout_daily": "0 3 * * *", "fresh_stockout_radar": None, "stockout_retrain": None}
+          assert set(bag.dags) == set(schedules), bag.dag_ids
+          for name, schedule in schedules.items():
+              dag = bag.dags[name]
+              assert dag.schedule_interval == schedule, name
+              assert not dag.catchup and dag.max_active_runs == 1, name
+              sensor, = dag.get_task("start").downstream_list
+              assert sensor.mode == "reschedule", name
+              print(name, schedule, dag.task_ids)
+          PY
+
+  frontend:
+    name: Frontend tests, TypeScript and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Run Vitest and build the frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-fund --no-audit
+          npm test -- --maxWorkers=1
+          npm run build
+          test -s dist/index.html
