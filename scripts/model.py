@@ -147,12 +147,13 @@ def _compact(frame):
     )
 
 
-def full_training_block(data, start, end, *, hourly=False):
+def full_training_block(data, start, end, *, hourly=False, uniform_horizons=True):
     parts, total = [], 0
     targets = LABELS if hourly else LABELS[:3]
     columns = [*BASE_COLUMNS, "label_end", *targets] + (["profile"] if hourly else [])
     for grid, observed in lm.target_chunks(data, start, end, profile=hourly, seed=cfg.SEED,
-                                           max_horizon=MONTH_DAYS, chunk_days=cfg.FULL_CHUNK_DAYS):
+                                           max_horizon=MONTH_DAYS, chunk_days=cfg.FULL_CHUNK_DAYS,
+                                           uniform_horizons=uniform_horizons):
         total += observed
         if not grid.height:
             continue
@@ -176,8 +177,8 @@ def training_block(data: pl.LazyFrame, start: date, end: date, cap: int, *, hour
     if cfg.FULL_DATASET:
         return full_training_block(data, start, end, hourly=hourly)
 
-    # Один детерминированный горизонт на исторический ключ (25% H=1,
-    # остальные H=1…30). Не раздуваем 7,9 млн строк в 238 млн.
+    # Один равномерно выбранный допустимый горизонт на исторический снимок.
+    # Не раздуваем 7,9 млн строк в 238 млн.
     lag = complete_lag()
     candidates = data.filter(pl.col("dt").is_between(start - timedelta(days=1),
                                                       end - timedelta(days=lag + 1)))
@@ -187,8 +188,7 @@ def training_block(data: pl.LazyFrame, start: date, end: date, cap: int, *, hour
     key = pl.struct("store_id", "product_id", "dt").hash(cfg.SEED)
     anchors = ANCHOR_COLUMNS if hourly else ["dt", *cfg.FEATURES]
     candidates = candidates.select(anchors).with_columns(
-        pl.when((key % 4 == 0) & (min_h == 1)).then(1)
-        .otherwise(min_h + (key // 4 % (max_h - min_h + 1).cast(pl.UInt64)).cast(pl.Int32))
+        (min_h + (key % (max_h - min_h + 1).cast(pl.UInt64)).cast(pl.Int32))
         .cast(pl.Int32).alias("horizon"))
     # Only the small calibration-fit block needs hourly labels for the comparison.
     targets = LABELS if hourly else LABELS[:3]
@@ -296,7 +296,8 @@ def load_full_splits(meta, asof=None):
     out, info = {}, {}
     for name in ("calibration", "selection", "train"):
         start, end = blocks[name]
-        out[name], available = full_training_block(history, start, end, hourly=name == "calibration")
+        out[name], available = full_training_block(
+            history, start, end, hourly=name == "calibration", uniform_horizons=name != "selection")
         info[name] = describe_split(out[name], start, end, available)
         log.info("Full-data %s: %s/%s (без сэмплирования)", name, len(out[name]), available)
     start, end = blocks["test"]
@@ -574,34 +575,78 @@ FILES.update(EXTRA_FILES)
 
 
 class Platt:
-    """Калибровка: логистическая регрессия на логите сырой вероятности."""
+    """Regularised logistic calibration. Only the calibration block supplies labels."""
 
     @staticmethod
     def logit(p):
-        p = np.clip(p, 1e-6, 1 - 1e-6)
+        p = np.clip(np.asarray(p, dtype=float), 1e-6, 1 - 1e-6)
         return np.log(p / (1 - p)).reshape(-1, 1)
 
-    def fit(self, p, y):
+    @classmethod
+    def design(cls, p, x):
+        logit = cls.logit(p)
+        if x is None:
+            return logit
+        # The same raw risk is less informative at long lead times. All context
+        # comes from the origin snapshot, never the target day or its labels.
+        horizon = x["horizon"].to_numpy(float)
+        near = 1 / np.sqrt(horizon)
+        rate = x["oos_rate28"].to_numpy(float)
+        trend = x["oos_rate14"].to_numpy(float) - rate
+        # The base classifiers already see the calendar. Do not estimate a new
+        # weekend effect from just a few weekends in a short calibration period.
+        tomorrow = (horizon == 1).astype(float)
+        closed = x["oos_close_today"].to_numpy(float)
+        slots = len(cfg.forecast_hours())
+        hours = x["oos_today"].to_numpy(float) / slots
+        # Separate frequency from severity. Normalize by days with a stockout
+        # and damp very sparse histories (roughly one positive day in 28).
+        positive_days = np.maximum(rate, .05)
+        fraction = x["oos_mean28"].to_numpy(float) / slots
+        duration = fraction / positive_days
+        after_onset = (1 - x["onset_mean28"].to_numpy(float) / slots - fraction) / positive_days
+        sales_cv = np.clip(x["sales_std28"].to_numpy(float) /
+                           (x["sales_mean28"].to_numpy(float) + 1e-4), 0, 3)
+        return np.column_stack((
+            logit, near, logit[:, 0] * near, rate, rate * near, trend, tomorrow,
+            tomorrow * logit[:, 0], tomorrow * closed, tomorrow * hours,
+            duration, after_onset, sales_cv, x["product_oos_today"].to_numpy(float) / slots,
+            x["store_oos_today"].to_numpy(float) / slots, x["oos_mean7"].to_numpy(float) / slots,
+        ))
+
+    def fit(self, p, y, x=None):
         from sklearn.linear_model import LogisticRegression
-        self.m = LogisticRegression(C=1e6).fit(self.logit(p), y)
+        # Use the simple slope/intercept for short histories or rare outcomes.
+        positives = np.count_nonzero(y)
+        self.context = (x is not None and min(positives, len(y) - positives) >= 100
+                        and x["horizon"].nunique() > 1)
+        design = self.design(p, x if self.context else None)
+        self.m = LogisticRegression(C=1.0, max_iter=300).fit(design, y)
         return self
 
-    def __call__(self, p):
-        return self.m.predict_proba(self.logit(p))[:, 1].astype(float)
+    def __call__(self, p, x=None):
+        if self.context and x is None:
+            raise ValueError("Для калибровки нужны исходные признаки и горизонт")
+        design = self.design(p, x if self.context else None)
+        return self.m.predict_proba(design)[:, 1].astype(float)
 
     @classmethod
     def from_params(cls, params):
         from sklearn.linear_model import LogisticRegression
         obj = cls()
-        obj.m = LogisticRegression(C=1e6)
-        obj.m.coef_ = np.array([[params["coef"]]])
+        obj.context = "context_coef" in params
+        obj.m = LogisticRegression()
+        obj.m.coef_ = np.array([[params["coef"], *params.get("context_coef", [])]], dtype=float)
         obj.m.intercept_ = np.array([params["intercept"]])
         obj.m.classes_ = np.array([0, 1])
-        obj.m.n_features_in_ = 1
+        obj.m.n_features_in_ = obj.m.coef_.shape[1]
         return obj
 
     def params(self):
-        return {"coef": float(self.m.coef_[0, 0]), "intercept": float(self.m.intercept_[0])}
+        params = {"coef": float(self.m.coef_[0, 0]), "intercept": float(self.m.intercept_[0])}
+        if self.context:
+            params["context_coef"] = self.m.coef_[0, 1:].tolist()
+        return params
 
 
 class OnsetModel:
@@ -865,6 +910,13 @@ class Timer:
         return seconds
 
 
+def _refit_dates(first: date, origin: date) -> tuple[date, date]:
+    """Reserve the last 5% of known days for calibration, including the origin."""
+    days = max(3, round(((origin - first).days + 1) * 0.05))
+    end = origin - timedelta(days=days)
+    return end, end + timedelta(days=1)
+
+
 def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
     """Дополнительные исторические окна целиком до начала ML Test."""
     orig = date.fromisoformat(meta["date_min"])
@@ -881,12 +933,14 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
         if (cut - orig).days < 3 * days:
             continue
         log.info("Backtest: %d/%d (%s — %s), %s", cfg.BACKTEST_FOLDS-k+1, cfg.BACKTEST_FOLDS, start, end, champion)
-        tr, _ = training_block(data, orig, cut, max(1, cfg.TRAIN_CAP // 2))
-        te = matched_labels(data, forecast_grid(data, cut, days), end + timedelta(days=lag))
-        if te.empty or tr.target_any.nunique() < 2:
+        train_end, cal_start = _refit_dates(orig, cut)
+        history = data.filter(pl.col("dt") <= cut)
+        tr, _ = training_block(history, orig, train_end, max(1, cfg.TRAIN_CAP // 2))
+        cal, _ = training_block(history, cal_start, cut, max(1, cfg.EVAL_CAP // 2))
+        if min(tr.target_any.nunique(), cal.target_any.nunique()) < 2:
+            log.warning("Backtest %s: для обучения и калибровки нужны оба класса", start)
             continue
         enc = Encoder(tr)
-        y = te.target_any.to_numpy(int)
         if cfg.FAST_IN_MEMORY:
             import tempfile
             from .isolated_models import fit_saved
@@ -894,11 +948,21 @@ def backtest(meta: dict, champion: str, first_test: date) -> list[dict]:
                 candidate = fit_saved(champion, enc(tr), tr.target_any.to_numpy(int), Path(tmp))
         else:
             candidate = MODELS[champion]().fit(enc(tr), tr.target_any.to_numpy(int))
-        p = _predict_batches(candidate, lambda p: p, enc(te), champion + " Backtest")
-        del candidate
+        xc = enc(cal)
+        raw = _predict_batches(candidate, None, xc, champion + " Backtest Calibration")
+        calibrator = Platt().fit(raw, cal.target_any.to_numpy(int), xc)
+        grid = forecast_grid(history, cut, days)
+        planned = _predict_batches(candidate, calibrator, enc(grid.to_pandas()), champion + " Backtest")
+        del candidate, xc, raw, cal
+        te = matched_labels(data, grid, end + timedelta(days=lag))
+        if te.empty:
+            continue
+        y = te.target_any.to_numpy(int)
+        p = planned[te.plan_index.to_numpy()]
         score = mt.classification(y, p, mt.cost_threshold(cfg.COST_FP, cfg.COST_FN),
                                   float(tr.target_any.mean()), cfg.COST_FP, cfg.COST_FN)
-        rows.append({"train_end": str(cut), "start": str(start), "end": str(end), "n": len(te),
+        rows.append({"train_end": str(train_end), "calibration_start": str(cal_start),
+                     "calibration_end": str(cut), "start": str(start), "end": str(end), "n": len(te),
                      "prevalence": float(y.mean()), "roc_auc": score["roc_auc"],
                      "average_precision": score["average_precision"], "brier_score": score["brier_score"]})
     return rows
@@ -909,7 +973,9 @@ def _predict_batches(classifier, calibration, x, name):
     last_log = time.perf_counter()
     for start in range(0, len(x), cfg.PREDICT_BATCH):
         end = min(start + cfg.PREDICT_BATCH, len(x))
-        out[start:end] = calibration(classifier.raw(x.iloc[start:end]))
+        batch = x.iloc[start:end]
+        raw = classifier.raw(batch)
+        out[start:end] = raw if calibration is None else calibration(raw, batch)
         now = time.perf_counter()
         if now - last_log >= 30 or end == len(x):
             log.info("ML %s inference: %s/%s (%.1f%%)", name, f"{end:,}", f"{len(x):,}", 100*end/len(x))
@@ -1051,10 +1117,7 @@ def _refit_champion(s, champion, folder):
     """Фиксированный победитель Selection. Новые веса и отдельный Platt до origin."""
     history = _scan().filter(pl.col("dt") <= s.asof)
     first = date.fromisoformat(s.info["train"]["start"])
-    # Hold the last 5% of the pre-forecast calendar out of the expanded fit.
-    days = max(3, round(((s.asof - first).days + 1) * 0.05))
-    end = s.asof - timedelta(days=days)
-    cal_start = end + timedelta(days=1)
+    end, cal_start = _refit_dates(first, s.asof)
     log.info("Forecast: повторное обучение %s до %s, Platt %s — %s", champion, end, cal_start, s.asof)
     train, count = training_block(history, first, end, cfg.TRAIN_CAP)
     cal, cal_count = training_block(history, cal_start, s.asof, max(1, cfg.EVAL_CAP // 2))
@@ -1073,11 +1136,16 @@ def _refit_champion(s, champion, folder):
     else:
         model = MODELS[champion]().fit(xt, train.target_any.to_numpy(int))
         model.save(weights)
-    calibrator = Platt().fit(_predict_batches(model, lambda p: p, encoder(cal), champion + " Refit Calibration"), cal.target_any.to_numpy(int))
+    xc = encoder(cal)
+    raw = _predict_batches(model, None, xc, champion + " Refit Calibration")
+    calibrator = Platt().fit(raw, cal.target_any.to_numpy(int), xc)
+    priority = mt.priority_threshold(cal.target_any, calibrator(raw, xc))
+    del xc, raw
     onset, duration, _ = _fit_auxiliary(train, xt, weights)
     refit = {"champion": champion, "train": describe_split(train, first, end, count),
              "calibration": describe_split(cal, cal_start, s.asof, cal_count),
              "file": "forecast/" + FILES[champion], "platt": calibrator.params(),
+             "priority_threshold": priority,
              "vocabulary": {k: v.tolist() for k, v in encoder.vocab.items()}}
     return encoder, model, calibrator, onset, duration, refit
 
@@ -1108,6 +1176,9 @@ def _evaluate_forecast(s, meta, run_id, folder, table, planned_p, threshold, ref
         values = planned_p[key]
         predictions = values[matched]
         row["forecast_metrics"] = mt.classification(y, predictions, threshold, prior, cfg.COST_FP, cfg.COST_FN)
+        if row["kind"] == "model":
+            priority = refit["priority_threshold"] if key == refit["champion"] else row["priority_threshold"]
+            row["forecast_priority"] = mt.priority_metrics(y, predictions, priority, cfg.COST_FP, cfg.COST_FN)
         daily = []
         for h, (all_ix, ix) in enumerate(ranges, 1):
             probs, actual = predictions[ix], y[ix]
@@ -1240,9 +1311,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
             if state is not None:
                 lm.mark_fit(state, key, weight, train_seconds)
         log.info("ML [%d/%d] %s: fit %.1f с; Platt, Selection и сохранение", index, len(candidates), cls.name, train_seconds)
-        raw_cal = _predict_batches(item, lambda p: p, x["calibration"], cls.name + " Calibration")
-        calibrator = Platt().fit(raw_cal, y["calibration"])
-        cal_p[key] = calibrator(raw_cal)
+        raw_cal = _predict_batches(item, None, x["calibration"], cls.name + " Calibration")
+        calibrator = Platt().fit(raw_cal, y["calibration"], x["calibration"])
+        cal_p[key] = calibrator(raw_cal, x["calibration"])
         calibrators[key] = calibrator
         size = weight.stat().st_size
         validation = score(y["selection"], _predict_batches(item, calibrator, x["selection"], cls.name + " Selection"))
@@ -1250,7 +1321,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
                "validation": validation, "train_seconds": round(train_seconds, 2), "size_bytes": size}
         fitted_keys.append(key)
         table.append(row)
-        timer.add(f"Обучение, {cls.name}", "σ(a · logit(f(x, h)) + b), калибровка Платта",
+        timer.add(f"Обучение, {cls.name}", "Логистическая калибровка с учётом горизонта",
                   f"{len(FEATURES)} признаков", FILES[key], len(y["train"]))
         if validation["cost_per_1000"] < best_cost:
             best_model, best_key, best_cost = (None if cfg.FULL_DATASET else item), key, validation["cost_per_1000"]
@@ -1278,6 +1349,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
     champion = best_key
     model, platt = (restore_explainer(folder, champion) if cfg.FULL_DATASET else best_model), calibrators[champion]
     log.info("ML: champion=%s (выбран на Selection)", champion)
+    for row in table:
+        if row["kind"] == "model":
+            row["priority_threshold"] = mt.priority_threshold(y["calibration"], cal_p[row["key"]])
     comparison, fit_info = _fit_comparison(s.calibration, cal_p)
     del cal_p
     timer.add("Регрессии для сравнения моделей", "Час начала и поправка к профилю продаж",
@@ -1294,6 +1368,9 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         key = r["key"]
         log.info("ML Test: метрики %s", r["name"])
         r["metrics"] = score(y["test"], test_p[key])
+        if r["kind"] == "model":
+            r["test_priority"] = mt.priority_metrics(
+                y["test"], test_p[key], r["priority_threshold"], cfg.COST_FP, cfg.COST_FN)
         r["curves"] = mt.curves(y["test"], test_p[key]) if r["kind"] == "model" and len(np.unique(y["test"])) == 2 else None
     reference = next(r for r in table if r["key"] == "never")["metrics"]["cost_per_1000"]
     for r in table:
@@ -1471,6 +1548,7 @@ def run(meta: dict, asof: str | None = None, publish: bool = True,
         "target_window": cfg.TARGET_WINDOW, "feature_window_version": cfg.FEATURE_WINDOW_VERSION, "dataset": meta["dataset"],
         "revision": meta["revision"], "splits": s.info, "holdout": {"origin": str(s.asof), "days": MONTH_DAYS, "method": "direct_multi_horizon"}, "feature_names": FEATURE_NAMES,
         "calibration": {k: v.params() for k, v in calibrators.items()},
+        "priority_thresholds": {r["key"]: r["priority_threshold"] for r in table if r["kind"] == "model"},
         "vocabulary": vocab, "refit": refit})
 
     curve = (cp[:, None] * np.cumsum(dist, 1)).sum(0)

@@ -162,8 +162,10 @@ def test_blocks_do_not_leak(report):
         assert len(row) == 30
         assert sum(d["n"] for d in row) == h["evaluated"]
         assert all(d["tp"] + d["tn"] + d["fp"] + d["fn"] == d["n"] for d in row)
+    assert report["backtest"]
     for fold in report["backtest"]:
-        assert fold["end"] < splits["test"]["start"]
+        assert fold["train_end"] < fold["calibration_start"] <= fold["calibration_end"]
+        assert fold["calibration_end"] < fold["start"] <= fold["end"] < splits["test"]["start"]
 
 
 def test_complete_comparison(report):
@@ -225,6 +227,26 @@ def test_champion_is_chosen_without_test(report):
     assert len(models) == len(expected) and sum(m["champion"] for m in models) == 1
     best = next(m for m in models if m["champion"])
     assert best["validation"]["cost_per_1000"] == min(m["validation"]["cost_per_1000"] for m in models)
+
+
+def test_priority_queue_uses_frozen_calibration(report):
+    folder = cfg.ART / report["run_id"]
+    meta = storage.read_json(folder / "model.json")
+    assert report["cost"]["threshold"] == mt.cost_threshold(cfg.COST_FP, cfg.COST_FN)
+    frame = pd.read_parquet(folder / "month_forecasts.parquet").dropna(subset=["y"])
+    for row in report["models"]:
+        if row["kind"] != "model":
+            continue
+        key = row["key"]
+        cut = meta["priority_thresholds"][key]
+        if cut is not None:
+            assert row["test_priority"]["threshold"] == cut
+        if row["champion"]:
+            cut = meta["refit"]["priority_threshold"]
+        part = frame[frame.model == key]
+        assert row["forecast_priority"] == mt.priority_metrics(
+            part.y.to_numpy(int), part.p.to_numpy(), cut, cfg.COST_FP, cfg.COST_FN)
+        assert np.all(part.threshold == report["cost"]["threshold"])
 
 
 def test_spark_sql_reproduces_table(report):

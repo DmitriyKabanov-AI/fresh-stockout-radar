@@ -74,9 +74,9 @@ def candidate(key, shared, folder, reuse):
         estimator, seconds = _fit(key, shared / "train.arrow", folder)
     name = MODELS[key].name
     x, y = read_matrix(shared / "calibration.arrow")
-    raw = _predict_batches(estimator, lambda p:p, x, name + " Calibration")
-    calibrator = Platt().fit(raw, y)
-    cal = calibrator(raw)
+    raw = _predict_batches(estimator, None, x, name + " Calibration")
+    calibrator = Platt().fit(raw, y, x)
+    cal = calibrator(raw, x)
     del raw, x, y
     x, y = read_matrix(shared / "selection.arrow")
     validation = mt.classification(y, _predict_batches(estimator, calibrator, x, name + " Selection"),

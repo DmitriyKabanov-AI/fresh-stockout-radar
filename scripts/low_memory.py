@@ -195,7 +195,7 @@ def date_blocks(data, first, latest, days):
                 forecast=(origin+day, latest))
 
 
-def target_chunks(data, start, end, *, profile, seed, max_horizon, chunk_days):
+def target_chunks(data, start, end, *, profile, seed, max_horizon, chunk_days, uniform_horizons=False):
     """One row per observed target; hash chooses desired horizon; use historical
     anchor at/before desired date, fallback to latest known within 30 days.
     Test keys contain no labels. The label join occurs separately."""
@@ -206,11 +206,13 @@ def target_chunks(data, start, end, *, profile, seed, max_horizon, chunk_days):
     for lo, hi in intervals(start, end, chunk_days):
         check_disk(m.cfg.ROOT, m.cfg.MIN_FREE_DISK_GB)
         key = pl.struct(*by, "target_date").hash(seed)
+        # Monthly inference has one prediction per lead time. Keep the historical
+        # ML Test/Selection key-to-anchor mapping unchanged for comparability.
+        horizon = (1 + key % max_horizon if uniform_horizons else
+                   pl.when(key % 4 == 0).then(1).otherwise(1 + (key // 4 % max_horizon)))
         targets = (data.filter(pl.col("dt").is_between(lo, hi))
                    .select(*by, pl.col("dt").alias("target_date"))
-                   .with_columns(pl.when(key % 4 == 0).then(1)
-                                 .otherwise(1 + (key // 4 % max_horizon))
-                                 .cast(pl.Int32).alias("_h"))
+                   .with_columns(horizon.cast(pl.Int32).alias("_h"))
                    .with_columns((pl.col("target_date") - pl.duration(days=pl.col("_h"))).alias("_wanted"))
                    .collect().sort("_wanted"))
         if targets.is_empty():

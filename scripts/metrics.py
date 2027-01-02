@@ -223,6 +223,38 @@ def cost_threshold(fp_cost: float, fn_cost: float) -> float:
     return fp_cost / (fp_cost + fn_cost)
 
 
+def priority_threshold(y, p):
+    """Fit the review queue on historical calibration data only (Youden J)."""
+    import numpy as np
+    from sklearn.metrics import roc_curve
+    y, p = np.asarray(y, int), np.asarray(p, float)
+    if len(np.unique(y)) < 2:
+        return None
+    fpr, tpr, thresholds = roc_curve(y, p, drop_intermediate=False)
+    gain = tpr - fpr
+    if gain.max() <= 0:
+        return None
+    # Ties: prefer the lower threshold to keep more true alerts.
+    i = np.flatnonzero(np.isclose(gain, gain.max(), rtol=0, atol=1e-12))[-1]
+    return float(thresholds[i])
+
+
+def priority_metrics(y, p, threshold, fp_cost, fn_cost):
+    """Secondary operating point. Never replaces the actual cost comparison."""
+    if threshold is None:
+        return None
+    counts = confusion(y, p, threshold)
+    tn, fp, fn, tp = (counts[k] for k in ("tn", "fp", "fn", "tp"))
+    n = tp + fp + fn + tn
+    sensitivity, specificity = ratio(tp, tp + fn), ratio(tn, tn + fp)
+    balanced = ((sensitivity + specificity) / 2
+                if sensitivity is not None and specificity is not None else None)
+    return {**counts, "threshold": threshold, "n": n, "alert_share": ratio(tp + fp, n),
+            "sensitivity": sensitivity, "specificity": specificity,
+            "precision": ratio(tp, tp + fp), "balanced_accuracy": balanced,
+            "cost_per_1000": ratio(1000 * (fp * fp_cost + fn * fn_cost), n)}
+
+
 def confusion(y, p, t: float) -> dict[str, int]:
     from sklearn import metrics as m
     tn, fp, fn, tp = m.confusion_matrix(y, p >= t, labels=[0, 1]).ravel()

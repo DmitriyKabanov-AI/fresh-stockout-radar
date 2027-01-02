@@ -40,6 +40,23 @@ class FullModeTests(unittest.TestCase):
     def tearDown(self):
         c.FULL_DATASET, c.FAST_IN_MEMORY, c.MIN_FREE_DISK_GB, c.ITERATIONS, c.THREADS, c.SGD_EPOCHS = self.old
 
+    def test_uniform_horizons_preserve_holdout_and_keys(self):
+        data = fixture(220)
+        start = data["dt"].min() + timedelta(days=30)
+        end = data["dt"].max()
+        def leads(chunk, uniform):
+            parts = lm.target_chunks(data.lazy(), start, end, profile=False, seed=42,
+                                     max_horizon=30, chunk_days=chunk, uniform_horizons=uniform)
+            return pl.concat([frame for frame, _ in parts]).filter(pl.col("store_id") < 3)
+        fit = leads(30, True)
+        self.assertTrue(fit.equals(leads(23, True)))
+        held = leads(30, False)
+        columns = ["target_date", "store_id", "product_id"]
+        self.assertTrue(fit.select(columns).equals(held.select(columns)))
+        self.assertEqual(fit["horizon"].n_unique(), 30)
+        self.assertLess((fit["horizon"] == 1).mean(), .06)
+        self.assertGreater((held["horizon"] == 1).mean(), .20)
+
     def test_full_targets(self):
         frame = fixture()
         first, last = frame["dt"].min(), frame["dt"].max()
@@ -175,7 +192,7 @@ class FullModeTests(unittest.TestCase):
                 result = c.read_json(shared/"result.json")
                 self.assertGreaterEqual(result["seconds"], 0)
                 with np.load(shared/"prediction.npz") as predictions:
-                    expected = m.Platt.from_params(result["platt"])(m.restore_explainer(folder, "catboost").raw(x))
+                    expected = m.Platt.from_params(result["platt"])(m.restore_explainer(folder, "catboost").raw(x), x)
                     np.testing.assert_allclose(predictions["test"], expected, atol=1e-10)
                 iso.invoke("candidate", "catboost", shared, folder, "--reuse")
                 self.assertIsNone(c.read_json(shared/"result.json")["seconds"])
